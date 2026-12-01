@@ -1,0 +1,52 @@
+{
+  "appId": "com.example.synclife",
+  "productName": "SYNC LIFE",
+  "artifactName": "SYNC-LIFE-${version}-${arch}-unsigned.${ext}",
+  "directories": {
+    "output": "release",
+    "buildResources": "build"
+  },
+  "files": [
+    "dist/**/*",
+    "package.json",
+    "!**/*.map"
+  ],
+  "asar": true,
+  "npmRebuild": false,
+  "electronLanguages": [
+    "en",
+    "en_GB"
+  ],
+  "publish": null,
+  "electronFuses": {
+    "runAsNode": false,
+    "enableCookieEncryption": true,
+    "enableNodeOptionsEnvironmentVariable": false,
+    "enableNodeCliInspectArguments": false,
+    "enableEmbeddedAsarIntegrityValidation": true,
+    "onlyLoadAppFromAsar": true,
+    "loadBrowserProcessSpecificV8Snapshot": false,
+    "grantFileProtocolExtraPrivileges": false,
+    "resetAdHocDarwinSignature": true
+  },
+  "mac": {
+    "target": [
+      {
+        "target": "dmg",
+        "arch": [
+          "arm64"
+        ]
+      }
+    ],
+    "category": "public.app-category.productivity",
+    "darkModeSupport": true,
+    "identity": null,
+    "hardenedRuntime": false,
+    "gatekeeperAssess": false,
+    "notarize": false
+  },
+  "dmg": {
+    "sign": false,
+    "writeUpdateInfo": false
+  }
+}

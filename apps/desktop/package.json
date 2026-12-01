@@ -2,6 +2,22 @@
   "name": "@synclife/desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "Electron macOS shell (Apple Silicon first). Loads the built apps/ui bundle with hardened defaults (context isolation, no Node integration in the renderer, strict CSP).",
-  "type": "module"
+  "description": "SYNC LIFE shared household calendar - Electron macOS shell (Apple Silicon first). Unsigned local builds only.",
+  "author": "SYNC LIFE",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/build.mjs && electron .",
+    "dist:mac": "node scripts/build.mjs && electron-builder --config electron-builder.json --mac dmg --arm64 --publish never",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck:electron": "tsc --noEmit -p tsconfig.electron-check.json"
+  },
+  "devDependencies": {
+    "@synclife/platform": "0.1.0",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.1"
+  }
 }
