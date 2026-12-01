@@ -1,0 +1,45 @@
+$ npm test   (node --import tsx --test, spec reporter)
+✔ contrast maths matches WCAG reference values
+✔ [dark] body, muted and subtle text meet AA on canvas, panels and sunken areas
+✔ [dark] accent text, primary button and focus ring
+✔ [dark] status colours readable on their tinted badges
+✔ [dark] event pills: text on every default and offered calendar colour
+✔ [light] body, muted and subtle text meet AA on canvas, panels and sunken areas
+✔ [light] accent text, primary button and focus ring
+✔ [light] status colours readable on their tinted badges
+✔ [light] event pills: text on every default and offered calendar colour
+✔ accessibleForeground keeps hue identity by only shifting lightness
+✔ weeks start on Monday (UK)
+✔ December 2026 month grid: 5 Monday-first rows from 30 Nov to 3 Jan
+✔ month grid grows to 6 rows when needed (August 2026 starts on a Saturday)
+✔ 24-hour formatting and overnight ranges
+✔ addDays keeps wall-clock time across the UK spring DST change
+✔ strict HH:MM parsing rejects 12-hour and malformed input
+✔ date keys round-trip and reject impossible dates
+✔ permission matrix: owner / view only / both can edit Family
+✔ synthetic data is well-formed
+✔ overlapping events get separate layout columns; overnight events are clipped per day
+✔ reducer: navigation steps by view and hash routes parse
+✔ reducer: an import batch is applied atomically and undone exactly
+✔ reducer: delete offers an undo that restores the event
+✔ sample rota vs Sam’s published rota: duplicates, a change, a cancellation and new shifts
+✔ unknown fields are never invented: unreadable cells stay null
+✔ absent shifts are only removed after an explicit "remove" decision
+✔ excluded rows are skipped and do not block import
+✔ imports may only target the importing user’s own work calendar
+✔ no events: the whole waking window is free
+✔ subtracts both work calendars plus travel buffers, and explains why
+✔ remote work gets no travel buffer
+✔ night shift blocks the next morning with travel and rest
+✔ shared family plans are subtracted too
+✔ windows shorter than the minimum are dropped
+✔ days beyond published rota coverage are UNKNOWN, never free
+✔ demo fortnight: 13 known days then Mon 14 Dec unknown
+ℹ tests 36
+ℹ suites 0
+ℹ pass 36
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 771.032768

@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to SYNC LIFE. Versions before 1.0 are prototypes and are not released.
+
+## [0.1.0-phase1] - 2026-12-01 (branch `phase-1/visual-prototype`, not merged)
+
+### Added
+- React 19 + TypeScript (strict) visual prototype, bundled with esbuild into a static `dist/` that opens from `file://` (ready for Electron and Capacitor shells in Phase 6). See ADR-001.
+- Desktop shell: macOS-style title bar preview (`?frame=mac`), left navigation, calendar toggles with ownership indicators, two-row toolbar (previous/next/Today, Month/Week/Day/Agenda, Scan Rota, New Event), right rail with Upcoming and Together Time.
+- Month (Monday-first, keyboard navigable), Week (cascading overlaps, current-time line), Day (side-by-side lanes per calendar) and Agenda views; search opens results in Agenda.
+- Three colour-coded calendars (Jamie Work, Sam Work, Family) with an owner flag on every event pill so ownership never relies on colour alone.
+- Ownership controls: permission matrix per calendar, "view as" demo switch, read-only event details for the other partner's work calendar, owner-only rename, calendar visibility toggles.
+- Upcoming events dashboard with weekly stats; Together Time dashboard (14-day availability timeline, best windows with plain-language reasons, unknown days when rota coverage ends, "Plan something" previews a family event).
+- Rota upload interface (drag and drop, paste, file picker, camera capture on mobile, synthetic sample) and review interface (source evidence with redacted staff, per-field confidence, blocking questions, keep/remove decision for missing shifts, batch import with one-step undo). Recognition is simulated; uploaded files are never read.
+- Calendar colour customisation (12 contrast-checked swatches plus custom hex) with live WCAG contrast readout.
+- Settings: System/Light/Dark theme, three text sizes, default view, Together Time rules, rota privacy, notification opt-ins, keyboard shortcuts, demo reset.
+- Responsive layouts: desktop (≥1180 px, with rail), tablet (760-1179 px, no rail), mobile (<760 px, bottom navigation, month/agenda/week/day toggle, selected-day agenda, editable rota review cards).
+- Design tokens in `src/theme/tokens.ts` as the single source for CSS variables and contrast tests.
+- 36 unit tests and 52 Playwright end-to-end checks; 39 reference screenshots.
+- Decision log (`docs/DECISIONS.md`), issue register (`docs/ISSUES.md`), Phase 1 report and review request.

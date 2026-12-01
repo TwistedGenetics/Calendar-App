@@ -20,4 +20,25 @@ Public repository contains source and synthetic fixtures only. Never commit real
  
 Reference: [Expenses-App](https://github.com/TwistedGenetics/Expenses-App), Electron/PWA packaging and GitHub Actions; its shared-file sync is not the authorization model for this project.
  
-Status: planning only. No production app or database deployed.
+Status: Phase 1 visual prototype on branch `phase-1/visual-prototype`, awaiting independent review and owner approval. No production app, backend or database deployed.
+
+## Running the Phase 1 prototype
+Requires Node.js 22 or later. Synthetic data only; nothing leaves the browser.
+
+```sh
+npm install
+npx playwright install chromium   # once, only needed for the end-to-end checks
+npm run dev          # http://localhost:5173 (rebuilds and reloads on change)
+```
+
+| Command | What it does |
+| --- | --- |
+| `npm run build` | Static bundle in `dist/` (opens from `file://`, ready for Electron/Capacitor later) |
+| `npm run build:single` | One self-contained `dist-single/index.html` |
+| `npm run typecheck` | TypeScript strict type check |
+| `npm test` | Unit tests (dates, contrast, permissions, Together Time, rota review, state) |
+| `npm run test:e2e` | Playwright interaction checks against `dist/` (run `npm run build` first) |
+| `npm run screenshots` | Same checks, plus reference screenshots in `docs/phase-1/screenshots/` |
+| `npm run verify` | Typecheck, unit tests, build and end-to-end checks in one go |
+
+Add `?frame=mac` to the URL to preview the macOS window chrome. Phase 1 report: [docs/phase-1/PHASE-1-REPORT.md](docs/phase-1/PHASE-1-REPORT.md).

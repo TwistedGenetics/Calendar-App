@@ -1,0 +1,66 @@
+$ npm run screenshots   (Playwright 1.63.0, headless Chromium, clock frozen at 2026-12-01T10:30 Europe/London)
+
+Desktop 1440x900 (dark)
+  ✓ [dark] month view renders Monday-first December 2026
+  ✓ [dark] three calendars with ownership indicators
+  ✓ [dark] right rail shows Upcoming and Together Time
+  ✓ [dark] calendar filter hides Sam Work events
+  ✓ [dark] keyboard: arrow keys move the selected day
+  ✓ [dark] week view shows Mon 30 Nov - Sun 6 Dec
+  ✓ [dark] day view shows side-by-side calendar lanes
+  ✓ [dark] agenda lists upcoming days
+  ✓ [dark] search filters events
+  ✓ [dark] permissions: Jamie cannot edit Sam's shift
+  ✓ [dark] new event: validation then save to Family
+  ✓ [dark] Together Time: 14-day timeline, unknown (not free) after rota coverage
+  ✓ [dark] rota upload offers camera, file and sample
+  ✓ [dark] rejects unsupported file types
+  ✓ [dark] review (as Sam): additions, change, cancellation and blockers
+  ✓ [dark] resolving answers enables import, import and undo work
+  ✓ [dark] calendars: ownership matrix and colour customisation
+  ✓ [dark] settings: explicit theme override
+  ✓ [dark] no console or page errors
+
+Desktop 1440x900 (light)
+  ✓ [light] month view renders Monday-first December 2026
+  ✓ [light] three calendars with ownership indicators
+  ✓ [light] right rail shows Upcoming and Together Time
+  ✓ [light] calendar filter hides Sam Work events
+  ✓ [light] keyboard: arrow keys move the selected day
+  ✓ [light] week view shows Mon 30 Nov - Sun 6 Dec
+  ✓ [light] day view shows side-by-side calendar lanes
+  ✓ [light] agenda lists upcoming days
+  ✓ [light] search filters events
+  ✓ [light] permissions: Jamie cannot edit Sam's shift
+  ✓ [light] new event: validation then save to Family
+  ✓ [light] Together Time: 14-day timeline, unknown (not free) after rota coverage
+  ✓ [light] rota upload offers camera, file and sample
+  ✓ [light] rejects unsupported file types
+  ✓ [light] review (as Sam): additions, change, cancellation and blockers
+  ✓ [light] resolving answers enables import, import and undo work
+  ✓ [light] calendars: ownership matrix and colour customisation
+  ✓ [light] settings: explicit theme override
+  ✓ [light] no console or page errors
+
+Mobile 390x844 (dark)
+  ✓ [dark] mobile month with selected-day agenda and bottom nav
+  ✓ [dark] mobile day view lanes
+  ✓ [dark] mobile together time
+  ✓ [dark] mobile scan offers camera capture
+  ✓ [dark] mobile review uses editable cards
+  ✓ [dark] mobile: no console or page errors
+
+Mobile 390x844 (light)
+  ✓ [light] mobile month with selected-day agenda and bottom nav
+  ✓ [light] mobile day view lanes
+  ✓ [light] mobile together time
+  ✓ [light] mobile scan offers camera capture
+  ✓ [light] mobile review uses editable cards
+  ✓ [light] mobile: no console or page errors
+
+Tablet 1024x768 (light)
+  ✓ [tablet] desktop layout without right rail, no overflow
+  ✓ [tablet] no console or page errors
+
+52 passed, 0 failed, 39 screenshots
+exit 0
