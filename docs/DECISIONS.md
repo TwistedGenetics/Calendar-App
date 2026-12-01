@@ -49,3 +49,7 @@ Each entry records a decision, why it was made and what would change it. Entries
 
 ## ADR-012 Shared fixtures are verified against the platform tz database
 - **Decision:** Contract tests check every DST, recurrence and overnight expectation in `fixtures.ts` against `Intl` time-zone data, so a wrong fixture fails before any stream relies on it.
+
+## ADR-013 First integration: real engine behind the UI seam
+- **Decision:** All five streams were merged into `integration` after independent re-runs of each stream's tests, and the UI's engine seam now points at `@synclife/calendar-engine`. The UI keeps its own mock repository until the sync client is wired in (next integration step), so the UI and sync streams could proceed independently.
+- **Evidence:** typecheck clean; 364 unit and contract tests; 59 end-to-end checks; all 39 Phase 1 reference screens pixel-identical with the real engine.
