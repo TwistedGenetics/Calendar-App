@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+// Rota Import (mockup: mobile "Import Rota" camera viewfinder and "Review Shifts").
+// Recognition is SIMULATED in the prototype: files are never read; every upload
+// shows the signed-in user's synthetic sample result so the review can be judged.
+// Review rules: unknown fields are never invented, unresolved required fields block
+// import, shifts missing from the new rota are only removed by explicit choice, the
+// import is one atomic batch with one-step undo, and it only targets your own work
+// calendar.
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
 import {
   LuCamera,
   LuCheck,
@@ -7,37 +14,27 @@ import {
   LuFolderOpen,
   LuImage,
   LuLock,
-  LuMaximize2,
-  LuMinimize2,
+  LuMinus,
   LuScanLine,
   LuShieldCheck,
   LuSparkles,
   LuTriangleAlert,
   LuUndo2,
-  LuUpload,
+  LuZap,
 } from 'react-icons/lu';
 import { useStore } from '../state/store';
-import { dateKey, formatDayMonth, formatShortDate, minutesToHHMM, parseHHMM } from '../domain/dates';
+import { dateKey, formatShortDate, minutesToHHMM, parseHHMM } from '../domain/dates';
 import { randomUuid } from '../domain/ids';
 import { deviceZone } from '../domain/zoned';
 import { describeError } from '../model/errors';
-import {
-  CONFIDENCE_LABEL,
-  planImport,
-  recognitionFingerprint,
-  rowIssues,
-  rowStatus,
-  sampleRecognition,
-  type Confidence,
-  type Recognition,
-  type RotaRow,
-  type RowStatus,
-} from '../domain/rota';
+import { planImport, recognitionFingerprint, rowIssues, rowStatus, sampleRecognition, uncertainTime, type Recognition, type RotaRow, type RowStatus } from '../domain/rota';
 import { canImportRota } from '../domain/permissions';
 import type { CalendarId } from '../domain/types';
 import { demoAnchor, MEMBERS, SHIFT_TEMPLATE, shiftDef, WORK_LOCATION } from '../data/demo';
 import { calVars, OwnerDot } from '../components/ui';
+import { MobileTopBar } from '../components/MobileBar';
 import { SampleRotaImage } from './SampleRotaImage';
+import { RotaPhoto } from './RotaPhoto';
 
 type Stage = 'upload' | 'processing' | 'review' | 'done';
 
@@ -50,14 +47,20 @@ interface Source {
 const MAX_BYTES = 25 * 1024 * 1024;
 const STEPS = ['Straighten and crop the photo', 'Find your row and the date headers', 'Read shift codes against the key', 'Compare with your calendar'];
 
-const STATUS_BADGE: Record<RowStatus, { label: string; cls: string }> = {
-  new: { label: 'New', cls: 'accent' },
-  changed: { label: 'Changed', cls: 'warn' },
-  duplicate: { label: 'Already in calendar', cls: '' },
-  cancelled: { label: 'Not on new rota', cls: 'danger' },
-  off: { label: 'Rest day', cls: '' },
-  leave: { label: 'Leave', cls: 'ok' },
+const STATUS_TEXT: Record<RowStatus, string> = {
+  new: 'New',
+  changed: 'Changed',
+  duplicate: 'Already in calendar',
+  cancelled: 'Not on new rota',
+  off: 'Rest day',
+  leave: 'Leave',
 };
+
+type Analysed = { row: RotaRow; status: RowStatus; issues: string[] };
+
+function plural(n: number, one: string, many = `${one}s`) {
+  return `${n} ${n === 1 ? one : many}`;
+}
 
 export function RotaPage({ mobile }: { mobile?: boolean }) {
   const { state, dispatch, commands } = useStore();
@@ -66,7 +69,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
   const [step, setStep] = useState(0);
   const [recognition, setRecognition] = useState<Recognition | null>(null);
   const [focusRow, setFocusRow] = useState<string | null>(null);
-  const [enlarged, setEnlarged] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [drag, setDrag] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
@@ -79,11 +82,15 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
   const destination = state.calendars[destinationId];
   const allowed = canImportRota(destination, state.currentUser);
   const me = MEMBERS[state.currentUser];
+  const preview = useMemo(() => sampleRecognition(demoAnchor(state.now), state.currentUser, me.name, '', true), [state.now, state.currentUser, me.name]);
 
   // Release any local image when leaving the flow (privacy default: originals are not kept).
-  useEffect(() => () => {
-    if (source?.url) URL.revokeObjectURL(source.url);
-  }, [source]);
+  useEffect(
+    () => () => {
+      if (source?.url) URL.revokeObjectURL(source.url);
+    },
+    [source],
+  );
 
   // Switching demo user restarts the flow so the destination is always the user's own calendar.
   useEffect(() => {
@@ -97,10 +104,11 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
     if (stage !== 'processing') return;
     if (step >= STEPS.length) {
       setRecognition(sampleRecognition(demoAnchor(state.now), state.currentUser, me.name, source?.name ?? 'sample', source?.kind === 'sample'));
+      setEditing(false);
       setStage('review');
       return;
     }
-    const t = setTimeout(() => setStep((s) => s + 1), 420);
+    const t = setTimeout(() => setStep((s) => s + 1), 380);
     return () => clearTimeout(t);
   }, [stage, step, me.name, source, state.now, state.currentUser]);
 
@@ -151,13 +159,14 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
     setSource(null);
     setRecognition(null);
     setResult(null);
+    setImportError(null);
     setStage('upload');
   };
 
   const updateRow = (id: string, patch: (r: RotaRow) => RotaRow) =>
     setRecognition((rec) => (rec ? { ...rec, rows: rec.rows.map((r) => (r.id === id ? patch(r) : r)) } : rec));
 
-  const analysed = useMemo(
+  const analysed: Analysed[] = useMemo(
     () =>
       recognition?.rows.map((row) => {
         const status = rowStatus(row, state.events, destinationId);
@@ -166,16 +175,10 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
     [recognition, state.events, destinationId],
   );
   const issueCount = analysed.reduce((n, a) => n + a.issues.length, 0);
-  const counts = analysed.reduce(
-    (acc, a) => {
-      if (!a.row.include) return acc;
-      acc[a.status] = (acc[a.status] ?? 0) + 1;
-      return acc;
-    },
-    {} as Partial<Record<RowStatus, number>>,
-  );
-  const checks = analysed.filter((a) => a.row.include && [a.row.code, a.row.start, a.row.end, a.row.breakMinutes].some((f) => f.confidence === 'medium')).length;
-  const changeCount = (counts.new ?? 0) + (counts.changed ?? 0) + (counts.leave ?? 0) + analysed.filter((a) => a.status === 'cancelled' && a.row.decision === 'remove').length;
+  const included = analysed.filter((a) => a.row.include);
+  const count = (s: RowStatus) => included.filter((a) => a.status === s).length;
+  const removing = included.filter((a) => a.status === 'cancelled' && a.row.decision === 'remove').length;
+  const changeCount = count('new') + count('changed') + count('leave') + count('off') + removing;
 
   const doImport = async () => {
     if (!recognition || issueCount > 0 || !allowed || importing) return;
@@ -206,23 +209,353 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
     setStage('done');
   };
 
-  const header = (
-    <div className="page-header">
-      <div>
-        <h1 className="page-title">Scan Rota</h1>
-        <p className="page-sub">
-          Turn a photo, screenshot or PDF of your rota into shifts. You check everything before anything is saved, and imports only go into your own work calendar.
-        </p>
-      </div>
-      {stage !== 'upload' ? (
-        <button type="button" className="btn" onClick={reset}>
-          Start again
-        </button>
-      ) : null}
-    </div>
+  const sampleImage = (rec: Recognition, focus: number | null) =>
+    rec.layout === 'week-table' ? (
+      <RotaPhoto title={rec.title} rows={rec.rows} focusRow={focus} />
+    ) : (
+      <SampleRotaImage dates={rec.rows.map((r) => r.date)} codes={rec.rows.map((r) => r.source)} personLabel={`${me.name.toUpperCase()} R.`} focusColumn={focus} />
+    );
+
+  const fileInputs = (
+    <>
+      <input ref={fileRef} type="file" accept="image/*,application/pdf" hidden onChange={onInput} aria-label="Choose a rota file" />
+      <input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden onChange={onInput} aria-label="Take a photo of your rota" />
+    </>
   );
 
-  const destinationCard = (
+  const errorLine = error ? (
+    <p className="error-text rota-error" role="alert">
+      <LuCircleAlert aria-hidden="true" /> {error}
+    </p>
+  ) : null;
+
+  const shell = (title: string, body: ReactNode, onBack?: () => void, headerAction?: ReactNode) =>
+    mobile ? (
+      <div className="m-screen">
+        <MobileTopBar title={title} onBack={onBack ?? (() => dispatch({ type: 'navigate', route: 'calendar' }))} backLabel={onBack ? 'Back' : 'Back to calendar'} />
+        <div className="m-screen-body">{body}</div>
+      </div>
+    ) : (
+      <div className="page">
+        <div className="page-header">
+          <div>
+            <h1 className="page-title">{title}</h1>
+            <p className="page-sub">Turn a photo, screenshot or PDF of your rota into shifts. You check everything before anything is saved, and imports only go into your own work calendar.</p>
+          </div>
+          {headerAction}
+        </div>
+        <div className="page-pad">{body}</div>
+      </div>
+    );
+
+  const details = <ImportDetails destinationId={destinationId} />;
+
+  // ---------------------------------------------------------------- Upload: camera viewfinder
+  if (stage === 'upload') {
+    const viewfinder = (
+      <div
+        className={`viewfinder ${drag ? 'drag' : ''}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDrag(true);
+        }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={onDrop}
+      >
+        <div className="viewfinder-frame">
+          {sampleImage(preview, null)}
+          <span className="vf-corner tl" aria-hidden="true" />
+          <span className="vf-corner tr" aria-hidden="true" />
+          <span className="vf-corner bl" aria-hidden="true" />
+          <span className="vf-corner br" aria-hidden="true" />
+        </div>
+      </div>
+    );
+    if (mobile) {
+      return shell(
+        'Import Rota',
+        <div className="m-import">
+          {viewfinder}
+          <p className="m-import-caption">
+            Take a photo of your rota
+            <br />
+            (or choose from your library)
+          </p>
+          <button type="button" className="link-btn m-sample" onClick={() => begin({ name: 'Synthetic sample rota', kind: 'sample' })} disabled={!allowed}>
+            <LuSparkles aria-hidden="true" />
+            Try the sample rota
+          </button>
+          {errorLine}
+          <div className="camera-controls">
+            <button type="button" className="cam-btn" aria-label="Choose from library" onClick={() => fileRef.current?.click()}>
+              <LuImage aria-hidden="true" />
+            </button>
+            <button type="button" className="shutter" aria-label="Take photo" onClick={() => cameraRef.current?.click()}>
+              <span aria-hidden="true" />
+            </button>
+            <button type="button" className="cam-btn" aria-label="Flash (not available in the prototype)" disabled>
+              <LuZap aria-hidden="true" />
+            </button>
+          </div>
+          {fileInputs}
+        </div>,
+      );
+    }
+    return shell(
+      'Rota Import',
+      <div className="rota-layout">
+        <section className="card rota-capture" aria-label="Capture a rota">
+          {viewfinder}
+          <p className="rota-capture-caption">Take a photo of your rota, choose a file, or drop a photo, screenshot or PDF onto the frame. You can also paste a screenshot.</p>
+          <div className="rota-capture-actions">
+            <button type="button" className="btn btn-outline" onClick={() => cameraRef.current?.click()}>
+              <LuCamera aria-hidden="true" />
+              Take photo
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => fileRef.current?.click()}>
+              <LuFolderOpen aria-hidden="true" />
+              Choose file
+            </button>
+            <button type="button" className="link-btn" onClick={() => begin({ name: 'Synthetic sample rota', kind: 'sample' })} disabled={!allowed}>
+              <LuSparkles aria-hidden="true" />
+              Try the sample rota
+            </button>
+          </div>
+          <div className="formats" aria-label="Supported formats">
+            <span className="badge">Photo</span>
+            <span className="badge">Screenshot</span>
+            <span className="badge">PDF</span>
+            <span className="badge">CSV / XLSX later</span>
+          </div>
+          {errorLine}
+          {fileInputs}
+        </section>
+        {details}
+      </div>,
+    );
+  }
+
+  // ---------------------------------------------------------------- Processing
+  if (stage === 'processing') {
+    return shell(
+      mobile ? 'Import Rota' : 'Rota Import',
+      <div className={mobile ? 'm-pad' : 'rota-layout'}>
+        <section className="card" aria-labelledby="proc-title" aria-busy="true">
+          <div className="card-head">
+            <h2 className="card-title" id="proc-title">
+              <LuScanLine aria-hidden="true" />
+              Reading {source?.kind === 'sample' ? 'the sample rota' : `“${source?.name}”`}
+            </h2>
+          </div>
+          <div className="card-body proc-body">
+            <ol className="steps" aria-live="polite">
+              {STEPS.map((label, i) => (
+                <li key={label} className={i < step ? 'done' : i === step ? 'active' : ''}>
+                  <span className="dot">{i < step ? <LuCheck aria-hidden="true" /> : null}</span>
+                  {label}
+                </li>
+              ))}
+            </ol>
+            <SourceThumb source={source} image={sampleImage(preview, null)} />
+          </div>
+        </section>
+        {mobile ? null : details}
+      </div>,
+      reset,
+    );
+  }
+
+  // ---------------------------------------------------------------- Done
+  if (stage === 'done' && result) {
+    const batch = state.imports.find((b) => b.id === result.batchId);
+    return shell(
+      mobile ? 'Review Shifts' : 'Rota Import',
+      <section className="card done-card" aria-labelledby="done-title">
+        <div className="card-head">
+          <h2 className="card-title" id="done-title">
+            <LuCheck aria-hidden="true" />
+            {batch?.undone ? 'Import undone' : `Rota imported into ${destination.name}`}
+          </h2>
+        </div>
+        <div className="card-body done-body">
+          <div className="review-head">
+            <span className="badge accent">+{result.counts.added} added</span>
+            <span className="badge warn">{result.counts.changed} changed</span>
+            <span className="badge danger">{result.counts.removed} removed</span>
+            <span className="badge">{result.counts.skipped} unchanged or skipped</span>
+          </div>
+          <p className="muted">
+            {state.privacy.deleteRotaImages ? 'The original image has been discarded from this device. ' : ''}
+            The whole import is one batch, so you can undo it in one step.
+          </p>
+          <div className="done-actions">
+            {!batch?.undone ? (
+              <button type="button" className="btn" onClick={() => void commands.undoImport(result.batchId)}>
+                <LuUndo2 aria-hidden="true" />
+                Undo import
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                if (recognition) dispatch({ type: 'setCursor', date: recognition.dateRange.start });
+                dispatch({ type: 'setView', view: mobile ? 'agenda' : 'week' });
+              }}
+            >
+              View in calendar
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={reset}>
+              Scan another
+            </button>
+          </div>
+        </div>
+      </section>,
+      reset,
+    );
+  }
+
+  if (!recognition) return null;
+  const focusIndex = focusRow ? recognition.rows.findIndex((r) => r.id === focusRow) : -1;
+  const uncertain = analysed.flatMap((a) => {
+    const pct = uncertainTime(a.row);
+    return pct === null ? [] : [{ row: a.row, pct }];
+  });
+  const shiftsFound = recognition.rows.length;
+
+  const reviewSheet = (
+    <ReviewSheet
+      analysed={analysed}
+      editing={editing}
+      focusRow={focusRow}
+      onFocusRow={setFocusRow}
+      onChange={updateRow}
+      uncertain={uncertain}
+      footer={
+        <>
+          <div className="rv-summary" role="status">
+            {importError ? (
+              <span className="rv-error" role="alert">
+                {importError}
+              </span>
+            ) : issueCount > 0 ? (
+              <span className="rv-error">
+                Answer {plural(issueCount, 'question')} marked in red to continue.
+              </span>
+            ) : (
+              <span>
+                {summaryText(count('new'), count('changed'), count('off'), count('leave'), removing, count('duplicate'))} Shifts missing from the new rota are only removed if you choose to.
+              </span>
+            )}
+          </div>
+          <div className="rv-actions">
+            <button
+              type="button"
+              className="rv-secondary"
+              aria-pressed={editing}
+              onClick={() => {
+                setEditing((v) => !v);
+                const target = uncertain[0]?.row ?? recognition.rows[0];
+                if (!editing && target) setTimeout(() => document.querySelector<HTMLInputElement>(`[data-row="${target.id}"][data-field="start"]`)?.focus(), 30);
+              }}
+            >
+              {editing ? 'Done Editing' : 'Edit Time'}
+            </button>
+            <button type="button" className="btn btn-primary rv-import" disabled={issueCount > 0 || !allowed || changeCount === 0 || importing} aria-busy={importing} onClick={() => void doImport()}>
+              Import {plural(included.length, 'Shift')}
+            </button>
+          </div>
+          {!mobile ? (
+            <button type="button" className="btn btn-ghost rv-discard" onClick={reset}>
+              Discard
+            </button>
+          ) : null}
+        </>
+      }
+    />
+  );
+
+  const intro = (
+    <p className="rv-intro">
+      We found {plural(shiftsFound, 'shift')} in your rota.
+      <br />
+      Check the times below and confirm.
+    </p>
+  );
+
+  if (mobile) {
+    return (
+      <div className="m-screen">
+        <MobileTopBar title="Review Shifts" onBack={reset} backLabel="Back to Import Rota" />
+        <div className="m-screen-body m-review">
+          {intro}
+          {reviewSheet}
+        </div>
+      </div>
+    );
+  }
+
+  return shell(
+    'Review Shifts',
+    <div className="review-layout">
+      <section className="card" aria-labelledby="src-title">
+        <div className="card-head">
+          <h2 className="card-title" id="src-title">
+            <LuImage aria-hidden="true" />
+            Source evidence
+          </h2>
+          <span className="badge">
+            <LuShieldCheck aria-hidden="true" />
+            Stays on this device
+          </span>
+        </div>
+        <div className="card-body src-body">
+          {source?.kind === 'sample' || !source ? <div className="source-preview">{sampleImage(recognition, focusIndex >= 0 ? focusIndex : null)}</div> : <SourceThumb source={source} image={null} />}
+          <p className="hint">Select a row to highlight it on the rota.</p>
+          <dl className="kv">
+            <dt>Your row</dt>
+            <dd>{recognition.personRow.value}</dd>
+            <dt>Dates</dt>
+            <dd>
+              {formatShortDate(recognition.dateRange.start)} – {formatShortDate(recognition.dateRange.end)} {recognition.dateRange.end.getFullYear()}
+            </dd>
+            <dt>Saving to</dt>
+            <dd style={calVars(destinationId)}>
+              <OwnerDot cal={destination} /> {destination.name}
+            </dd>
+          </dl>
+        </div>
+      </section>
+      <section className="rv-panel" aria-labelledby="rows-title">
+        <h2 className="sr-only" id="rows-title">
+          Review shifts
+        </h2>
+        {intro}
+        {reviewSheet}
+      </section>
+    </div>,
+    reset,
+    <button type="button" className="btn btn-outline" onClick={reset}>
+      Start again
+    </button>,
+  );
+}
+
+function summaryText(added: number, changed: number, off: number, leave: number, removed: number, duplicates: number): string {
+  const parts: string[] = [];
+  if (added) parts.push(`add ${plural(added, 'shift')}`);
+  if (off) parts.push(`mark ${plural(off, 'rest day')}`);
+  if (leave) parts.push(`add ${plural(leave, 'leave day')}`);
+  if (changed) parts.push(`change ${plural(changed, 'shift')}`);
+  if (removed) parts.push(`remove ${plural(removed, 'shift')}`);
+  const lead = parts.length ? `This will ${parts.join(', ')}.` : 'Nothing will change.';
+  return duplicates ? `${lead} ${plural(duplicates, 'shift is', 'shifts are')} already in your calendar.` : lead;
+}
+
+function ImportDetails({ destinationId }: { destinationId: CalendarId }) {
+  const { state, commands } = useStore();
+  const destination = state.calendars[destinationId];
+  return (
     <section className="card" aria-labelledby="dest-title">
       <div className="card-head">
         <h2 className="card-title" id="dest-title">
@@ -230,7 +563,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
           Import details
         </h2>
       </div>
-      <div className="card-body" style={{ display: 'grid', gap: '0.9rem' }}>
+      <div className="card-body details-body">
         <dl className="kv">
           <dt>Destination</dt>
           <dd style={calVars(destinationId)}>
@@ -255,12 +588,12 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
           </span>
         </div>
         {state.imports.length > 0 ? (
-          <div>
-            <div className="up-label">Recent imports</div>
+          <div className="recent-imports">
+            <h3>Recent imports</h3>
             {state.imports.slice(0, 3).map((b) => (
-              <div key={b.id} className="access-row" style={{ padding: '0.3rem 0' }}>
-                <span className="who">
-                  {b.addedCount} shifts · {state.calendars[b.calendarId].name}
+              <div key={b.id} className="recent-import">
+                <span>
+                  {plural(b.addedCount, 'entry', 'entries')} · {state.calendars[b.calendarId].name}
                   {b.undone ? ' · undone' : ''}
                 </span>
                 {!b.undone ? (
@@ -276,335 +609,14 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
       </div>
     </section>
   );
-
-  if (stage === 'upload') {
-    return (
-      <div className="page">
-        {header}
-        <div className="page-pad">
-          <div className="rota-layout">
-            <section className="card" style={{ padding: '1rem' }} aria-label="Upload a rota">
-              <div
-                className={`dropzone ${drag ? 'drag' : ''}`}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDrag(true);
-                }}
-                onDragLeave={() => setDrag(false)}
-                onDrop={onDrop}
-              >
-                <div className="dropzone-icon" aria-hidden="true">
-                  <LuScanLine />
-                </div>
-                <h2>{mobile ? 'Photograph your rota' : 'Drop your rota here'}</h2>
-                <p className="muted" style={{ maxWidth: '30rem' }}>
-                  {mobile
-                    ? 'Lay it flat in good light and fill the frame. Screenshots and PDFs work too.'
-                    : 'Drag in a photo, screenshot or PDF, paste a screenshot, or choose a file. On your phone you can take a photo directly.'}
-                </p>
-                <div className="formats" aria-label="Supported formats">
-                  <span className="badge">Photo</span>
-                  <span className="badge">Screenshot</span>
-                  <span className="badge">PDF</span>
-                  <span className="badge">CSV / XLSX later</span>
-                </div>
-                <div className="dropzone-actions">
-                  <button type="button" className={`btn ${mobile ? 'btn-primary btn-lg' : ''}`} onClick={() => cameraRef.current?.click()}>
-                    <LuCamera aria-hidden="true" />
-                    Take photo
-                  </button>
-                  <button type="button" className={`btn ${mobile ? 'btn-lg' : 'btn-primary'}`} onClick={() => fileRef.current?.click()}>
-                    <LuFolderOpen aria-hidden="true" />
-                    {mobile ? 'Choose from library' : 'Choose file'}
-                  </button>
-                </div>
-                <button type="button" className="link-btn" onClick={() => begin({ name: 'Synthetic sample rota', kind: 'sample' })} disabled={!allowed}>
-                  <LuSparkles aria-hidden="true" />
-                  Try the synthetic sample rota
-                </button>
-                <input ref={fileRef} type="file" accept="image/*,application/pdf" hidden onChange={onInput} aria-label="Choose a rota file" />
-                <input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden onChange={onInput} aria-label="Take a photo of your rota" />
-              </div>
-              {error ? (
-                <p className="error-text" role="alert" style={{ marginTop: '0.75rem' }}>
-                  <LuCircleAlert aria-hidden="true" style={{ verticalAlign: '-2px' }} /> {error}
-                </p>
-              ) : null}
-            </section>
-            {destinationCard}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (stage === 'processing') {
-    return (
-      <div className="page">
-        {header}
-        <div className="page-pad">
-          <div className="rota-layout">
-            <section className="card" aria-labelledby="proc-title" aria-busy="true">
-              <div className="card-head">
-                <h2 className="card-title" id="proc-title">
-                  <LuScanLine aria-hidden="true" />
-                  Reading {source?.kind === 'sample' ? 'the sample rota' : `“${source?.name}”`}
-                </h2>
-              </div>
-              <div className="card-body" style={{ display: 'grid', gap: '1rem' }}>
-                <ol className="steps" aria-live="polite">
-                  {STEPS.map((label, i) => (
-                    <li key={label} className={i < step ? 'done' : i === step ? 'active' : ''}>
-                      <span className="dot">{i < step ? <LuCheck aria-hidden="true" /> : null}</span>
-                      {label}
-                    </li>
-                  ))}
-                </ol>
-                <SourceThumb source={source} />
-              </div>
-            </section>
-            {destinationCard}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (stage === 'done' && result) {
-    const batch = state.imports.find((b) => b.id === result.batchId);
-    return (
-      <div className="page">
-        {header}
-        <div className="page-pad">
-          <section className="card" style={{ maxWidth: '40rem' }} aria-labelledby="done-title">
-            <div className="card-head">
-              <h2 className="card-title" id="done-title">
-                <LuCheck aria-hidden="true" />
-                {batch?.undone ? 'Import undone' : `Rota imported into ${destination.name}`}
-              </h2>
-            </div>
-            <div className="card-body" style={{ display: 'grid', gap: '1rem' }}>
-              <div className="review-head">
-                <span className="badge accent">+{result.counts.added} added</span>
-                <span className="badge warn">{result.counts.changed} changed</span>
-                <span className="badge danger">{result.counts.removed} removed</span>
-                <span className="badge">{result.counts.skipped} unchanged or skipped</span>
-              </div>
-              <p className="muted">
-                {state.privacy.deleteRotaImages ? 'The original image has been discarded from this device. ' : ''}
-                The whole import is one batch, so you can undo it in one step.
-              </p>
-              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
-                {!batch?.undone ? (
-                  <button type="button" className="btn" onClick={() => void commands.undoImport(result.batchId)}>
-                    <LuUndo2 aria-hidden="true" />
-                    Undo import
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => {
-                    if (recognition) dispatch({ type: 'setCursor', date: recognition.dateRange.start });
-                    dispatch({ type: 'setView', view: 'week' });
-                  }}
-                >
-                  View in calendar
-                </button>
-                <button type="button" className="btn btn-ghost" onClick={reset}>
-                  Scan another
-                </button>
-              </div>
-            </div>
-          </section>
-        </div>
-      </div>
-    );
-  }
-
-  if (!recognition) return null;
-  const focusIndex = focusRow ? recognition.rows.findIndex((r) => r.id === focusRow) : null;
-
-  return (
-    <div className="page">
-      {header}
-      <div className="page-pad" style={{ display: 'grid', gap: '1rem' }}>
-        <div className="review-head" aria-label="Summary">
-          <span className="badge">{recognition.rows.length} days found</span>
-          <span className="badge accent">+{(counts.new ?? 0) + (counts.leave ?? 0)} new</span>
-          <span className="badge warn">{counts.changed ?? 0} changed</span>
-          <span className="badge danger">{counts.cancelled ?? 0} not on new rota</span>
-          <span className="badge">{counts.duplicate ?? 0} already in calendar</span>
-          {issueCount > 0 ? (
-            <span className="badge danger">
-              <LuCircleAlert aria-hidden="true" />
-              {issueCount} need{issueCount === 1 ? 's' : ''} your answer
-            </span>
-          ) : (
-            <span className="badge ok">
-              <LuCheck aria-hidden="true" />
-              Ready to import
-            </span>
-          )}
-          {checks > 0 ? <span className="badge warn">{checks} worth checking</span> : null}
-        </div>
-
-        <div className={`review-layout ${enlarged ? 'enlarged' : ''}`}>
-          <section className="card" aria-labelledby="src-title">
-            <div className="card-head">
-              <h2 className="card-title" id="src-title">
-                <LuImage aria-hidden="true" />
-                Source evidence
-              </h2>
-              {!mobile ? (
-                <button type="button" className="btn btn-sm btn-ghost" aria-pressed={enlarged} onClick={() => setEnlarged((v) => !v)}>
-                  {enlarged ? <LuMinimize2 aria-hidden="true" /> : <LuMaximize2 aria-hidden="true" />}
-                  {enlarged ? 'Smaller' : 'Enlarge'}
-                </button>
-              ) : null}
-            </div>
-            <div className="card-body" style={{ display: 'grid', gap: '0.9rem' }}>
-              {source?.kind === 'sample' || !source ? (
-                <div className="source-preview">
-                  <SampleRotaImage
-                    dates={recognition.rows.map((r) => r.date)}
-                    codes={recognition.rows.map((r) => r.source)}
-                    personLabel={`${me.name.toUpperCase()} R.`}
-                    focusColumn={focusIndex !== null && focusIndex >= 0 ? focusIndex : null}
-                  />
-                </div>
-              ) : (
-                <SourceThumb source={source} />
-              )}
-              <div className="source-caption">
-                <LuShieldCheck aria-hidden="true" />
-                Stays on this device. Select a row to highlight its column.
-              </div>
-              <dl className="kv">
-                <dt>Your row</dt>
-                <dd>
-                  {recognition.personRow.value}
-                  <ConfidenceBadge c={recognition.personRow.confidence} />
-                </dd>
-                <dt>Dates</dt>
-                <dd>
-                  {formatDayMonth(recognition.dateRange.start)} – {formatDayMonth(recognition.dateRange.end)} {recognition.dateRange.end.getFullYear()}
-                  <ConfidenceBadge c={recognition.dateRange.confidence} />
-                </dd>
-                <dt>Key found</dt>
-                <dd>E · L · N · LD · OFF · AL</dd>
-                <dt>Saving to</dt>
-                <dd style={calVars(destinationId)}>
-                  <OwnerDot cal={destination} /> {destination.name}
-                </dd>
-              </dl>
-            </div>
-          </section>
-
-          <section className="card" aria-labelledby="rows-title" style={{ minWidth: 0 }}>
-            <div className="card-head">
-              <h2 className="card-title" id="rows-title">
-                <LuFileText aria-hidden="true" />
-                Review shifts
-              </h2>
-              <span className="muted" style={{ fontSize: '0.8125rem' }}>
-                Nothing is saved until you import
-              </span>
-            </div>
-            {mobile ? (
-              <div className="card-body rv-cards">
-                {analysed.map(({ row, status, issues }) => (
-                  <ReviewCard key={row.id} row={row} status={status} issues={issues} onChange={(p) => updateRow(row.id, p)} />
-                ))}
-              </div>
-            ) : (
-              <div style={{ overflowX: 'auto', maxHeight: '34rem', overflowY: 'auto' }}>
-                <table className="review-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">
-                        <span className="sr-only">Include</span>
-                      </th>
-                      <th scope="col">Date</th>
-                      <th scope="col">Code</th>
-                      <th scope="col">Start</th>
-                      <th scope="col">End</th>
-                      <th scope="col">Break</th>
-                      <th scope="col">Result</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {analysed.map(({ row, status, issues }) => (
-                      <ReviewTableRow
-                        key={row.id}
-                        row={row}
-                        status={status}
-                        issues={issues}
-                        focused={focusRow === row.id}
-                        onFocusRow={() => setFocusRow(row.id)}
-                        onChange={(p) => updateRow(row.id, p)}
-                      />
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            <div className="review-foot">
-              <div className="grow" role="status">
-                {importError ? (
-                  <span className="error-text" role="alert">
-                    {importError}
-                  </span>
-                ) : issueCount > 0 ? (
-                  <span className="error-text">
-                    Answer {issueCount} question{issueCount === 1 ? '' : 's'} marked in red to continue.
-                  </span>
-                ) : (
-                  <span className="muted">
-                    {changeCount} change{changeCount === 1 ? '' : 's'} will be made to {destination.name}. Shifts missing from the new rota are only removed if you choose to.
-                  </span>
-                )}
-              </div>
-              <button type="button" className="btn" onClick={reset}>
-                Discard
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={issueCount > 0 || !allowed || changeCount === 0 || importing}
-                aria-busy={importing}
-                onClick={() => void doImport()}
-              >
-                <LuUpload aria-hidden="true" />
-                Import {changeCount} to {destination.name}
-              </button>
-            </div>
-          </section>
-        </div>
-      </div>
-    </div>
-  );
 }
 
-function SourceThumb({ source }: { source: Source | null }) {
-  const { state } = useStore();
+function SourceThumb({ source, image }: { source: Source | null; image: ReactNode }) {
   if (!source) return null;
-  if (source.kind === 'sample') {
-    const rec = sampleRecognition(demoAnchor(state.now), state.currentUser, MEMBERS[state.currentUser].name, '', true);
-    return (
-      <div className="source-preview">
-        <SampleRotaImage
-          dates={rec.rows.map((r) => r.date)}
-          codes={rec.rows.map((r) => r.source)}
-          personLabel={`${MEMBERS[state.currentUser].name.toUpperCase()} R.`}
-          focusColumn={null}
-        />
-      </div>
-    );
-  }
+  if (source.kind === 'sample') return <div className="source-preview">{image}</div>;
   if (source.kind === 'image' && source.url) {
     return (
-      <div className="source-preview" style={{ background: 'var(--sunken)' }}>
+      <div className="source-preview">
         <img src={source.url} alt={`Your upload: ${source.name}`} />
       </div>
     );
@@ -622,17 +634,7 @@ function SourceThumb({ source }: { source: Source | null }) {
   );
 }
 
-function ConfidenceBadge({ c }: { c: Confidence }) {
-  const cls = c === 'high' ? 'ok' : c === 'medium' ? 'warn' : 'danger';
-  return <span className={`badge ${cls}`}>{CONFIDENCE_LABEL[c]}</span>;
-}
-
-interface RowProps {
-  row: RotaRow;
-  status: RowStatus;
-  issues: string[];
-  onChange: (patch: (r: RotaRow) => RotaRow) => void;
-}
+// ---------------------------------------------------------------- Review list (light surface, both themes)
 
 function setCode(code: string) {
   return (r: RotaRow): RotaRow => {
@@ -651,22 +653,28 @@ function setCode(code: string) {
 }
 
 function setTime(field: 'start' | 'end', value: string) {
-  return (r: RotaRow): RotaRow => ({ ...r, [field]: { value: parseHHMM(value), confidence: parseHHMM(value) === null ? 'low' : 'high' } });
+  return (r: RotaRow): RotaRow => {
+    const v = parseHHMM(value);
+    // Confirming or correcting one time resolves the uncertainty for the row's times.
+    const other = field === 'start' ? 'end' : 'start';
+    const otherField = r[other].confidence === 'medium' && v !== null ? { value: r[other].value, confidence: 'high' as const } : r[other];
+    return { ...r, [field]: { value: v, confidence: v === null ? 'low' : 'high' }, [other]: otherField };
+  };
 }
 
-function TimeInput({ label, field, row, onChange }: { label: string; field: 'start' | 'end'; row: RotaRow; onChange: RowProps['onChange'] }) {
+function TimeInput({ label, field, row, onChange }: { label: string; field: 'start' | 'end'; row: RotaRow; onChange: (p: (r: RotaRow) => RotaRow) => void }) {
   const f = row[field];
   const [text, setText] = useState(f.value === null ? '' : minutesToHHMM(f.value));
   useEffect(() => setText(f.value === null ? '' : minutesToHHMM(f.value)), [f.value]);
-  const def = shiftDef(row.code.value);
-  if (def && def.kind !== 'shift') return <span className="muted">–</span>;
   return (
     <input
-      className="mini-input"
+      className="rv-input"
       inputMode="numeric"
       placeholder="HH:MM"
       aria-label={`${label} for ${formatShortDate(row.date)}`}
       data-conf={f.confidence}
+      data-row={row.id}
+      data-field={field}
       value={text}
       onChange={(e) => setText(e.target.value)}
       onBlur={() => onChange(setTime(field, text))}
@@ -677,53 +685,119 @@ function TimeInput({ label, field, row, onChange }: { label: string; field: 'sta
   );
 }
 
-function CodeSelect({ row, onChange }: { row: RotaRow; onChange: RowProps['onChange'] }) {
+function CodeSelect({ row, onChange }: { row: RotaRow; onChange: (p: (r: RotaRow) => RotaRow) => void }) {
   return (
-    <select
-      className="mini-select"
-      aria-label={`Shift code for ${formatShortDate(row.date)}`}
-      data-conf={row.code.confidence}
-      value={row.code.value ?? ''}
-      onChange={(e) => onChange(setCode(e.target.value))}
-    >
+    <select className="rv-select" aria-label={`Shift code for ${formatShortDate(row.date)}`} data-conf={row.code.confidence} value={row.code.value ?? ''} onChange={(e) => onChange(setCode(e.target.value))}>
       {row.code.value === null ? <option value="">?</option> : null}
       {SHIFT_TEMPLATE.codes.map((c) => (
         <option key={c.code} value={c.code}>
-          {c.code}
+          {c.kind === 'off' ? 'Off' : c.short}
         </option>
       ))}
     </select>
   );
 }
 
-function Notes({ row, issues }: { row: RotaRow; issues: string[] }) {
-  const notes = [row.code, row.start, row.end, row.breakMinutes].filter((f) => f.note && f.confidence !== 'high');
-  if (notes.length === 0 && issues.length === 0) return null;
+function ReviewSheet({
+  analysed,
+  editing,
+  focusRow,
+  onFocusRow,
+  onChange,
+  uncertain,
+  footer,
+}: {
+  analysed: Analysed[];
+  editing: boolean;
+  focusRow: string | null;
+  onFocusRow: (id: string) => void;
+  onChange: (id: string, p: (r: RotaRow) => RotaRow) => void;
+  uncertain: { row: RotaRow; pct: number }[];
+  footer: ReactNode;
+}) {
   return (
-    <>
-      {notes.map((f, i) => (
-        <div key={i} className={`row-note ${f.confidence}`}>
-          {f.confidence === 'low' ? <LuCircleAlert aria-hidden="true" /> : <LuTriangleAlert aria-hidden="true" />}
-          {f.note}
+    <div className="rv-sheet">
+      <ul className="rv-list" aria-label="Shifts found">
+        {analysed.map((a) => (
+          <ReviewRow key={a.row.id} a={a} editing={editing} focused={focusRow === a.row.id} onFocusRow={() => onFocusRow(a.row.id)} onChange={(p) => onChange(a.row.id, p)} />
+        ))}
+      </ul>
+      {uncertain.map(({ row, pct }) => (
+        <div key={row.id} className="rv-uncertain" role="note">
+          <LuTriangleAlert aria-hidden="true" />
+          <div>
+            <strong>Uncertain time</strong>
+            <p>
+              The time for {formatShortDate(row.date).replace(',', '')} may be incorrect ({pct}% confidence). Please check and adjust.
+            </p>
+          </div>
         </div>
       ))}
-      {(notes.some((n) => n.confidence === 'low') ? [] : issues).map((iss) => (
-          <div key={iss} className="row-note low">
-            <LuCircleAlert aria-hidden="true" />
-            {iss}
-          </div>
-        ))}
-    </>
+      {footer}
+    </div>
   );
 }
 
-function ResultCell({ row, status, onChange }: { row: RotaRow; status: RowStatus; onChange: RowProps['onChange'] }) {
-  const b = STATUS_BADGE[status];
+function ReviewRow({ a, editing, focused, onFocusRow, onChange }: { a: Analysed; editing: boolean; focused: boolean; onFocusRow: () => void; onChange: (p: (r: RotaRow) => RotaRow) => void }) {
+  const { row, status, issues } = a;
+  const def = shiftDef(row.code.value);
+  const check = row.include && issues.length === 0 && [row.code, row.start, row.end, row.breakMinutes].some((f) => f.confidence === 'medium');
+  const tone = !row.include ? 'excluded' : issues.length ? 'issue' : check ? 'warn' : 'ok';
+  const showFields = row.include && (editing || issues.some((i) => !i.startsWith('Not on the new rota')) || row.code.confidence !== 'high');
+  const notes = [row.code, row.start, row.end, row.breakMinutes].filter((f) => f.note && f.confidence !== 'high');
+  const dateText = formatShortDate(row.date).replace(',', '');
+  const changedFrom = status === 'changed' ? ' (replaces what’s in your calendar)' : '';
   return (
-    <div style={{ display: 'grid', gap: '0.35rem', justifyItems: 'start' }}>
-      <span className={`badge ${b.cls}`}>{b.label}</span>
-      {status === 'cancelled' ? (
-        <div className="decision" role="group" aria-label={`Existing shift on ${formatShortDate(row.date)}`}>
+    <li className={`rv-row ${tone} ${focused ? 'focus' : ''}`} onClick={onFocusRow} onFocus={onFocusRow}>
+      <div className="rv-main">
+        <input
+          type="checkbox"
+          className="rv-check"
+          checked={row.include}
+          aria-label={`Include ${dateText}`}
+          onChange={() => onChange((r) => ({ ...r, include: !r.include }))}
+        />
+        <div className="rv-date">
+          <strong>{dateText}</strong>
+          <span className="rv-status">
+            {STATUS_TEXT[status]}
+            <span className="sr-only">{changedFrom}</span>
+          </span>
+        </div>
+        <div className="rv-shift">
+          <strong>{def ? (def.kind === 'off' ? 'Off' : def.short) : 'Unreadable'}</strong>
+          <span className="tnum">
+            {def?.kind === 'shift' ? `${row.start.value === null ? '??:??' : minutesToHHMM(row.start.value)} – ${row.end.value === null ? '??:??' : minutesToHHMM(row.end.value)}` : def ? '–   –' : 'Choose the code'}
+          </span>
+        </div>
+        <span className={`rv-icon ${tone}`} title={tone === 'ok' ? 'Looks right' : tone === 'warn' ? 'Check this' : tone === 'issue' ? 'Needs your answer' : 'Not imported'}>
+          {tone === 'ok' ? <LuCheck aria-hidden="true" /> : tone === 'warn' ? <LuTriangleAlert aria-hidden="true" /> : tone === 'issue' ? <LuCircleAlert aria-hidden="true" /> : <LuMinus aria-hidden="true" />}
+          <span className="sr-only">{tone === 'ok' ? 'Looks right' : tone === 'warn' ? 'Check this' : tone === 'issue' ? 'Needs your answer' : 'Not imported'}</span>
+        </span>
+      </div>
+      {showFields ? (
+        <div className="rv-fields">
+          <label>
+            <span>Shift</span>
+            <CodeSelect row={row} onChange={onChange} />
+          </label>
+          {def?.kind === 'shift' || def === undefined ? (
+            <>
+              <label>
+                <span>Start</span>
+                <TimeInput label="Start" field="start" row={row} onChange={onChange} />
+              </label>
+              <label>
+                <span>End</span>
+                <TimeInput label="End" field="end" row={row} onChange={onChange} />
+              </label>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      {row.include && status === 'cancelled' ? (
+        <div className="rv-decision" role="group" aria-label={`Existing shift on ${dateText}`}>
+          <span>Your calendar has a shift this day. Keep it or remove it?</span>
           <button type="button" aria-pressed={row.decision === 'keep'} onClick={() => onChange((r) => ({ ...r, decision: 'keep' }))}>
             Keep
           </button>
@@ -732,115 +806,22 @@ function ResultCell({ row, status, onChange }: { row: RotaRow; status: RowStatus
           </button>
         </div>
       ) : null}
-    </div>
-  );
-}
-
-function ReviewTableRow({ row, status, issues, focused, onFocusRow, onChange }: RowProps & { focused: boolean; onFocusRow: () => void }) {
-  const hasCheck = [row.code, row.start, row.end, row.breakMinutes].some((f) => f.confidence === 'medium');
-  const cls = [focused ? 'focus' : '', row.include ? '' : 'excluded', issues.length ? 'has-issue' : hasCheck ? 'has-check' : ''].join(' ');
-  const def = shiftDef(row.code.value);
-  const hasNotes = issues.length > 0 || [row.code, row.start, row.end, row.breakMinutes].some((f) => f.note && f.confidence !== 'high');
-  return (
-    <>
-    <tr className={cls} onFocus={onFocusRow} onClick={onFocusRow}>
-      <td>
-        <input
-          type="checkbox"
-          checked={row.include}
-          aria-label={`Include ${formatShortDate(row.date)}`}
-          onChange={() => onChange((r) => ({ ...r, include: !r.include }))}
-          style={{ width: '1.05rem', height: '1.05rem', accentColor: 'var(--accent)' }}
-        />
-      </td>
-      <td className="cell-date">{formatShortDate(row.date)}</td>
-      <td>
-        <CodeSelect row={row} onChange={onChange} />
-      </td>
-      <td>
-        <TimeInput label="Start" field="start" row={row} onChange={onChange} />
-      </td>
-      <td>
-        <TimeInput label="End" field="end" row={row} onChange={onChange} />
-        {def?.kind === 'shift' && row.start.value !== null && row.end.value !== null && row.end.value < row.start.value ? (
-          <div className="muted" style={{ fontSize: '0.6875rem' }}>
-            next day
-          </div>
-        ) : null}
-      </td>
-      <td>
-        {def?.kind === 'shift' ? (
-          <input
-            className="mini-input break"
-            inputMode="numeric"
-            aria-label={`Break minutes for ${formatShortDate(row.date)}`}
-            data-conf={row.breakMinutes.confidence}
-            value={row.breakMinutes.value ?? ''}
-            onChange={(e) =>
-              onChange((r) => ({ ...r, breakMinutes: { value: e.target.value === '' ? null : Math.max(0, Math.min(240, Number(e.target.value) || 0)), confidence: 'high' } }))
-            }
-          />
-        ) : (
-          <span className="muted">–</span>
-        )}
-      </td>
-      <td>
-        <ResultCell row={row} status={status} onChange={onChange} />
-      </td>
-    </tr>
-    {hasNotes ? (
-      <tr className={`note-row ${cls}`} onClick={onFocusRow}>
-        <td />
-        <td colSpan={6}>
-          <Notes row={row} issues={issues} />
-        </td>
-      </tr>
-    ) : null}
-    </>
-  );
-}
-
-function ReviewCard({ row, status, issues, onChange }: RowProps) {
-  const hasCheck = [row.code, row.start, row.end, row.breakMinutes].some((f) => f.confidence === 'medium');
-  const def = shiftDef(row.code.value);
-  return (
-    <div className={`rv-card ${issues.length ? 'has-issue' : hasCheck ? 'has-check' : ''}`} style={{ opacity: row.include ? 1 : 0.55 }}>
-      <div className="rv-card-head">
-        <label className="inline-check">
-          <input
-            type="checkbox"
-            checked={row.include}
-            onChange={() => onChange((r) => ({ ...r, include: !r.include }))}
-            style={{ width: '1.2rem', height: '1.2rem', accentColor: 'var(--accent)' }}
-          />
-          <span className="tnum">{formatShortDate(row.date)}</span>
-        </label>
-        <span className={`badge ${STATUS_BADGE[status].cls}`}>{STATUS_BADGE[status].label}</span>
-      </div>
-      <div className="rv-fields">
-        <label>
-          Code
-          <CodeSelect row={row} onChange={onChange} />
-        </label>
-        {def?.kind === 'shift' || def === undefined ? (
-          <>
-            <label>
-              Start
-              <TimeInput label="Start" field="start" row={row} onChange={onChange} />
-            </label>
-            <label>
-              End
-              <TimeInput label="End" field="end" row={row} onChange={onChange} />
-            </label>
-          </>
-        ) : (
-          <span className="muted" style={{ alignSelf: 'center' }}>
-            {def.title}
-          </span>
-        )}
-      </div>
-      <Notes row={row} issues={issues} />
-      {status === 'cancelled' ? <ResultCell row={row} status={status} onChange={onChange} /> : null}
-    </div>
+      {row.include && (notes.length || issues.length) ? (
+        <ul className="rv-notes">
+          {notes.map((f, i) => (
+            <li key={`n${i}`} className={f.confidence}>
+              {f.note}
+            </li>
+          ))}
+          {issues
+            .filter((iss) => !(notes.some((n) => n.confidence === 'low') && iss !== 'Not on the new rota: choose keep or remove.'))
+            .map((iss) => (
+              <li key={iss} className="low">
+                {iss}
+              </li>
+            ))}
+        </ul>
+      ) : null}
+    </li>
   );
 }
