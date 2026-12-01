@@ -879,3 +879,40 @@
 .app[data-layout='mobile'] .btn {
   min-height: 2.75rem;
 }
+
+/* ---------- Sync conflicts ---------- */
+.sheet-head-icon {
+  width: 1.4rem;
+  height: 1.4rem;
+  flex: none;
+  color: var(--warning);
+}
+.conflict-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9063rem;
+}
+.conflict-table th,
+.conflict-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.55rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+.conflict-table thead th {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  font-weight: 700;
+}
+.conflict-table tbody th {
+  font-weight: 650;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.conflict-table td {
+  font-weight: 600;
+  color: var(--text);
+}
+.conflict-table tr.differs td {
+  background: color-mix(in srgb, var(--warning) 9%, var(--panel));
+}

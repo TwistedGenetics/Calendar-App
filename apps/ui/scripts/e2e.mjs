@@ -83,7 +83,8 @@ async function newPage({ width, height, scheme, mobile = false, frame = true }) 
   });
   await page.clock.setFixedTime(FIXED_NOW);
   await page.goto(`${base}/${frame && !mobile ? '?frame=mac' : ''}#/calendar/month`);
-  await page.waitForSelector('.app');
+  // Calendar data arrives asynchronously from the repository adapter; the shell is aria-busy until then.
+  await page.waitForSelector('.app[aria-busy="false"]');
   return { page, context, errors };
 }
 
@@ -262,9 +263,9 @@ for (const scheme of ['dark', 'light']) {
     const btn = page.getByRole('button', { name: /^Import/ });
     assert(await btn.isEnabled(), 'import enabled once answered');
     await btn.click();
-    assert(await page.getByText(/Rota imported into Sam Work/).isVisible(), 'imported');
+    await page.getByText(/Rota imported into Sam Work/).waitFor({ timeout: 5000 });
     await page.getByRole('button', { name: 'Undo import' }).click();
-    assert(await page.getByText('Import undone').first().isVisible(), 'undone');
+    await page.getByText('Import undone').first().waitFor({ timeout: 5000 });
   });
 
   await page.getByRole('group', { name: 'Switch demo user' }).getByRole('button', { name: 'Jamie' }).click();

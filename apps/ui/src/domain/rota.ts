@@ -3,9 +3,13 @@
 // so the interface can be judged: never invent unknown fields, unresolved required
 // fields block import, absent shifts are never silently deleted, import is a batch
 // that can be undone, and the destination is restricted to the user's own calendar.
-import { addDays, atTime, dateKey, isSameDay, startOfDay } from './dates';
-import type { CalEvent, CalendarId, UserId } from './types';
-import { SAM_CYCLE, shiftDef, shiftEvent } from '../data/demo';
+import type { EventDraft, EventPatch, EventSource, IanaZone } from '@synclife/contracts';
+import { addDays, atTime, dateKey, isSameDay } from './dates';
+import type { CalEvent, CalendarId } from './types';
+import { SAM_CYCLE, shiftDef } from '../data/demo';
+import { addLocalDays, LENIENT_DST, minutesToTime } from './zoned';
+import { fingerprint } from './ids';
+import { engine as defaultEngine, type UiEngine } from '../services/engine';
 
 export type Confidence = 'high' | 'medium' | 'low';
 
@@ -156,50 +160,70 @@ export function rowIssues(row: RotaRow, status: RowStatus): string[] {
   return issues;
 }
 
+/** Stable fingerprint of the (simulated) source document: same rota, same fingerprint. */
+export function recognitionFingerprint(rec: Recognition): string {
+  return fingerprint(`${rec.sourceName}|${dateKey(rec.dateRange.start)}|${rec.rows.map((r) => r.source ?? '?').join(',')}`);
+}
+
+/** Contract writes for one import, applied later as ONE atomic WriteBatch. */
 export interface ImportPlan {
-  add: CalEvent[];
-  remove: CalEvent[];
+  creates: EventDraft[];
+  /** Changed shifts are updated in place (revision-checked), keeping their identity. */
+  updates: { existing: CalEvent; patch: EventPatch }[];
+  /** Only shifts the user explicitly chose to remove. */
+  deletes: CalEvent[];
   counts: { added: number; changed: number; removed: number; skipped: number };
 }
 
-export function planImport(
-  recognition: Recognition,
-  events: CalEvent[],
-  calendarId: CalendarId,
-  userId: UserId,
-  batchId: string,
-): ImportPlan {
-  const add: CalEvent[] = [];
-  const remove: CalEvent[] = [];
-  const counts = { added: 0, changed: 0, removed: 0, skipped: 0 };
+export interface ImportContext {
+  /** Destination slot; always the importing user's own work calendar. */
+  calendarId: CalendarId;
+  /** Destination contract calendar id. */
+  calendarUuid: string;
+  batchId: string;
+  sourceFingerprint: string;
+  zone: IanaZone;
+  newId: () => string;
+  engine?: UiEngine;
+}
+
+export function planImport(recognition: Recognition, events: CalEvent[], ctx: ImportContext): ImportPlan {
+  const engine = ctx.engine ?? defaultEngine;
+  const plan: ImportPlan = { creates: [], updates: [], deletes: [], counts: { added: 0, changed: 0, removed: 0, skipped: 0 } };
+  const { counts } = plan;
+  const source: EventSource = { type: 'rota-import', importBatchId: ctx.batchId, sourceFingerprint: ctx.sourceFingerprint };
+  const at = (date: string, minutes: number) => {
+    const r = engine.resolveLocalDateTime(date, minutesToTime(minutes), ctx.zone, LENIENT_DST);
+    return r.ok ? r.instant : null;
+  };
   for (const row of recognition.rows) {
-    const status = rowStatus(row, events, calendarId);
-    const existing = existingShiftsOn(events, calendarId, row.date);
+    const status = rowStatus(row, events, ctx.calendarId);
+    const existing = existingShiftsOn(events, ctx.calendarId, row.date);
     if (!row.include || status === 'duplicate' || status === 'off') {
       counts.skipped++;
       continue;
     }
     if (status === 'cancelled') {
       if (row.decision === 'remove') {
-        remove.push(...existing);
+        plan.deletes.push(...existing);
         counts.removed++;
       } else counts.skipped++;
       continue;
     }
     const def = shiftDef(row.code.value);
+    const date = dateKey(row.date);
     if (status === 'leave' && def) {
-      const d = startOfDay(row.date);
-      add.push({
-        id: `${batchId}-${dateKey(d)}`,
-        calendarId,
+      plan.creates.push({
+        id: ctx.newId(),
+        calendarId: ctx.calendarUuid,
         title: def.title,
-        type: 'leave',
-        start: d,
-        end: addDays(d, 1),
-        allDay: true,
+        kind: 'leave',
+        timing: 'all-day',
+        startDate: date,
+        endDate: addLocalDays(date, 1),
+        zone: ctx.zone,
         shiftCode: def.code,
-        authorId: userId,
-        importBatchId: batchId,
+        source,
       });
       counts.added++;
       continue;
@@ -208,19 +232,33 @@ export function planImport(
       counts.skipped++;
       continue;
     }
-    const ev = shiftEvent(
-      row.date,
-      { ...def, start: row.start.value, end: row.end.value, breakMinutes: row.breakMinutes.value ?? 0 },
-      calendarId,
-      userId,
-      `${batchId}-${dateKey(row.date)}`,
-    );
-    ev.importBatchId = batchId;
-    add.push(ev);
-    if (status === 'changed') {
-      remove.push(...existing);
+    const overnight = row.end.value <= row.start.value;
+    const start = at(date, row.start.value);
+    const end = at(overnight ? addLocalDays(date, 1) : date, row.end.value);
+    if (!start || !end) {
+      counts.skipped++;
+      continue;
+    }
+    const fields = {
+      title: def.title,
+      kind: 'shift' as const,
+      timing: 'timed' as const,
+      start,
+      end,
+      zone: ctx.zone,
+      location: 'Ward 7',
+      breakMinutes: row.breakMinutes.value ?? 0,
+      shiftCode: def.code,
+      source,
+    };
+    if (status === 'changed' && existing.length > 0) {
+      plan.updates.push({ existing: existing[0]!, patch: fields });
+      plan.deletes.push(...existing.slice(1));
       counts.changed++;
-    } else counts.added++;
+    } else {
+      plan.creates.push({ id: ctx.newId(), calendarId: ctx.calendarUuid, ...fields });
+      counts.added++;
+    }
   }
-  return { add, remove, counts };
+  return plan;
 }

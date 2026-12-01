@@ -47,7 +47,7 @@ const TABS: { route: Route; label: string; icon: ReactNode }[] = [
 export function MobileShell() {
   const { state, dispatch } = useStore();
   return (
-    <div className="app" data-layout="mobile">
+    <div className="app" data-layout="mobile" aria-busy={state.loading}>
       {state.route === 'calendar' ? <MobileCalendarHeader /> : <div style={{ height: 'calc(env(safe-area-inset-top, 0px) + 0.75rem)' }} />}
       <main className="m-main" id="main">
         {state.route === 'calendar' ? <MobileCalendarBody /> : null}

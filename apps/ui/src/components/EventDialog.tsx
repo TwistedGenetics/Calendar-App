@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import type { CalendarEvent, ConflictRecord } from '@synclife/contracts';
 import {
   LuBriefcase,
   LuCalendarClock,
+  LuCircleAlert,
   LuClock,
+  LuGitCompareArrows,
   LuLock,
   LuMapPin,
   LuNotebookText,
@@ -12,10 +15,8 @@ import {
   LuUser,
   LuX,
 } from 'react-icons/lu';
-import { useStore, type EventDraft, type State } from '../state/store';
+import { useStore, type EditorDraft, type State } from '../state/store';
 import {
-  addDays,
-  atTime,
   dateKey,
   diffMinutes,
   formatDuration,
@@ -27,12 +28,15 @@ import {
   startOfDay,
 } from '../domain/dates';
 import type { CalEvent, CalendarId } from '../domain/types';
+import { randomUuid } from '../domain/ids';
+import { applyPatch } from '../adapters/mockRepository';
+import type { SaveOutcome } from '../state/controller';
 import { accessFor, canWriteEvents } from '../domain/permissions';
 import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
 import { calVars, OwnerDot, Switch } from './ui';
 
 /** Default draft: the user's own work calendar is never assumed; family is the safe shared default. */
-export function newEventDraft(state: State, day: Date, startMinutes?: number): EventDraft {
+export function newEventDraft(state: State, day: Date, startMinutes?: number): EditorDraft {
   const start = startMinutes ?? (state.now.getHours() + 1) * 60;
   const clamped = Math.min(Math.max(start, 0), 22 * 60 + 30);
   return {
@@ -47,9 +51,10 @@ export function newEventDraft(state: State, day: Date, startMinutes?: number): E
   };
 }
 
-function draftFromEvent(e: CalEvent): EventDraft {
+function draftFromEvent(e: CalEvent, base: CalendarEvent | undefined): EditorDraft {
   return {
-    id: e.id,
+    id: e.eventId,
+    base,
     calendarId: e.calendarId,
     title: e.title,
     allDay: !!e.allDay,
@@ -98,6 +103,7 @@ export function EventDialogHost() {
     >
       {state.dialog?.kind === 'event' && event ? <EventDetails event={event} onClose={close} /> : null}
       {state.dialog?.kind === 'editor' ? <EventEditor key={state.dialog.draft.id ?? 'new'} draft={state.dialog.draft} onClose={close} /> : null}
+      {state.dialog?.kind === 'conflict' ? <ConflictPanel key={state.dialog.conflict.operationId} conflict={state.dialog.conflict} onClose={close} /> : null}
     </dialog>
   );
 }
@@ -115,13 +121,19 @@ function Detail({ icon, label, children }: { icon: ReactNode; label: string; chi
 }
 
 function EventDetails({ event: e, onClose }: { event: CalEvent; onClose: () => void }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, commands } = useStore();
   const cal = state.calendars[e.calendarId];
   const access = accessFor(cal, state.currentUser);
-  const writable = access !== 'viewer';
   const owner = cal.ownerId ? MEMBERS[cal.ownerId] : null;
   const minutes = diffMinutes(e.start, e.end);
-  const readOnlyReason = owner ? `${cal.name} belongs to ${owner.name}. Only ${owner.name} can change it.` : '';
+  // Editing a whole repeating series is not offered in the prototype; single occurrences open read-only.
+  const writable = access !== 'viewer' && !e.recurring;
+  const readOnlyReason = e.recurring
+    ? 'This is one occurrence of a repeating event. Repeating events can’t be changed in the prototype yet.'
+    : owner
+      ? `${cal.name} belongs to ${owner.name}. Only ${owner.name} can change it.`
+      : '';
+  const [deleting, setDeleting] = useState(false);
 
   return (
     <>
@@ -180,7 +192,7 @@ function EventDetails({ event: e, onClose }: { event: CalEvent; onClose: () => v
             </Detail>
           ) : null}
           <Detail icon={<LuUser aria-hidden="true" />} label="Added by">
-            {MEMBERS[e.authorId].name}
+            {e.authorId ? MEMBERS[e.authorId].name : 'A former member'}
             {e.importBatchId ? ' · from a rota import' : ''}
           </Detail>
         </div>
@@ -189,9 +201,14 @@ function EventDetails({ event: e, onClose }: { event: CalEvent; onClose: () => v
         <button
           type="button"
           className="btn btn-danger"
-          disabled={!writable}
+          disabled={!writable || deleting}
+          aria-busy={deleting}
           title={writable ? undefined : readOnlyReason}
-          onClick={() => dispatch({ type: 'deleteEvent', id: e.id })}
+          onClick={async () => {
+            setDeleting(true);
+            await commands.deleteEvent(e.id);
+            setDeleting(false);
+          }}
         >
           <LuTrash2 aria-hidden="true" />
           Delete
@@ -205,7 +222,7 @@ function EventDetails({ event: e, onClose }: { event: CalEvent; onClose: () => v
           className="btn btn-primary"
           disabled={!writable}
           title={writable ? undefined : readOnlyReason}
-          onClick={() => dispatch({ type: 'openDialog', dialog: { kind: 'editor', draft: draftFromEvent(e) } })}
+          onClick={() => dispatch({ type: 'openDialog', dialog: { kind: 'editor', draft: draftFromEvent(e, state.records[e.eventId]) } })}
         >
           <LuPencil aria-hidden="true" />
           Edit
@@ -215,8 +232,12 @@ function EventDetails({ event: e, onClose }: { event: CalEvent; onClose: () => v
   );
 }
 
-function EventEditor({ draft, onClose }: { draft: EventDraft; onClose: () => void }) {
-  const { state, dispatch } = useStore();
+function EventEditor({ draft, onClose }: { draft: EditorDraft; onClose: () => void }) {
+  const { state, commands } = useStore();
+  // Client-generated id for a new event: stable across retries of this form.
+  const [draftId] = useState(() => randomUuid());
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<Extract<SaveOutcome, { ok: false }> | null>(null);
   const [title, setTitle] = useState(draft.title);
   const [calendarId, setCalendarId] = useState<CalendarId>(draft.calendarId);
   const [allDay, setAllDay] = useState(draft.allDay);
@@ -241,28 +262,32 @@ function EventEditor({ draft, onClose }: { draft: EventDraft; onClose: () => voi
   }
   if (!canWriteEvents(state.calendars[calendarId], state.currentUser)) errors.calendar = 'You can only add events to your own work calendar or Family.';
   const valid = Object.keys(errors).length === 0;
-  const show = (k: string) => (submitted ? errors[k] : undefined);
+  const show = (k: string) => (submitted ? (errors[k] ?? failure?.fieldErrors[k]) : undefined);
 
-  const save = (ev: FormEvent) => {
+  const save = async (ev: FormEvent) => {
     ev.preventDefault();
     setSubmitted(true);
-    if (!valid || !day) return;
-    const startDate = allDay ? startOfDay(day) : atTime(day, startMin!);
-    const endDate = allDay ? addDays(startOfDay(day), 1) : atTime(overnight ? addDays(day, 1) : day, endMin!);
-    const existing = draft.id ? state.events.find((e) => e.id === draft.id) : undefined;
-    const event: CalEvent = {
-      ...(existing ?? { type: calendarId === 'family' ? 'social' : 'work', authorId: state.currentUser }),
-      id: draft.id ?? `local-${Date.now().toString(36)}`,
-      calendarId,
-      title: title.trim(),
-      allDay,
-      start: startDate,
-      end: endDate,
-      location: location.trim() || undefined,
-      notes: notes.trim() || undefined,
-    } as CalEvent;
-    dispatch({ type: 'saveEvent', event });
-    dispatch({ type: 'toast', message: `${draft.id ? 'Updated' : 'Added'} “${event.title}” in ${state.calendars[calendarId].name}` });
+    if (!valid || !day || saving) return;
+    setSaving(true);
+    setFailure(null);
+    const outcome = await commands.saveEvent(
+      {
+        eventId: draft.id,
+        base: draft.base,
+        calendarId,
+        title,
+        allDay,
+        date: dateKey(day),
+        start: minutesToHHMM(startMin ?? 0),
+        end: minutesToHHMM(endMin ?? 0),
+        location,
+        notes,
+      },
+      draftId,
+    );
+    setSaving(false);
+    // A conflict opens the resolution dialog instead; everything else is shown here.
+    if (!outcome.ok && !outcome.conflict) setFailure(outcome);
   };
 
   return (
@@ -276,6 +301,12 @@ function EventEditor({ draft, onClose }: { draft: EventDraft; onClose: () => voi
         </button>
       </div>
       <div className="sheet-body">
+        {failure ? (
+          <div className="perm-banner ro" role="alert">
+            <LuCircleAlert aria-hidden="true" />
+            {failure.message}
+          </div>
+        ) : null}
         <label className="field">
           <span>Title</span>
           <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Dinner with friends" autoFocus aria-invalid={!!show('title')} />
@@ -335,16 +366,120 @@ function EventEditor({ draft, onClose }: { draft: EventDraft; onClose: () => voi
           <span>Notes</span>
           <textarea className="textarea" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
         </label>
-        <p className="hint">Prototype: saved in this browser session only, no account or server.</p>
+        <p className="hint">Prototype: saved to an in-memory mock of the shared calendar for this browser session only, no account or server.</p>
       </div>
       <div className="sheet-foot">
         <button type="button" className="btn" onClick={onClose}>
           Cancel
         </button>
-        <button type="submit" className="btn btn-primary">
+        <button type="submit" className="btn btn-primary" disabled={saving} aria-busy={saving}>
           {draft.id ? 'Save changes' : 'Add event'}
         </button>
       </div>
     </form>
+  );
+}
+
+function describeWhen(e: CalendarEvent): string {
+  if (e.timing === 'all-day') {
+    const start = parseDateKey(e.startDate)!;
+    const days = Math.round((parseDateKey(e.endDate)!.getTime() - start.getTime()) / 86_400_000);
+    return `${formatFullDateYear(start)}, all day${days > 1 ? ` · ${days} days` : ''}`;
+  }
+  const start = new Date(e.start);
+  return `${formatFullDateYear(start)}, ${formatTimeRange(start, new Date(e.end))}`;
+}
+
+/** What "Keep mine" would save: this device's change applied to the latest version. */
+function yourVersion(c: ConflictRecord): CalendarEvent | null {
+  if (c.local.kind === 'delete') return null;
+  const patch = c.local.kind === 'update' ? c.local.patch : (({ id: _i, calendarId: _c, ...rest }) => rest)(c.local.draft);
+  const merged = applyPatch(c.remote, patch);
+  return merged.ok ? ({ ...c.remote, ...merged.value } as CalendarEvent) : null;
+}
+
+/**
+ * Explicit conflict resolution (SPECIFICATION: no silent last-write-wins). Shows
+ * both revisions side by side; nothing is overwritten until the user chooses.
+ * "Decide later" leaves the conflict open (the sync status keeps showing it).
+ */
+function ConflictPanel({ conflict, onClose }: { conflict: ConflictRecord; onClose: () => void }) {
+  const { state, commands } = useStore();
+  const [busy, setBusy] = useState<'local' | 'remote' | null>(null);
+  const remote = conflict.remote;
+  const mine = yourVersion(conflict);
+  const slot = state.household.userSlots[remote.updatedBy];
+  const byPartner = slot && remote.updatedBy !== state.household.actingUserId;
+  const who = byPartner ? MEMBERS[slot].name : 'Another device';
+  const theirsLabel = byPartner ? `${who}’s version` : 'Saved version';
+  const rows: { label: string; theirs: string; yours: string }[] = [
+    { label: 'Title', theirs: remote.deletedAt ? 'Deleted' : remote.title, yours: mine ? mine.title : 'Delete this event' },
+    { label: 'When', theirs: describeWhen(remote), yours: mine ? describeWhen(mine) : '–' },
+    { label: 'Location', theirs: remote.location ?? '–', yours: mine ? (mine.location ?? '–') : '–' },
+    { label: 'Notes', theirs: remote.notes ?? '–', yours: mine ? (mine.notes ?? '–') : '–' },
+  ];
+  const choose = async (choice: 'local' | 'remote') => {
+    setBusy(choice);
+    await commands.resolveConflict(conflict, choice);
+    setBusy(null);
+  };
+  return (
+    <>
+      <div className="sheet-head">
+        <LuGitCompareArrows aria-hidden="true" className="sheet-head-icon" />
+        <h2 className="sheet-title" id="sheet-title" style={{ flex: 1 }}>
+          Choose which version to keep
+        </h2>
+        <button type="button" className="icon-btn plain" aria-label="Decide later" onClick={onClose}>
+          <LuX />
+        </button>
+      </div>
+      <div className="sheet-body">
+        <div className="perm-banner ro" role="note">
+          <LuCircleAlert aria-hidden="true" />
+          {who} changed “{remote.title}” while you were editing it (now revision {remote.revision}). Nothing is overwritten until you choose.
+        </div>
+        <table className="conflict-table">
+          <caption className="sr-only">Differences between the two versions</caption>
+          <thead>
+            <tr>
+              <th scope="col">
+                <span className="sr-only">Field</span>
+              </th>
+              <th scope="col">{theirsLabel}</th>
+              <th scope="col">Your version</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const differs = r.theirs !== r.yours;
+              return (
+                <tr key={r.label} className={differs ? 'differs' : ''}>
+                  <th scope="row">{r.label}</th>
+                  <td>{r.theirs}</td>
+                  <td>
+                    {r.yours}
+                    {differs ? <span className="sr-only"> (different)</span> : null}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <p className="hint">Keep mine applies your change on top of {byPartner ? `${who}’s` : 'the saved'} version. Keep theirs discards your change.</p>
+      </div>
+      <div className="sheet-foot">
+        <button type="button" className="btn" onClick={onClose} disabled={busy !== null}>
+          Decide later
+        </button>
+        <div style={{ flex: 1 }} />
+        <button type="button" className="btn" onClick={() => void choose('remote')} disabled={busy !== null} aria-busy={busy === 'remote'}>
+          Keep {byPartner ? `${who}’s` : 'saved'}
+        </button>
+        <button type="button" className="btn btn-primary" onClick={() => void choose('local')} disabled={busy !== null || (!mine && conflict.local.kind !== 'delete')} aria-busy={busy === 'local'}>
+          Keep mine
+        </button>
+      </div>
+    </>
   );
 }

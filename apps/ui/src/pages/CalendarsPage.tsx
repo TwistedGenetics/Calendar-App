@@ -34,7 +34,7 @@ export function CalendarsPage() {
 }
 
 function CalendarCard({ cal }: { cal: CalendarDef }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, commands } = useStore();
   const theme = useResolvedTheme();
   const t = THEMES[theme];
   const me = state.currentUser;
@@ -126,7 +126,10 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
           disabled={!canManage}
           maxLength={40}
           onChange={(e) => setName(e.target.value)}
-          onBlur={() => dispatch({ type: 'renameCalendar', id: cal.id, name })}
+          onBlur={async () => {
+            // Shared data: renamed through the repository (owner-only for work calendars); restored if refused.
+            if (!(await commands.renameCalendar(cal.id, name))) setName(cal.name);
+          }}
           aria-describedby={canManage ? undefined : `cal-${cal.id}-rename-hint`}
         />
         {!canManage ? (

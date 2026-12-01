@@ -517,3 +517,11 @@ dialog.sheet::backdrop {
     --sidebar-w: 14rem;
   }
 }
+.toast.error {
+  border-left: 5px solid var(--danger);
+}
+.toast > svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  flex: none;
+}

@@ -65,7 +65,7 @@ function TimeField({ id, value, onCommit }: { id: string; value: number; onCommi
 }
 
 export function SettingsPage({ mobile }: { mobile?: boolean }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, commands } = useStore();
   const t = state.together;
   const p = state.privacy;
   return (
@@ -229,7 +229,7 @@ export function SettingsPage({ mobile }: { mobile?: boolean }) {
               />
             </Row>
             <Row label="Reset demo" desc="Restores the synthetic events and default preferences.">
-              <button type="button" className="btn btn-sm" onClick={() => dispatch({ type: 'resetDemo' })}>
+              <button type="button" className="btn btn-sm" onClick={() => void commands.resetDemo()}>
                 Reset
               </button>
             </Row>

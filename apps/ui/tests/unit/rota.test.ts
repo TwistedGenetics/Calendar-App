@@ -1,13 +1,39 @@
 import { NOW } from './setup';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planImport, rowIssues, rowStatus, sampleRecognition, type Recognition } from '../../src/domain/rota';
-import { buildDemoEvents, demoAnchor } from '../../src/data/demo';
+import { IDS } from '@synclife/contracts/fixtures';
+import { parseEventDraft } from '@synclife/contracts';
+import { planImport, recognitionFingerprint, rowIssues, rowStatus, sampleRecognition, type ImportContext, type Recognition } from '../../src/domain/rota';
+import { demoAnchor } from '../../src/data/demo';
+import { buildSeedEvents } from '../../src/data/seed';
 import { canImportRota } from '../../src/domain/permissions';
 import { DEFAULT_CALENDARS } from '../../src/data/demo';
+import { sequentialUuids } from '../../src/domain/ids';
+import { demoHouseholdIndex } from '../../src/model/household';
+import { toViewEvents } from '../../src/model/mapping';
+import { engine } from '../../src/services/engine';
 
-const events = buildDemoEvents(NOW);
+const events = toViewEvents(buildSeedEvents(NOW), demoHouseholdIndex(), NOW, engine);
 const sample = () => sampleRecognition(demoAnchor(NOW), 'Sam', 'sample', true);
+const uuid = sequentialUuids('e000');
+const ctx = (batchId: string): ImportContext => ({
+  calendarId: 'sam-work',
+  calendarUuid: IDS.samWork,
+  batchId,
+  sourceFingerprint: recognitionFingerprint(sample()),
+  zone: 'Europe/London',
+  newId: uuid,
+});
+/** Answers the three planted questions in the sample (illegible end, unreadable code, cancellation). */
+function answered(decision: 'keep' | 'remove'): Recognition {
+  const rec = sample();
+  rec.rows[8]!.end = { value: 15 * 60, confidence: 'high' };
+  rec.rows[13]!.code = { value: 'N', confidence: 'high' };
+  rec.rows[13]!.start = { value: 21 * 60, confidence: 'high' };
+  rec.rows[13]!.end = { value: 7 * 60 + 30, confidence: 'high' };
+  rec.rows[5]!.decision = decision;
+  return rec;
+}
 
 function summary(rec: Recognition, calendarId: 'sam-work' | 'jamie-work') {
   const counts: Record<string, number> = {};
@@ -36,25 +62,29 @@ test('unknown fields are never invented: unreadable cells stay null', () => {
 });
 
 test('absent shifts are only removed after an explicit "remove" decision', () => {
-  const rec = sample();
-  rec.rows[8]!.end = { value: 15 * 60, confidence: 'high' };
-  rec.rows[13]!.code = { value: 'N', confidence: 'high' };
-  rec.rows[13]!.start = { value: 21 * 60, confidence: 'high' };
-  rec.rows[13]!.end = { value: 7 * 60 + 30, confidence: 'high' };
-
-  rec.rows[5]!.decision = 'keep';
-  const keep = planImport(rec, events, 'sam-work', 'sam', 'b1');
+  const b1 = uuid();
+  const keep = planImport(answered('keep'), events, ctx(b1));
   assert.equal(keep.counts.removed, 0);
-  assert.equal(keep.remove.length, 1, 'only the changed shift is replaced');
+  assert.equal(keep.deletes.length, 0, 'nothing is removed without a decision');
+  assert.equal(keep.updates.length, 1, 'only the changed shift is replaced (updated in place)');
 
-  rec.rows[5]!.decision = 'remove';
-  const remove = planImport(rec, events, 'sam-work', 'sam', 'b2');
+  const b2 = uuid();
+  const remove = planImport(answered('remove'), events, ctx(b2));
   assert.equal(remove.counts.removed, 1);
   assert.equal(remove.counts.changed, 1);
   assert.equal(remove.counts.added, 5, '4 new shifts + 1 annual leave day');
-  assert.ok(remove.add.every((e) => e.calendarId === 'sam-work' && e.importBatchId === 'b2'));
-  const night = remove.add.find((e) => e.shiftCode === 'N' && e.start.getDate() === 20)!;
-  assert.equal(night.end.getDate(), 21, 'night shift ends the next morning');
+  assert.equal(remove.deletes.length, 1);
+  assert.ok(remove.creates.every((d) => d.calendarId === IDS.samWork && d.source?.type === 'rota-import' && d.source.importBatchId === b2));
+  assert.ok(remove.creates.every((d) => parseEventDraft(d).ok), 'valid contract drafts');
+  const update = remove.updates[0]!;
+  assert.equal(update.existing.calendarId, 'sam-work');
+  assert.equal(update.existing.revision, 1, 'sent as expectedRevision');
+  assert.equal(update.patch.shiftCode, 'L');
+  const night = remove.creates.find((d) => d.shiftCode === 'N' && d.timing === 'timed' && d.start.startsWith('2026-12-20'))!;
+  assert.ok(night && night.timing === 'timed');
+  assert.equal(night.end, '2026-12-21T07:30:00Z', 'night shift ends the next morning');
+  const leave = remove.creates.find((d) => d.kind === 'leave')!;
+  assert.deepEqual(leave.timing === 'all-day' && [leave.startDate, leave.endDate], ['2026-12-17', '2026-12-18']);
 });
 
 test('excluded rows are skipped and do not block import', () => {
