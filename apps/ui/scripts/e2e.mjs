@@ -160,6 +160,39 @@ for (const scheme of ['dark', 'light']) {
   });
   await shot(page, `${p}-02-week`);
 
+  if (scheme === 'dark') {
+    await check(`[${scheme}] keyboard: arrow keys move between time slots and events in Week view`, async () => {
+      const slot = page.locator('.tg-slot');
+      await slot.focus();
+      assert(/^Tuesday,? 1 December, 09:00 to 09:30/.test(await slot.getAttribute('aria-label')), await slot.getAttribute('aria-label'));
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowRight');
+      const label = await slot.getAttribute('aria-label');
+      assert(/^Wednesday,? 2 December, 10:00 to 10:30/.test(label), label);
+      assert(await slot.evaluate((el) => el === document.activeElement), 'focus stays on the slot');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('dialog.sheet[open]');
+      assert((await page.getByLabel('Starts (24-hour)').inputValue()) === '10:00', 'start time prefilled');
+      assert((await page.getByLabel('Date (DD/MM/YYYY)').inputValue()) === '02/12/2026', 'date prefilled');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+      const where = () =>
+        page.evaluate(() => {
+          const a = document.activeElement;
+          return { event: !!a?.classList.contains('tg-event'), col: [...document.querySelectorAll('.tg-col')].indexOf(a?.closest('.tg-col')), label: a?.getAttribute('aria-label') ?? '' };
+        });
+      await page.locator('.tg-col').nth(1).locator('.tg-event').first().focus();
+      const start = await where();
+      await page.keyboard.press('ArrowDown');
+      const down = await where();
+      assert(down.event && down.col === 1 && down.label !== start.label, `next event the same day: ${JSON.stringify(down)}`);
+      await page.keyboard.press('ArrowRight');
+      const right = await where();
+      assert(right.event && right.col === 2, `nearest event the next day: ${JSON.stringify(right)}`);
+    });
+  }
+
   await setView(page, 'Day');
   await check(`[${scheme}] day view shows side-by-side calendar lanes`, async () => {
     const lanes = await page.locator('.tg-lane-head .name').allInnerTexts();

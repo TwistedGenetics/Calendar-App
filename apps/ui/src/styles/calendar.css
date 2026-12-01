@@ -659,3 +659,27 @@ button.day-num:hover {
   gap: 0.4rem;
   font-size: 0.875rem;
 }
+
+/* Keyboard slot cursor in Week/Day (ISS-013): invisible until it has keyboard focus. */
+.tg-slot {
+  position: absolute;
+  z-index: 40;
+  display: flex;
+  align-items: flex-start;
+  padding: 0.15rem 0.45rem;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 750;
+  opacity: 0;
+  pointer-events: none;
+}
+.tg-slot:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+}

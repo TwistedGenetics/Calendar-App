@@ -214,6 +214,9 @@ export function SettingsPage({ mobile }: { mobile?: boolean }) {
               <Row label="Move between days in Month view" desc="Enter opens the selected day.">
                 <span className="badge">Arrow keys</span>
               </Row>
+              <Row label="Move between time slots and events in Week and Day views" desc="Tab into the grid, then use the arrow keys. Enter on a time slot adds an event there.">
+                <span className="badge">Arrow keys</span>
+              </Row>
             </Group>
           ) : null}
 
