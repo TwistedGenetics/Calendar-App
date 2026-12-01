@@ -24,6 +24,7 @@ Requires Node.js 22 or later. Synthetic data only; nothing leaves the browser.
 
 ```sh
 npm install
+npx playwright install chromium   # once, only needed for the end-to-end checks
 npm run dev          # http://localhost:5173 (rebuilds and reloads on change)
 ```
 
