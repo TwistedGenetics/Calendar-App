@@ -10,8 +10,12 @@
 //
 // The real engine satisfies the full contract CalendarEngine, which is a superset
 // of UiEngine, so no other UI file changes. See docs/ui/REPORT.md ("Engine seam").
-import { prototypeEngine, type UiEngine } from './prototypeEngine';
+//
+// Integrated 1 Dec 2026: the UI now runs on the Stream B engine. The prototype
+// engine stays in prototypeEngine.ts as a reference for behaviour comparisons.
+import { engine as calendarEngine } from '@synclife/calendar-engine';
+import type { UiEngine } from './prototypeEngine';
 
 export type { UiEngine } from './prototypeEngine';
 
-export const engine: UiEngine = prototypeEngine;
+export const engine: UiEngine = calendarEngine;

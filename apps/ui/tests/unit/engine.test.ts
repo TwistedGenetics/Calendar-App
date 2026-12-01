@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import { ALL_EVENTS, CALENDARS, COVERAGE, DST_CASES, EVENTS, IDS, RECURRENCE_CASES } from '@synclife/contracts/fixtures';
 import { DEFAULT_DST_POLICY, ENGINE_DEFAULT_RULES } from '@synclife/contracts';
 import { engine } from '../../src/services/engine';
-import { prototypeEngine } from '../../src/services/prototypeEngine';
+import { engine as calendarEngine } from '@synclife/calendar-engine';
 
-test('the UI engine seam currently points at the prototype engine', () => {
-  assert.equal(engine, prototypeEngine);
+test('the UI engine seam points at the Stream B calendar engine (integrated 1 Dec 2026)', () => {
+  assert.equal(engine, calendarEngine);
 });
 
 test('resolveLocalDateTime matches every contract DST case for Europe/London', () => {
@@ -82,7 +82,11 @@ test('calculateAvailability returns structured reasons (travel, rest after night
     zone: 'Europe/London',
     occurrences: [...engine.expandEvents([EVENTS.familyDinner], { start: '2026-12-03T00:00:00Z', end: '2026-12-04T00:00:00Z' })],
     calendars: CALENDARS,
-    coverage: [],
+    // Both rotas known: the engine treats a partner with no coverage entry as unknown, never free.
+    coverage: [
+      { userId: IDS.jamie, knownUntil: null },
+      { userId: IDS.sam, knownUntil: null },
+    ],
     rules: ENGINE_DEFAULT_RULES,
   })[0]!;
   assert.deepEqual(thu3.windows.map((w) => [w.start, w.end]), [['2026-12-03T08:00:00Z', '2026-12-03T19:30:00Z']]);
