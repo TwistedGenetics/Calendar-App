@@ -69,8 +69,8 @@ const MAX_OFFSET = 14 * HOUR;
 
 /**
  * Conservative window filter (a superset): all-day events are widened by the
- * maximum zone offset and recurring series are kept until their `until` date (or
- * indefinitely for `count`). Exact expansion is the calendar engine's job.
+ * maximum zone offset and recurring series are kept until their `until` date or an
+ * upper bound for `count` (indefinitely if neither). Exact expansion is the calendar engine's job.
  */
 export function overlapsWindow(event: CalendarEvent, window: TimeWindow): boolean {
   const wStart = Date.parse(window.start);
@@ -84,9 +84,16 @@ export function overlapsWindow(event: CalendarEvent, window: TimeWindow): boolea
     start = Date.parse(`${event.startDate}T00:00:00Z`) - MAX_OFFSET;
     end = Date.parse(`${event.endDate}T00:00:00Z`) + MAX_OFFSET;
   }
-  if (event.recurrence) {
-    if (event.recurrence.until) {
-      end = Date.parse(`${event.recurrence.until}T00:00:00Z`) + DAY + MAX_OFFSET + (end - start);
+  const r = event.recurrence;
+  if (r) {
+    const duration = end - start;
+    if (r.until) {
+      end = Date.parse(`${r.until}T00:00:00Z`) + DAY + MAX_OFFSET + duration;
+    } else if (r.count !== undefined) {
+      // Upper bound on the span of `count` occurrences: each step is at most one period
+      // (a weekday filter on a daily rule can stretch a step to a week).
+      const periodDays = r.freq === 'daily' ? (r.byWeekday ? 7 : 1) : r.freq === 'weekly' ? 7 : r.freq === 'monthly' ? 31 : 366;
+      end = start + r.count * r.interval * periodDays * DAY + 2 * HOUR + duration;
     } else {
       end = Number.POSITIVE_INFINITY;
     }
