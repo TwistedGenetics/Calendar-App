@@ -35,6 +35,7 @@ import { applyPatch } from '../adapters/mockRepository';
 import type { SaveOutcome } from '../state/controller';
 import { accessFor, canWriteEvents } from '../domain/permissions';
 import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
+import { eventLabel } from '../model/labels';
 import { calVars, OwnerDot, Switch } from './ui';
 
 /** Default draft: the user's own work calendar is never assumed; family is the safe shared default. */
@@ -141,13 +142,14 @@ function EventDetails({ event: e, onClose }: { event: CalEvent; onClose: () => v
 
   return (
     <>
-      <div className="sheet-head" style={{ ...calVars(e.calendarId), borderTop: '5px solid var(--c)' }}>
+      <div className="sheet-band" style={calVars(e.calendarId)} aria-hidden="true" />
+      <div className="sheet-head" style={calVars(e.calendarId)}>
         <OwnerDot cal={cal} size="lg" />
         <div style={{ flex: 1, minWidth: 0 }}>
           <h2 className="sheet-title" id="sheet-title">
-            {e.title}
+            {eventLabel(e, cal, MEMBERS).list}
           </h2>
-          <div className="muted" style={{ fontSize: '0.875rem' }}>
+          <div className="muted" style={{ fontSize: '1rem' }}>
             {cal.name}
             {owner ? ` · ${owner.name}’s calendar` : ' · Shared family calendar'}
           </div>

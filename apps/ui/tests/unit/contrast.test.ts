@@ -79,7 +79,7 @@ for (const name of themes) {
     atLeast(t.onTogether, t.together, AA, 'text on the suggested Together Time block');
     atLeast(t.text, t.togetherSurface, AA, 'slot text');
     atLeast(t.muted, t.togetherSurface, AA, 'slot secondary text');
-    atLeast(t.togetherText, t.togetherSurface, GRAPHIC, 'slot icons');
+    atLeast(t.togetherText, t.togetherSurface, AA, 'slot icons and "Plan something" links');
     for (const bg of [t.panel, t.canvas, t.sidebar]) atLeast(t.togetherText, bg, AA, 'teal text');
     atLeast(t.togetherText, mix(t.togetherText, t.panel, 0.12), AA, 'teal on its tinted button');
   });

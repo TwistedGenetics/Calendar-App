@@ -1,46 +1,67 @@
-import type { CSSProperties } from 'react';
-import { LuCircleHelp, LuHeartHandshake, LuSettings2, LuSparkles } from 'react-icons/lu';
+import { useState, type CSSProperties } from 'react';
+import { LuChevronLeft, LuChevronRight, LuCircleHelp, LuHeart, LuInfo, LuSettings2 } from 'react-icons/lu';
 import { useStore } from '../state/store';
-import { atTime, dateKey, formatDayMonth, formatDuration, formatShortDate, formatWeekdayShort, isSameDay, minutesToHHMM, startOfDay } from '../domain/dates';
-import { upcomingWindows, type DayAvailability } from '../domain/together';
+import { addDays, atTime, dateKey, formatDayMonth, formatDuration, formatShortDate, formatTime, formatWeekdayShort, isSameDay, minutesToHHMM, startOfDay } from '../domain/dates';
+import { upcomingWindows, type DayAvailability, type FreeWindow } from '../domain/together';
 import { MEMBERS } from '../data/demo';
-import { useTogether, WindowCard } from '../components/RightRail';
+import { useTogether, planTogetherDraft } from '../components/together';
+import { SuggestedTogether } from '../components/Availability';
 import { calVars } from '../components/ui';
-import { newEventDraft } from '../components/EventDialog';
+
+const SPAN = 14;
+
+/** A free window with the engine's reasons ("why this time"). */
+export function WindowCard({ w, now, onPlan }: { w: FreeWindow; now: Date; onPlan?: () => void }) {
+  return (
+    <div className="tt-window">
+      <div className="tt-window-head">
+        <span className="tt-when">{isSameDay(w.start, now) ? 'Today' : formatShortDate(w.start).replace(',', '')}</span>
+        <span className="tt-dur">{formatDuration(w.minutes)}</span>
+      </div>
+      <span className="tt-time tnum">
+        {formatTime(w.start)} – {formatTime(w.end)}
+      </span>
+      <span className="tt-why">
+        <LuInfo aria-hidden="true" />
+        <span>
+          From: {w.startReason}. Until: {w.endReason}.
+        </span>
+      </span>
+      {onPlan ? (
+        <button type="button" className="link-btn" onClick={onPlan}>
+          Plan something
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 export function TogetherPage({ compact }: { compact?: boolean }) {
   const { state, dispatch } = useStore();
-  const range = useTogether(14, startOfDay(state.now));
-  const windows = upcomingWindows(range, state.now, 6)
+  const [offset, setOffset] = useState(0);
+  const from = addDays(startOfDay(state.now), offset);
+  const range = useTogether(SPAN, from);
+  const windows = upcomingWindows(range, state.now, 20)
     .slice()
     .sort((a, b) => b.minutes - a.minutes || a.start.getTime() - b.start.getTime())
-    .slice(0, 4)
+    .slice(0, 3)
     .sort((a, b) => a.start.getTime() - b.start.getTime());
   const t = state.together;
   const unknown = range.filter((d) => d.status === 'unknown');
-
-  const plan = (start: Date, end: Date) => {
-    const draft = newEventDraft(state, start, start.getHours() * 60 + start.getMinutes());
-    draft.endMinutes = end.getHours() * 60 + end.getMinutes();
-    draft.title = 'Together time';
-    dispatch({ type: 'openDialog', dialog: { kind: 'editor', draft } });
-  };
 
   return (
     <div className="page">
       <div className="page-header">
         <div>
           <h1 className="page-title">Together Time</h1>
-          <p className="page-sub">
-            When you’re both free, after work, shared plans and travel or rest buffers. Suggestions only: nothing is ever booked automatically.
-          </p>
+          <p className="page-sub">When you’re both free, after work, shared plans and travel or rest buffers. Suggestions only: nothing is ever booked automatically.</p>
         </div>
-        <button type="button" className="btn" onClick={() => dispatch({ type: 'navigate', route: 'settings' })}>
+        <button type="button" className="btn btn-outline" onClick={() => dispatch({ type: 'navigate', route: 'settings' })}>
           <LuSettings2 aria-hidden="true" />
           Adjust rules
         </button>
       </div>
-      <div className="page-pad" style={{ display: 'grid', gap: '1.25rem' }}>
+      <div className="page-pad tt-page">
         <div className="tt-settings-chips" aria-label="Current rules">
           <span className="badge accent">
             Awake {minutesToHHMM(t.wakeStart)}–{minutesToHHMM(t.wakeEnd)}
@@ -54,9 +75,17 @@ export function TogetherPage({ compact }: { compact?: boolean }) {
           <section className="card" aria-labelledby="tl-title">
             <div className="card-head">
               <h2 className="card-title" id="tl-title">
-                <LuHeartHandshake aria-hidden="true" />
-                Next 14 days
+                <LuHeart aria-hidden="true" />
+                {formatDayMonth(from)} – {formatDayMonth(addDays(from, SPAN - 1))}
               </h2>
+              <div className="tl-nav">
+                <button type="button" className="tb-round" aria-label="Previous 14 days" disabled={offset <= 0} onClick={() => setOffset((o) => Math.max(0, o - SPAN))}>
+                  <LuChevronLeft aria-hidden="true" />
+                </button>
+                <button type="button" className="tb-round" aria-label="Next 14 days" onClick={() => setOffset((o) => o + SPAN)}>
+                  <LuChevronRight aria-hidden="true" />
+                </button>
+              </div>
               <div className="legend" aria-hidden={compact ? 'true' : undefined}>
                 <span style={calVars('jamie-work')}>
                   <i /> Jamie
@@ -80,18 +109,25 @@ export function TogetherPage({ compact }: { compact?: boolean }) {
             </div>
           </section>
 
-          <div style={{ display: 'grid', gap: '1rem' }}>
+          <div className="tt-side">
+            <section className="card tt-side-card">
+              <SuggestedTogether heading="Next shared availability" buttonClass="btn btn-tt" />
+            </section>
             <section className="card" aria-labelledby="best-title">
               <div className="card-head">
                 <h2 className="card-title" id="best-title">
-                  <LuSparkles aria-hidden="true" />
-                  Best windows
+                  Longest windows
                 </h2>
               </div>
-              <div className="card-body">
-                {windows.length === 0 ? <p className="muted">No shared free time in the next fortnight with the current rules.</p> : null}
+              <div className="card-body tt-windows">
+                {windows.length === 0 ? <p className="muted">No shared free time in these 14 days with the current rules.</p> : null}
                 {windows.map((w) => (
-                  <WindowCard key={w.start.toISOString()} w={w} now={state.now} onPlan={() => plan(w.start, w.end)} />
+                  <WindowCard
+                    key={w.start.toISOString()}
+                    w={w}
+                    now={state.now}
+                    onPlan={() => dispatch({ type: 'openDialog', dialog: { kind: 'editor', draft: planTogetherDraft(state, w) } })}
+                  />
                 ))}
               </div>
             </section>
@@ -104,12 +140,6 @@ export function TogetherPage({ compact }: { compact?: boolean }) {
                 </span>
               </div>
             ) : null}
-            <div className="notice" role="note">
-              <LuSparkles aria-hidden="true" />
-              <span>
-                Prototype logic on synthetic data. The production Together Time engine (time zones, recurring patterns, clash warnings) is scheduled for Phase 5.
-              </span>
-            </div>
           </div>
         </div>
       </div>
@@ -130,7 +160,7 @@ function Timeline({ range, compact }: { range: DayAvailability[]; compact?: bool
   const today = startOfDay(state.now);
 
   return (
-    <div className="timeline" role="table" aria-label="Availability for the next 14 days">
+    <div className="timeline" role="table" aria-label="Availability for these 14 days">
       <div className="tl-axis" aria-hidden="true">
         <span />
         <div className="ticks">

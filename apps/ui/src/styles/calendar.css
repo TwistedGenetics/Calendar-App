@@ -1,69 +1,50 @@
-/* Calendar views: month grid, time grid (week/day), agenda, mobile month. */
+/* Calendar views: month grid, filled event blocks, time grid (week/day), agenda. */
 
-/* ---------- Event pill ---------- */
+/* ---------- Filled event block (mockup: white two-line text on the calendar colour) ---------- */
 .pill {
-  --bg: color-mix(in srgb, var(--c) var(--pill-mix), var(--panel));
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
+  display: grid;
+  align-content: center;
   width: 100%;
-  min-height: 1.45rem;
-  padding: 0 0.35rem 0 0;
+  min-height: 1.9rem;
+  padding: 0.22rem 0.45rem;
   border: 0;
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--text);
-  font-size: 0.7813rem;
-  line-height: 1.25;
+  border-radius: 7px;
+  background: var(--c-fill);
+  color: var(--c-on);
+  font-size: 0.875rem;
+  letter-spacing: -0.005em;
+  line-height: 1.22;
   text-align: left;
   overflow: hidden;
-}
-/* Owner flag: a coloured tab carrying the owner's initial, so ownership never relies on colour alone. */
-.pill-flag {
-  flex: none;
-  align-self: stretch;
-  display: grid;
-  place-items: center;
-  width: 0.95rem;
-  background: var(--c);
-  color: var(--c-on);
-  font-size: 0.625rem;
-  font-weight: 800;
-  line-height: 1;
-}
-.pill-flag svg {
-  width: 0.6rem;
-  height: 0.6rem;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
 }
 .pill:hover {
-  background: color-mix(in srgb, var(--c) 36%, var(--panel));
-}
-.pill-time {
-  flex: none;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  font-size: 0.75rem;
-  color: var(--text);
-  opacity: 0.8;
+  filter: brightness(1.1);
 }
 .pill-title {
-  flex: 1;
-  min-width: 0;
-  font-weight: 600;
+  font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.pill.all-day {
-  background: var(--c);
-  color: var(--c-on);
-  font-weight: 650;
+.pill-sub {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  font-weight: 500;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.pill.all-day .pill-title {
-  font-weight: 700;
+.pill-sub svg {
+  flex: none;
+  width: 0.85rem;
+  height: 0.85rem;
 }
-.pill.all-day .pill-flag {
-  background: color-mix(in srgb, var(--c-on) 22%, var(--c));
+.pill.two-line {
+  min-height: 2.75rem;
 }
 .pill.continues {
   border-top-right-radius: 0;
@@ -73,6 +54,24 @@
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
 }
+/* Suggested Together Time block: teal-green, from the engine's free windows. */
+.pill.tt-block {
+  background: var(--together);
+  color: var(--on-together);
+  font-size: 0.8125rem;
+  letter-spacing: -0.01em;
+}
+.pill.tt-block {
+  padding-inline: 0.36rem;
+}
+.pill.tt-block .pill-sub {
+  font-size: 0.8125rem;
+  gap: 0.1rem;
+}
+.pill.tt-block .pill-sub svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}
 
 /* ---------- Month ---------- */
 .month {
@@ -80,59 +79,60 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 0 1rem 1rem;
-}
-.month-head {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  padding: 0.7rem 0 0.45rem;
-}
-.month-head div {
-  padding: 0 0.6rem;
-  font-size: 0.75rem;
-  font-weight: 750;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
+  padding: 0 1rem 1.25rem 1.1rem;
 }
 .month-grid {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-auto-rows: minmax(6.25rem, 1fr);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--grid-line);
+  border-radius: 12px;
   overflow: hidden;
-  background: var(--border);
-  gap: 1px;
+  background: var(--canvas);
 }
-.month-row {
+.month-head {
+  flex: none;
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 1px;
+  background: color-mix(in srgb, var(--panel) 70%, var(--canvas));
+  border-bottom: 1px solid var(--grid-line);
+}
+.month-head div {
+  padding: 0.55rem 0.4rem;
+  text-align: center;
+  font-size: 1rem;
+  font-weight: 650;
+  color: var(--text);
+}
+.month-head div + div {
+  border-left: 1px solid var(--grid-line);
+}
+.month-row {
+  flex: 1;
+  min-height: 6.5rem;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.month-row + .month-row {
+  border-top: 1px solid var(--grid-line);
 }
 .day-cell {
   position: relative;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 0.35rem 0.3rem 0.4rem;
-  background: var(--panel);
+  gap: 5px;
+  padding: 0.3rem 0.28rem 0.4rem;
+  background: var(--canvas);
   outline: none;
   cursor: default;
 }
-.day-cell.weekend {
-  background: color-mix(in srgb, var(--panel) 94%, var(--canvas));
+.day-cell + .day-cell {
+  border-left: 1px solid var(--grid-line);
 }
-.day-cell.outside {
-  background: var(--canvas);
-}
-.day-cell.outside .day-num {
-  color: var(--subtle);
-}
-.day-cell.selected {
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 70%, transparent);
+.day-cell.selected:not(.today) {
+  background: color-mix(in srgb, var(--text) 4%, var(--canvas));
 }
 .day-cell:focus-visible {
   box-shadow: inset 0 0 0 2px var(--focus);
@@ -140,40 +140,43 @@
 .day-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  min-height: 1.6rem;
-  padding: 0 0.1rem 0.1rem;
+  min-height: 1.75rem;
 }
 .day-num {
   display: inline-grid;
   place-items: center;
-  min-width: 1.6rem;
-  height: 1.6rem;
+  min-width: 1.75rem;
+  height: 1.75rem;
   padding: 0 0.3rem;
+  margin-left: -0.05rem;
   border-radius: 999px;
-  font-size: 0.875rem;
-  font-weight: 650;
+  font-size: 1.0625rem;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   border: 0;
   background: transparent;
+  color: var(--text);
 }
 button.day-num:hover {
   background: var(--panel-raised);
 }
+.day-cell.outside .day-num {
+  color: var(--subtle);
+  font-weight: 500;
+}
 .day-cell.today .day-num {
-  background: var(--accent);
-  color: var(--on-accent);
+  color: var(--accent-text);
   font-weight: 800;
 }
 .more-btn {
   border: 0;
   background: none;
-  padding: 0.05rem 0.4rem;
+  padding: 0.1rem 0.35rem;
   text-align: left;
-  font-size: 0.75rem;
+  font-size: 0.875rem;
   font-weight: 700;
   color: var(--muted);
-  border-radius: 5px;
+  border-radius: 6px;
 }
 .more-btn:hover {
   color: var(--text);
@@ -186,48 +189,45 @@ button.day-num:hover {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  margin: 0 1rem 1rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--panel);
+  margin: 0 1.25rem 1.25rem;
+  border: 1px solid var(--grid-line);
+  border-radius: 12px;
+  background: var(--canvas);
   overflow: hidden;
 }
 .tg-head {
   flex: none;
   display: grid;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel);
+  border-bottom: 1px solid var(--grid-line);
+  background: color-mix(in srgb, var(--panel) 70%, var(--canvas));
 }
 .tg-colhead {
-  padding: 0.55rem 0.5rem 0.45rem;
+  padding: 0.45rem 0.4rem;
   display: grid;
   justify-items: center;
-  gap: 0.1rem;
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--grid-line);
   min-width: 0;
 }
 .tg-colhead button {
   border: 0;
   background: none;
-  display: grid;
-  justify-items: center;
-  gap: 0.1rem;
-  padding: 0.1rem 0.4rem;
-  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 9px;
+  color: var(--text);
 }
 .tg-colhead button:hover {
   background: var(--panel-raised);
 }
 .tg-dow {
-  font-size: 0.75rem;
-  font-weight: 750;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
+  font-size: 1rem;
+  font-weight: 650;
 }
 .tg-date {
-  font-size: 1.25rem;
-  font-weight: 700;
+  font-size: 1.125rem;
+  font-weight: 750;
   font-variant-numeric: tabular-nums;
   display: inline-grid;
   place-items: center;
@@ -240,12 +240,13 @@ button.day-num:hover {
   color: var(--on-accent);
 }
 .tg-lane-head {
-  padding: 0.6rem 0.75rem;
+  padding: 0.6rem 0.8rem;
   display: flex;
   align-items: center;
-  gap: 0.55rem;
-  border-left: 1px solid var(--border);
+  gap: 0.6rem;
+  border-left: 1px solid var(--grid-line);
   font-weight: 700;
+  font-size: 1.0625rem;
   min-width: 0;
 }
 .tg-lane-head span.name {
@@ -256,26 +257,23 @@ button.day-num:hover {
 .tg-allday {
   flex: none;
   display: grid;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel-raised);
+  border-bottom: 1px solid var(--grid-line);
 }
 .tg-allday-label {
-  font-size: 0.6875rem;
+  font-size: 0.8125rem;
   font-weight: 700;
   color: var(--muted);
-  padding: 0.45rem 0.4rem;
+  padding: 0.5rem 0.4rem;
   text-align: right;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 .tg-allday-cell {
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--grid-line);
   padding: 0.25rem;
   display: grid;
   gap: 3px;
   align-content: start;
   min-width: 0;
-  min-height: 2rem;
+  min-height: 2.25rem;
 }
 .tg-scroll {
   flex: 1;
@@ -294,68 +292,55 @@ button.day-num:hover {
   position: absolute;
   right: 0.5rem;
   transform: translateY(-50%);
-  font-size: 0.75rem;
+  font-size: 0.875rem;
   font-weight: 600;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 .tg-col {
   position: relative;
-  border-left: 1px solid var(--border);
-  background-image: linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+  border-left: 1px solid var(--grid-line);
+  background-image: linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
   background-size: 100% var(--hour-h);
 }
 .tg-col.today {
-  background-color: color-mix(in srgb, var(--accent) 4%, var(--panel));
-}
-.tg-col.weekend {
-  background-color: color-mix(in srgb, var(--panel) 94%, var(--canvas));
+  background-color: color-mix(in srgb, var(--accent) 4%, var(--canvas));
 }
 .tg-event {
-  --bg: color-mix(in srgb, var(--c) var(--pill-mix), var(--panel));
   position: absolute;
   display: flex;
   flex-direction: column;
   gap: 0.1rem;
-  padding: 0.3rem 0.45rem;
+  padding: 0.3rem 0.5rem;
   border: 0;
-  border-left: 3px solid var(--c);
-  border-radius: 7px;
-  background: var(--bg);
-  color: var(--text);
+  border-radius: 8px;
+  background: var(--c-fill);
+  color: var(--c-on);
   text-align: left;
   overflow: hidden;
-  font-size: 0.8125rem;
-  line-height: 1.25;
-  box-shadow: 0 0 0 1px var(--panel), -2px 0 6px rgba(0, 0, 0, 0.12);
+  font-size: 0.9375rem;
+  line-height: 1.22;
+  box-shadow: 0 0 0 1px var(--canvas);
 }
 .tg-event:hover {
-  background: color-mix(in srgb, var(--c) 38%, var(--panel));
-  z-index: 2;
+  filter: brightness(1.1);
+  z-index: 20 !important;
 }
 .tg-event-title {
   font-weight: 700;
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
   min-width: 0;
-}
-.tg-event-title > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .tg-event-time {
   font-variant-numeric: tabular-nums;
-  color: var(--text);
-  opacity: 0.82;
-  font-size: 0.75rem;
-  font-weight: 600;
+  font-size: 0.875rem;
+  font-weight: 500;
   white-space: nowrap;
 }
 .tg-event-loc {
-  font-size: 0.75rem;
-  color: var(--muted);
+  font-size: 0.875rem;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -363,7 +348,7 @@ button.day-num:hover {
 .tg-event.short {
   flex-direction: row;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.45rem;
   padding-top: 0;
   padding-bottom: 0;
 }
@@ -372,8 +357,8 @@ button.day-num:hover {
   left: 0;
   right: 0;
   height: 2px;
-  background: var(--danger);
-  z-index: 3;
+  background: #ef4444;
+  z-index: 30;
   pointer-events: none;
 }
 .now-line::before {
@@ -384,282 +369,8 @@ button.day-num:hover {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: var(--danger);
+  background: #ef4444;
 }
-
-/* ---------- Agenda ---------- */
-.agenda {
-  padding: 0.5rem 1.25rem 2rem;
-  display: grid;
-  gap: 1.1rem;
-  max-width: 60rem;
-}
-.agenda-day {
-  display: grid;
-  grid-template-columns: 6.5rem minmax(0, 1fr);
-  gap: 1rem;
-}
-.agenda-date {
-  padding-top: 0.6rem;
-}
-.agenda-dow {
-  font-size: 0.75rem;
-  font-weight: 750;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.agenda-dnum {
-  font-family: var(--font-display);
-  font-size: 1.625rem;
-  font-weight: 750;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-}
-.agenda-day.today .agenda-dnum {
-  color: var(--accent-text);
-}
-.agenda-mon {
-  font-size: 0.8125rem;
-  color: var(--muted);
-}
-.agenda-list {
-  display: grid;
-  gap: 0.5rem;
-}
-.event-row {
-  display: grid;
-  grid-template-columns: 7.5rem 4px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.85rem;
-  width: 100%;
-  padding: 0.7rem 0.85rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--panel);
-  text-align: left;
-  color: var(--text);
-}
-.event-row:hover {
-  border-color: var(--border-strong);
-  background: var(--panel-raised);
-}
-.event-row .bar {
-  align-self: stretch;
-  border-radius: 4px;
-  background: var(--c);
-}
-.event-row .when {
-  font-variant-numeric: tabular-nums;
-  font-weight: 650;
-  font-size: 0.875rem;
-}
-.event-row .when small {
-  display: block;
-  font-weight: 500;
-  color: var(--muted);
-  font-size: 0.75rem;
-}
-.event-row .what {
-  min-width: 0;
-}
-.event-row .title {
-  font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.event-row .sub {
-  font-size: 0.8125rem;
-  color: var(--muted);
-  display: flex;
-  gap: 0.35rem;
-  align-items: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.event-row .sub svg {
-  width: 0.85rem;
-  height: 0.85rem;
-  flex: none;
-}
-.empty {
-  padding: 2rem 1rem;
-  text-align: center;
-  color: var(--muted);
-}
-.empty svg {
-  width: 2rem;
-  height: 2rem;
-  color: var(--subtle);
-  margin-bottom: 0.4rem;
-}
-
-/* ---------- Mobile month ---------- */
-.m-month {
-  padding: 0 0.75rem;
-}
-.m-month-head {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  padding: 0 0 0.3rem;
-}
-.m-month-head div {
-  text-align: center;
-  font-size: 0.75rem;
-  font-weight: 750;
-  color: var(--muted);
-}
-.m-month-grid {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  row-gap: 0.2rem;
-}
-.m-day {
-  display: grid;
-  justify-items: center;
-  align-content: start;
-  gap: 0.2rem;
-  height: 3.35rem;
-  padding-top: 0.3rem;
-  border: 0;
-  border-radius: 12px;
-  background: none;
-  color: var(--text);
-}
-.m-day.outside {
-  color: var(--subtle);
-}
-.m-day-num {
-  display: grid;
-  place-items: center;
-  width: 2.1rem;
-  height: 2.1rem;
-  border-radius: 50%;
-  font-size: 1rem;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
-.m-day.today .m-day-num {
-  color: var(--accent-text);
-  box-shadow: inset 0 0 0 2px var(--accent);
-  font-weight: 800;
-}
-.m-day.selected .m-day-num {
-  background: var(--accent);
-  color: var(--on-accent);
-  box-shadow: none;
-  font-weight: 800;
-}
-.m-dots {
-  display: flex;
-  gap: 3px;
-  height: 6px;
-}
-.m-dots span {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--c);
-}
-.m-dayhead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: 1rem 1rem 0.6rem;
-  border-top: 1px solid var(--border);
-  margin-top: 0.6rem;
-}
-.m-dayhead h2 {
-  font-family: var(--font-display);
-  font-size: 1.125rem;
-  font-weight: 750;
-}
-.m-list {
-  display: grid;
-  gap: 0.55rem;
-  padding: 0 1rem 1.25rem;
-}
-.m-event {
-  display: grid;
-  grid-template-columns: 4px minmax(0, 1fr) auto;
-  gap: 0.75rem;
-  align-items: center;
-  width: 100%;
-  padding: 0.8rem 0.9rem;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--panel);
-  color: var(--text);
-  text-align: left;
-}
-.m-event .bar {
-  align-self: stretch;
-  border-radius: 4px;
-  background: var(--c);
-}
-.m-event .title {
-  font-weight: 700;
-  font-size: 1rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.m-event .sub {
-  color: var(--muted);
-  font-size: 0.875rem;
-  font-variant-numeric: tabular-nums;
-}
-.m-week {
-  padding: 0.25rem 1rem 1.25rem;
-  display: grid;
-  gap: 1rem;
-}
-.m-week-day h3 {
-  font-size: 0.875rem;
-  font-weight: 750;
-  margin-bottom: 0.45rem;
-  color: var(--muted);
-}
-.m-week-day.today h3 {
-  color: var(--accent-text);
-}
-.app[data-layout='mobile'] .timegrid {
-  margin: 0 0.75rem 1rem;
-}
-.app[data-layout='mobile'] .agenda {
-  padding: 0.25rem 1rem 1.5rem;
-}
-.app[data-layout='mobile'] .agenda-day {
-  grid-template-columns: 1fr;
-  gap: 0.4rem;
-}
-.app[data-layout='mobile'] .agenda-date {
-  display: flex;
-  gap: 0.5rem;
-  align-items: baseline;
-  padding-top: 0;
-}
-.app[data-layout='mobile'] .agenda-dnum {
-  font-size: 1.25rem;
-}
-.app[data-layout='mobile'] .event-row {
-  grid-template-columns: 4px minmax(0, 1fr) auto;
-}
-.app[data-layout='mobile'] .event-row .when {
-  display: none;
-}
-
-.app[data-layout='mobile'] .tg-lane-head .badge {
-  display: none;
-}
-.app[data-layout='mobile'] .tg-lane-head {
-  padding: 0.5rem;
-  gap: 0.4rem;
-  font-size: 0.875rem;
-}
-
 /* Keyboard slot cursor in Week/Day (ISS-013): invisible until it has keyboard focus. */
 .tg-slot {
   position: absolute;
@@ -672,7 +383,7 @@ button.day-num:hover {
   background: transparent;
   color: var(--accent-text);
   font: inherit;
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
   font-weight: 750;
   opacity: 0;
   pointer-events: none;
@@ -682,4 +393,101 @@ button.day-num:hover {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
   background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+}
+
+/* ---------- Agenda (filled cards, mockup mobile "Agenda") ---------- */
+.agenda-page .agenda {
+  padding: 0.25rem 1.25rem 2rem;
+}
+.agenda {
+  display: grid;
+  gap: 1.1rem;
+  max-width: 46rem;
+}
+.agenda-status {
+  color: var(--muted);
+  font-size: 1rem;
+}
+.agenda-day {
+  display: grid;
+  gap: 0.55rem;
+}
+.agenda-heading {
+  font-family: var(--font-display);
+  font-size: 1.1875rem;
+  font-weight: 750;
+}
+.agenda-heading .agenda-today {
+  color: var(--accent-text);
+}
+.agenda-list {
+  display: grid;
+  gap: 0.55rem;
+}
+.event-row {
+  display: grid;
+  grid-template-columns: 3.5rem minmax(0, 1fr) auto;
+  align-items: stretch;
+  width: 100%;
+  min-height: 4rem;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--c-card);
+  color: var(--card-text);
+  text-align: left;
+}
+.event-row:hover {
+  filter: brightness(1.08);
+}
+.event-row .tile {
+  display: grid;
+  place-items: center;
+  background: var(--c-fill);
+  color: var(--c-on);
+}
+.event-row .tile svg {
+  width: 1.55rem;
+  height: 1.55rem;
+}
+.event-row .what {
+  min-width: 0;
+  display: grid;
+  align-content: center;
+  padding: 0.55rem 0.95rem;
+}
+.event-row .title {
+  font-weight: 700;
+  font-size: 1.125rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.event-row .sub {
+  font-size: 1rem;
+  color: var(--card-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.event-row .extra {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0 0.9rem;
+  color: var(--card-muted);
+  font-size: 0.9375rem;
+}
+.empty {
+  padding: 2rem 1rem;
+  text-align: center;
+  color: var(--muted);
+}
+.empty svg {
+  width: 2rem;
+  height: 2rem;
+  color: var(--subtle);
+  margin-bottom: 0.4rem;
 }

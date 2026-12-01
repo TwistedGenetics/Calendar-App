@@ -1,16 +1,21 @@
-import { LuCalendar, LuChevronLeft, LuChevronRight, LuPlus, LuScanLine } from 'react-icons/lu';
+import { LuCamera, LuChevronLeft, LuChevronRight, LuPlus } from 'react-icons/lu';
 import { useStore } from '../state/store';
 import type { ViewMode } from '../domain/types';
-import { formatFullDateYear, formatMonthYear, formatWeekRange } from '../domain/dates';
+import { formatMonthYear, formatShortDate, formatWeekRange, isSameDay, isSameMonth, startOfWeek } from '../domain/dates';
 import { Segmented } from './ui';
 import { newEventDraft } from './EventDialog';
+import { NotificationsButton, SearchControl } from './HeaderTools';
 
+/** Views offered in Settings > Default view (Agenda opens from "Upcoming", `A` or search). */
 export const VIEW_OPTIONS: { value: ViewMode; label: string }[] = [
   { value: 'month', label: 'Month' },
   { value: 'week', label: 'Week' },
   { value: 'day', label: 'Day' },
   { value: 'agenda', label: 'Agenda' },
 ];
+
+/** The mockup's header switcher: Month | Week | Day. */
+const SWITCHER: { value: ViewMode; label: string }[] = VIEW_OPTIONS.filter((o) => o.value !== 'agenda');
 
 export function periodTitle(view: ViewMode, cursor: Date): string {
   switch (view) {
@@ -19,26 +24,52 @@ export function periodTitle(view: ViewMode, cursor: Date): string {
     case 'week':
       return formatWeekRange(cursor);
     case 'day':
-      return formatFullDateYear(cursor);
+      return `${formatShortDate(cursor).replace(',', '')} ${cursor.getFullYear()}`;
     case 'agenda':
-      return `From ${formatFullDateYear(cursor)}`;
+      return 'Agenda';
   }
+}
+
+function showsToday(view: ViewMode, cursor: Date, now: Date): boolean {
+  if (view === 'month') return isSameMonth(cursor, now);
+  if (view === 'week') return isSameDay(startOfWeek(cursor), startOfWeek(now));
+  return isSameDay(cursor, now);
 }
 
 export function Toolbar() {
   const { state, dispatch } = useStore();
   const unit = state.view === 'agenda' ? 'fortnight' : state.view;
   return (
-    <div className="toolbar" role="toolbar" aria-label="Calendar controls">
-      <div className="toolbar-row">
+    <header className="toolbar" aria-label="Calendar controls">
+      <div className="tb-period">
+        <button type="button" className="tb-round" aria-label={`Previous ${unit}`} onClick={() => dispatch({ type: 'step', dir: -1 })}>
+          <LuChevronLeft aria-hidden="true" />
+        </button>
         <h1 className="period-title" aria-live="polite">
           {periodTitle(state.view, state.cursor)}
         </h1>
-        <div className="toolbar-spacer" />
-        <button type="button" className="btn" onClick={() => dispatch({ type: 'navigate', route: 'rota' })}>
-          <LuScanLine aria-hidden="true" />
-          Scan Rota
+        <button type="button" className="tb-round" aria-label={`Next ${unit}`} onClick={() => dispatch({ type: 'step', dir: 1 })}>
+          <LuChevronRight aria-hidden="true" />
         </button>
+        {/* Only offered once you have moved away from today, so the default header matches the mockup. */}
+        {!showsToday(state.view, state.cursor, state.now) ? (
+          <button type="button" className="btn btn-sm btn-ghost tb-today" onClick={() => dispatch({ type: 'today' })} title="Today (T)">
+            Today
+          </button>
+        ) : null}
+      </div>
+      <div className="tb-center">
+        <Segmented<ViewMode>
+          className="view-switch"
+          label="Calendar view"
+          value={state.view}
+          onChange={(view) => dispatch({ type: 'setView', view })}
+          options={SWITCHER}
+        />
+      </div>
+      <div className="tb-actions">
+        <SearchControl />
+        <NotificationsButton />
         <button
           type="button"
           className="btn btn-primary"
@@ -47,23 +78,11 @@ export function Toolbar() {
           <LuPlus aria-hidden="true" />
           New Event
         </button>
+        <button type="button" className="btn btn-outline" onClick={() => dispatch({ type: 'navigate', route: 'rota' })}>
+          <LuCamera aria-hidden="true" />
+          Scan Rota
+        </button>
       </div>
-      <div className="toolbar-row">
-        <div className="toolbar-nav">
-          <button type="button" className="icon-btn" aria-label={`Previous ${unit}`} onClick={() => dispatch({ type: 'step', dir: -1 })}>
-            <LuChevronLeft />
-          </button>
-          <button type="button" className="icon-btn" aria-label={`Next ${unit}`} onClick={() => dispatch({ type: 'step', dir: 1 })}>
-            <LuChevronRight />
-          </button>
-          <button type="button" className="btn" onClick={() => dispatch({ type: 'today' })}>
-            <LuCalendar aria-hidden="true" />
-            Today
-          </button>
-        </div>
-        <div className="toolbar-spacer" />
-        <Segmented<ViewMode> label="Calendar view" value={state.view} onChange={(view) => dispatch({ type: 'setView', view })} options={VIEW_OPTIONS} />
-      </div>
-    </div>
+    </header>
   );
 }

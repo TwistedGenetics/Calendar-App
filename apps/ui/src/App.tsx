@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react';
 import { LuCircleAlert } from 'react-icons/lu';
 import { useStore } from './state/store';
 import { useApplyTheme } from './theme/useTheme';
-import { useMediaQuery } from './components/ui';
+import { AppIcon, useMediaQuery } from './components/ui';
 import { Sidebar } from './components/Sidebar';
 import { Toolbar } from './components/Toolbar';
 import { MonthView } from './components/MonthView';
@@ -15,6 +15,7 @@ import { TogetherPage } from './pages/TogetherPage';
 import { RotaPage } from './pages/RotaPage';
 import { CalendarsPage } from './pages/CalendarsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { AvailabilityPage } from './pages/AvailabilityPage';
 
 function useShortcuts(enabled: boolean) {
   const { state, dispatch } = useStore();
@@ -33,7 +34,11 @@ function useShortcuts(enabled: boolean) {
         d: () => dispatch({ type: 'setView', view: 'day' }),
         a: () => dispatch({ type: 'setView', view: 'agenda' }),
         n: () => dispatch({ type: 'openDialog', dialog: { kind: 'editor', draft: newEventDraft(state, state.cursor) } }),
-        '/': () => document.querySelector<HTMLInputElement>('[data-shortcut="search"]')?.focus(),
+        '/': () => {
+          const input = document.querySelector<HTMLInputElement>('[data-shortcut="search"]');
+          if (input) input.focus();
+          else document.querySelector<HTMLButtonElement>('[data-shortcut="search-open"]')?.click();
+        },
       };
       const fn = map[e.key.toLowerCase()];
       if (fn) {
@@ -57,7 +62,7 @@ function CalendarBody() {
       return <TimeGrid mode="day" />;
     case 'agenda':
       return (
-        <div className="page">
+        <div className="page agenda-page">
           <AgendaView />
         </div>
       );
@@ -83,21 +88,22 @@ function DesktopShell({ showRail, frame }: { showRail: boolean; frame: 'preview'
               </>
             ) : null}
           </div>
-          <div className="titlebar-title">SYNC LIFE</div>
+          <div className="titlebar-title">
+            <AppIcon className="titlebar-icon" />
+            SYNC LIFE
+          </div>
           <div className="titlebar-right" />
         </div>
       ) : null}
-      <div className={`shell ${rail ? 'with-rail' : ''}`}>
+      <div className={`shell ${rail ? 'with-rail' : ''} ${state.route === 'calendar' ? '' : 'no-head'}`}>
         <Sidebar />
+        {/* The header spans the calendar and the right rail, as in the mockup. */}
+        {state.route === 'calendar' ? <Toolbar /> : null}
         <main className="main" id="main" tabIndex={-1}>
-          {state.route === 'calendar' ? (
-            <>
-              <Toolbar />
-              <CalendarBody />
-            </>
-          ) : null}
+          {state.route === 'calendar' ? <CalendarBody /> : null}
           {state.route === 'together' ? <TogetherPage /> : null}
           {state.route === 'rota' ? <RotaPage /> : null}
+          {state.route === 'availability' ? <AvailabilityPage /> : null}
           {state.route === 'calendars' ? <CalendarsPage /> : null}
           {state.route === 'settings' ? <SettingsPage /> : null}
         </main>

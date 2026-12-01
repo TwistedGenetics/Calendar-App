@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { LuCheck, LuEye, LuLock, LuPalette, LuRotateCcw, LuShieldCheck, LuUserX, LuUsers } from 'react-icons/lu';
+import { LuCalendar, LuCheck, LuEye, LuLock, LuPalette, LuRotateCcw, LuShieldCheck, LuUserX, LuUsers } from 'react-icons/lu';
 import { useStore } from '../state/store';
 import type { CalendarDef, UserId } from '../domain/types';
 import { accessFor, accessLabel, canManageCalendar } from '../domain/permissions';
@@ -63,7 +63,7 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
           <h2 className="cal-card-name" id={`cal-${cal.id}-name`}>
             {cal.name}
           </h2>
-          <div className="muted" style={{ fontSize: '0.8125rem' }}>
+          <div className="muted" style={{ fontSize: '0.9375rem' }}>
             {owner ? `Work calendar · owned by ${owner.name}` : 'Shared household calendar'}
           </div>
         </div>
@@ -85,7 +85,7 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
                 {MEMBERS[u].name}
                 {u === me ? ' (you)' : ''}
               </span>
-              <span className="muted" style={{ fontSize: '0.8125rem' }}>
+              <span className="muted" style={{ fontSize: '0.9375rem' }}>
                 {a === 'owner' ? 'Add, edit, delete, import' : a === 'editor' ? 'Add, edit, delete' : 'View only'}
               </span>
               <span className={`badge ${a === 'viewer' ? '' : 'accent'}`}>{accessLabel(a)}</span>
@@ -93,7 +93,7 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
           );
         })}
         <div className="access-row">
-          <span className="avatar" style={{ '--c': 'var(--sunken)', '--c-on': 'var(--muted)' } as CSSProperties} aria-hidden="true">
+          <span className="avatar" style={{ '--c-fill': 'var(--sunken)', '--c-on': 'var(--muted)', boxShadow: 'inset 0 0 0 1px var(--border-strong)' } as CSSProperties} aria-hidden="true">
             <LuUserX />
           </span>
           <span className="who">Anyone else</span>
@@ -176,14 +176,19 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
           </button>
         </div>
         <div className="preview-pills" aria-label="Preview">
-          <span className="pill" style={{ pointerEvents: 'none' }}>
-            <span className="pill-flag">{owner ? owner.initials : 'F'}</span>
-            <span className="pill-time">09:00</span>
-            <span className="pill-title">Timed event</span>
+          <span className="pill two-line" aria-hidden="true">
+            <span className="pill-title">{owner ? `${owner.name} – Day` : cal.name}</span>
+            <span className="pill-sub">{owner ? '08:00 – 16:00' : 'Cinema 19:00'}</span>
           </span>
-          <span className="pill all-day" style={{ pointerEvents: 'none' }}>
-            <span className="pill-flag">{owner ? owner.initials : 'F'}</span>
-            <span className="pill-title">All-day event</span>
+          <span className="event-row preview-card" aria-hidden="true">
+            <span className="tile">
+              <LuCalendar />
+            </span>
+            <span className="what">
+              <span className="title">{owner ? `${owner.name} – Day Shift` : `${cal.name} – Cinema`}</span>
+              <span className="sub">{owner ? '08:00 – 16:00' : '19:00 – 22:00'}</span>
+            </span>
+            <span />
           </span>
         </div>
         <span className={pass ? 'hint' : 'error-text'} role="status">
@@ -217,7 +222,7 @@ function HouseholdCard() {
               {MEMBERS[u].name}
               {u === state.currentUser ? ' (you)' : ''}
             </span>
-            <span className="muted" style={{ fontSize: '0.8125rem' }}>
+            <span className="muted" style={{ fontSize: '0.9375rem' }}>
               Owns {MEMBERS[u].name} Work · edits Family
             </span>
           </div>
