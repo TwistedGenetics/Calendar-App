@@ -20,3 +20,6 @@ Open items, known limitations and questions for review. Severity: **High** block
 | ISS-014 | Low | Testing | Only Chromium was tested. Safari/WKWebView (iOS Capacitor) needs version 16.2+ for `color-mix()`; not verified. | Device testing in Phase 6. |
 | ISS-015 | Low | Layout | Between 760 and 1179 px wide the right rail is hidden with no toggle; Upcoming is still available through Agenda and Together Time has its own page. | Owner to confirm whether a toggle is wanted. |
 | ISS-016 | Low | Product | A Family event is suggested as the default for New Event, so the user's own work calendar is never assumed. | Owner to confirm. |
+| ISS-017 | Low | Coordination | The build machine has 2 CPU cores; five concurrent stream agents share it, so their test runs are slower and agents may batch work. | Informational. |
+| ISS-018 | Low | CI | `.github/workflows/ci.yml` runs on GitHub Actions (free for public repositories; counts against free minutes if the repository is private). Read-only permissions, no secrets, no deployment. | Owner may disable or restrict. |
+| ISS-019 | Low | Tooling | `gh` is not authenticated in the build environment, so integration uses local `--no-ff` merges pushed to `integration` rather than GitHub pull requests. Compare views on GitHub show each stream's changes. | Owner may enable PRs later. |

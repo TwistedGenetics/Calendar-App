@@ -1,0 +1,16 @@
+{
+  "name": "@synclife/platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "PlatformServices implementations (web, Electron, Capacitor): file picker, camera, secure storage, notifications. Shells live in apps/desktop and apps/mobile.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test \"tests/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@synclife/contracts": "0.1.0"
+  }
+}

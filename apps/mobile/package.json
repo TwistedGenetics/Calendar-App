@@ -1,0 +1,7 @@
+{
+  "name": "@synclife/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Capacitor iOS/Android shell around the built apps/ui bundle, plus native platform bridges.",
+  "type": "module"
+}

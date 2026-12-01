@@ -1,0 +1,16 @@
+{
+  "name": "@synclife/sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Repository adapters (in-memory mock with the same observable behaviour as production), durable operation queue, conflict handling, tombstones, and backend policy/migration drafts (not provisioned).",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test \"tests/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@synclife/contracts": "0.1.0"
+  }
+}

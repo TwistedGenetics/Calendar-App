@@ -1,0 +1,16 @@
+{
+  "name": "@synclife/rota-import",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first rota extraction (OCR layout -> DraftBatch), comparison with existing shifts, explicit approval into an atomic batch, undo, synthetic rota fixtures and an accuracy benchmark.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test \"tests/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@synclife/contracts": "0.1.0"
+  }
+}

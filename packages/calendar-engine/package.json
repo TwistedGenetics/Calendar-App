@@ -1,0 +1,16 @@
+{
+  "name": "@synclife/calendar-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pure, deterministic calendar engine: validation, DST-safe local time resolution, recurrence expansion, clash detection, availability (Together Time) and work hours.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test \"tests/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@synclife/contracts": "0.1.0"
+  }
+}

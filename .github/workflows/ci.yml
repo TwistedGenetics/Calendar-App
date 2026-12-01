@@ -1,0 +1,33 @@
+# Continuous integration: typecheck, unit/contract tests, UI build and end-to-end checks.
+# Read-only permissions; no secrets; no deployment or publishing.
+name: CI
+
+on:
+  push:
+    branches: [integration, 'feature/**', 'phase-1/**']
+  pull_request:
+    branches: [integration, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # No lockfile yet (ISS-002): install from the pinned manifests.
+      - run: npm install --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e

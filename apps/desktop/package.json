@@ -1,0 +1,7 @@
+{
+  "name": "@synclife/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Electron macOS shell (Apple Silicon first). Loads the built apps/ui bundle with hardened defaults (context isolation, no Node integration in the renderer, strict CSP).",
+  "type": "module"
+}

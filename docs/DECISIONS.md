@@ -34,3 +34,18 @@ Each entry records a decision, why it was made and what would change it. Entries
 
 ## ADR-008 Synthetic data is generated relative to the current week
 - **Decision:** `src/data/demo.ts` builds events around the Monday of the current week, so the prototype always looks populated. Screenshots and tests freeze the clock at Tue 1 Dec 2026 10:30 Europe/London for reproducible output.
+
+## ADR-009 Monorepo layout and package resolution
+- **Decision:** npm workspaces (`apps/*`, `packages/*`) with the paths from PARALLEL.md, plus TypeScript `paths` in `tsconfig.base.json` that point `@synclife/*` at each package's `src/index.ts`. esbuild and tsx both honour these paths, so packages resolve without a build step or installed symlinks.
+- **Why:** Works offline (the build environment cannot reach the npm registry) and keeps one typecheck and one test command for the whole repository.
+
+## ADR-010 Contract v0.1 shape
+- **Decision:** `packages/contracts` defines the discriminated `CalendarEvent` union (`timing: 'timed'` with UTC instants plus zone, `timing: 'all-day'` with local dates, exclusive end), `Calendar` (work calendars require `ownerId`; family has `ownerId: null`), `RepositoryAdapter` (revision-checked writes with operation IDs, atomic batches, change feed with cursor, sync state and explicit conflict resolution), `CalendarEngine` (pure functions; "now" is always passed in), `RotaAdapter` (extract, compare, approve, undo) and `PlatformServices`. Availability reasons are structured codes, not strings, so the UI owns wording.
+- **Why:** Mirrors docs/INTERFACES.md one to one so streams can work against the same types.
+
+## ADR-011 Runtime validation with zod (strict objects)
+- **Decision:** zod 3.25 schemas at trust boundaries; objects are strict, so unknown or server-managed fields (for example a smuggled `role` or `createdBy`) are rejected.
+- **Why:** The specification requires role-escalation prevention and validated OCR output; strict parsing makes both testable.
+
+## ADR-012 Shared fixtures are verified against the platform tz database
+- **Decision:** Contract tests check every DST, recurrence and overnight expectation in `fixtures.ts` against `Intl` time-zone data, so a wrong fixture fails before any stream relies on it.

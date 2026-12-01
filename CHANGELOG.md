@@ -2,6 +2,16 @@
 
 All notable changes to SYNC LIFE. Versions before 1.0 are prototypes and are not released.
 
+## [Unreleased] - integration baseline (2026-12-01)
+
+### Added
+- Parallel development foundation: npm-workspace monorepo (`apps/ui`, `apps/desktop`, `apps/mobile`, `packages/contracts`, `packages/calendar-engine`, `packages/sync`, `packages/rota-import`, `packages/platform`).
+- Shared contract v0.1.0: TypeScript types, strict zod validators and synthetic cross-stream fixtures (DST, recurrence, overnight shifts, authorisation matrix, scenarios), with 10 contract tests.
+- `docs/WORKSTREAMS.md` kickoff record, CI workflow, ADR-009 to ADR-012.
+
+### Changed
+- Phase 1 prototype moved from the repository root to `apps/ui` (history preserved). New UI screenshots go to `docs/ui/screenshots/`.
+
 ## [0.1.0-phase1] - 2026-12-01 (branch `phase-1/visual-prototype`, not merged)
 
 ### Added
