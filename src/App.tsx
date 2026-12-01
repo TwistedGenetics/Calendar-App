@@ -1,0 +1,146 @@
+import { useEffect, useMemo } from 'react';
+import { useStore } from './state/store';
+import { useApplyTheme } from './theme/useTheme';
+import { useMediaQuery } from './components/ui';
+import { Sidebar } from './components/Sidebar';
+import { Toolbar } from './components/Toolbar';
+import { MonthView } from './components/MonthView';
+import { TimeGrid } from './components/TimeGrid';
+import { AgendaView } from './components/AgendaView';
+import { RightRail } from './components/RightRail';
+import { EventDialogHost, newEventDraft } from './components/EventDialog';
+import { MobileShell } from './components/MobileShell';
+import { TogetherPage } from './pages/TogetherPage';
+import { RotaPage } from './pages/RotaPage';
+import { CalendarsPage } from './pages/CalendarsPage';
+import { SettingsPage } from './pages/SettingsPage';
+
+function useShortcuts(enabled: boolean) {
+  const { state, dispatch } = useStore();
+  useEffect(() => {
+    if (!enabled) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || state.dialog) return;
+      const el = e.target as HTMLElement;
+      if (el.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const map: Record<string, () => void> = {
+        t: () => dispatch({ type: 'today' }),
+        j: () => dispatch({ type: 'step', dir: 1 }),
+        k: () => dispatch({ type: 'step', dir: -1 }),
+        m: () => dispatch({ type: 'setView', view: 'month' }),
+        w: () => dispatch({ type: 'setView', view: 'week' }),
+        d: () => dispatch({ type: 'setView', view: 'day' }),
+        a: () => dispatch({ type: 'setView', view: 'agenda' }),
+        n: () => dispatch({ type: 'openDialog', dialog: { kind: 'editor', draft: newEventDraft(state, state.cursor) } }),
+        '/': () => document.querySelector<HTMLInputElement>('[data-shortcut="search"]')?.focus(),
+      };
+      const fn = map[e.key.toLowerCase()];
+      if (fn) {
+        e.preventDefault();
+        fn();
+      }
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [enabled, state, dispatch]);
+}
+
+function CalendarBody() {
+  const { state } = useStore();
+  switch (state.view) {
+    case 'month':
+      return <MonthView />;
+    case 'week':
+      return <TimeGrid mode="week" />;
+    case 'day':
+      return <TimeGrid mode="day" />;
+    case 'agenda':
+      return (
+        <div className="page">
+          <AgendaView />
+        </div>
+      );
+  }
+}
+
+function DesktopShell({ showRail, frame }: { showRail: boolean; frame: 'preview' | 'electron' | null }) {
+  const { state } = useStore();
+  const rail = showRail && state.route === 'calendar';
+  return (
+    <div className="app" data-layout="desktop">
+      <a className="sr-only" href="#main">
+        Skip to main content
+      </a>
+      {frame ? (
+        <div className="titlebar">
+          <div className="traffic" aria-hidden="true">
+            {frame === 'preview' ? (
+              <>
+                <span />
+                <span />
+                <span />
+              </>
+            ) : null}
+          </div>
+          <div className="titlebar-title">SYNC LIFE</div>
+          <div className="titlebar-right" />
+        </div>
+      ) : null}
+      <div className={`shell ${rail ? 'with-rail' : ''}`}>
+        <Sidebar />
+        <main className="main" id="main" tabIndex={-1}>
+          {state.route === 'calendar' ? (
+            <>
+              <Toolbar />
+              <CalendarBody />
+            </>
+          ) : null}
+          {state.route === 'together' ? <TogetherPage /> : null}
+          {state.route === 'rota' ? <RotaPage /> : null}
+          {state.route === 'calendars' ? <CalendarsPage /> : null}
+          {state.route === 'settings' ? <SettingsPage /> : null}
+        </main>
+        {rail ? <RightRail /> : null}
+      </div>
+    </div>
+  );
+}
+
+function ToastHost() {
+  const { state, dispatch } = useStore();
+  const toast = state.toast;
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => dispatch({ type: 'dismissToast' }), toast.undo ? 7000 : 4000);
+    return () => clearTimeout(t);
+  }, [toast, dispatch]);
+  if (!toast) return null;
+  return (
+    <div className="toast" role="status" key={toast.id}>
+      <span>{toast.message}</span>
+      {toast.undo ? (
+        <button type="button" onClick={() => dispatch(toast.undo!)}>
+          Undo
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+export function App() {
+  useApplyTheme();
+  const mobile = useMediaQuery('(max-width: 759px)');
+  const wide = useMediaQuery('(min-width: 1180px)');
+  const frame = useMemo<'preview' | 'electron' | null>(() => {
+    if (/Electron/i.test(navigator.userAgent)) return 'electron';
+    return new URLSearchParams(location.search).get('frame') === 'mac' ? 'preview' : null;
+  }, []);
+  useShortcuts(!mobile);
+  return (
+    <>
+      {mobile ? <MobileShell /> : <DesktopShell showRail={wide} frame={frame} />}
+      <EventDialogHost />
+      <ToastHost />
+    </>
+  );
+}

@@ -1,0 +1,244 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import {
+  LuBell,
+  LuCalendarCog,
+  LuFlaskConical,
+  LuHeartHandshake,
+  LuKeyboard,
+  LuMonitor,
+  LuMoon,
+  LuPalette,
+  LuShieldCheck,
+  LuSun,
+} from 'react-icons/lu';
+import { useStore } from '../state/store';
+import type { TextSize, ThemePref, UserId, ViewMode } from '../domain/types';
+import { minutesToHHMM, parseHHMM } from '../domain/dates';
+import { Segmented, Switch } from '../components/ui';
+import { VIEW_OPTIONS } from '../components/Toolbar';
+
+function Row({ label, desc, children, htmlFor }: { label: string; desc?: ReactNode; children: ReactNode; htmlFor?: string }) {
+  return (
+    <div className="set-row">
+      <div className="set-text">
+        {htmlFor ? (
+          <label className="set-label" htmlFor={htmlFor}>
+            {label}
+          </label>
+        ) : (
+          <div className="set-label">{label}</div>
+        )}
+        {desc ? <div className="set-desc">{desc}</div> : null}
+      </div>
+      <div className="set-control">{children}</div>
+    </div>
+  );
+}
+
+function Group({ title, icon, children }: { title: string; icon: ReactNode; children: ReactNode }) {
+  return (
+    <section className="card set-group" aria-label={title}>
+      <h2>
+        {icon}
+        {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+function TimeField({ id, value, onCommit }: { id: string; value: number; onCommit: (m: number) => void }) {
+  const [text, setText] = useState(minutesToHHMM(value));
+  useEffect(() => setText(minutesToHHMM(value)), [value]);
+  const parsed = parseHHMM(text);
+  return (
+    <input
+      id={id}
+      className="input tnum"
+      inputMode="numeric"
+      value={text}
+      aria-invalid={parsed === null}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => (parsed === null ? setText(minutesToHHMM(value)) : onCommit(parsed))}
+    />
+  );
+}
+
+export function SettingsPage({ mobile }: { mobile?: boolean }) {
+  const { state, dispatch } = useStore();
+  const t = state.together;
+  const p = state.privacy;
+  return (
+    <div className="page">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Settings</h1>
+          <p className="page-sub">Preferences on this device. Nothing here is synced in the prototype.</p>
+        </div>
+      </div>
+      <div className="page-pad">
+        <div className="settings">
+          <Group title="Appearance" icon={<LuPalette aria-hidden="true" />}>
+            <Row label="Theme" desc="Follow your system, or choose light or dark.">
+              <Segmented<ThemePref>
+                label="Theme"
+                value={state.theme}
+                onChange={(theme) => dispatch({ type: 'setTheme', theme })}
+                options={[
+                  { value: 'system', label: mobile ? 'Auto' : 'System', icon: <LuMonitor aria-hidden="true" /> },
+                  { value: 'light', label: 'Light', icon: <LuSun aria-hidden="true" /> },
+                  { value: 'dark', label: 'Dark', icon: <LuMoon aria-hidden="true" /> },
+                ]}
+              />
+            </Row>
+            <Row label="Text size" desc="Makes all text and controls larger.">
+              <Segmented<TextSize>
+                label="Text size"
+                value={state.textSize}
+                onChange={(size) => dispatch({ type: 'setTextSize', size })}
+                options={[
+                  { value: 'standard', label: <span style={{ fontSize: '0.85em' }}>A</span>, ariaLabel: 'Standard' },
+                  { value: 'large', label: <span style={{ fontSize: '1.1em' }}>A</span>, ariaLabel: 'Large' },
+                  { value: 'xlarge', label: <span style={{ fontSize: '1.4em' }}>A</span>, ariaLabel: 'Extra large' },
+                ]}
+              />
+            </Row>
+            <Row label="Calendar colours" desc="Change each calendar’s colour on the Calendars screen. Names and owner initials always appear alongside colour.">
+              <button type="button" className="btn btn-sm" onClick={() => dispatch({ type: 'navigate', route: 'calendars' })}>
+                Open
+              </button>
+            </Row>
+          </Group>
+
+          <Group title="Calendar" icon={<LuCalendarCog aria-hidden="true" />}>
+            <Row label="Default view" htmlFor="set-default-view">
+              <select
+                id="set-default-view"
+                className="input select wide"
+                value={state.defaultView}
+                onChange={(e) => dispatch({ type: 'setDefaultView', view: e.target.value as ViewMode })}
+              >
+                {VIEW_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label="Week starts on" desc="UK convention.">
+              <span className="badge">Monday</span>
+            </Row>
+            <Row label="Time format">
+              <span className="badge">24-hour</span>
+            </Row>
+            <Row label="Time zone" desc="Daylight-saving changes are handled in Phase 2.">
+              <span className="badge">Europe/London</span>
+            </Row>
+          </Group>
+
+          <Group title="Together Time" icon={<LuHeartHandshake aria-hidden="true" />}>
+            <Row label="Awake from" htmlFor="set-wake-start" desc="Free time is only suggested inside your waking hours.">
+              <TimeField id="set-wake-start" value={t.wakeStart} onCommit={(m) => m < t.wakeEnd && dispatch({ type: 'setTogether', patch: { wakeStart: m } })} />
+            </Row>
+            <Row label="Awake until" htmlFor="set-wake-end">
+              <TimeField id="set-wake-end" value={t.wakeEnd} onCommit={(m) => m > t.wakeStart && dispatch({ type: 'setTogether', patch: { wakeEnd: m } })} />
+            </Row>
+            <Row label="Travel buffer" htmlFor="set-commute" desc="Added before and after on-site work.">
+              <select id="set-commute" className="input select" value={t.commuteMinutes} onChange={(e) => dispatch({ type: 'setTogether', patch: { commuteMinutes: Number(e.target.value) } })}>
+                {[0, 15, 30, 45, 60].map((m) => (
+                  <option key={m} value={m}>
+                    {m} min
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label="Rest after night shifts" htmlFor="set-rest">
+              <select id="set-rest" className="input select" value={t.restAfterNightMinutes} onChange={(e) => dispatch({ type: 'setTogether', patch: { restAfterNightMinutes: Number(e.target.value) } })}>
+                {[0, 240, 360, 480].map((m) => (
+                  <option key={m} value={m}>
+                    {m / 60} h
+                  </option>
+                ))}
+              </select>
+            </Row>
+            <Row label="Shortest window" htmlFor="set-min">
+              <select id="set-min" className="input select" value={t.minWindowMinutes} onChange={(e) => dispatch({ type: 'setTogether', patch: { minWindowMinutes: Number(e.target.value) } })}>
+                {[30, 60, 90, 120].map((m) => (
+                  <option key={m} value={m}>
+                    {m} min
+                  </option>
+                ))}
+              </select>
+            </Row>
+          </Group>
+
+          <Group title="Rota import and privacy" icon={<LuShieldCheck aria-hidden="true" />}>
+            <Row label="Process rotas on this device" desc="Cloud recognition stays off. It would need your informed opt-in and an approved provider in a later phase.">
+              <Switch checked onChange={() => undefined} label="Process rotas on this device" disabled />
+            </Row>
+            <Row label="Delete original images after review" desc="Recommended. Turn off only if you want to keep them securely on this device.">
+              <Switch checked={p.deleteRotaImages} onChange={(v) => dispatch({ type: 'setPrivacy', patch: { deleteRotaImages: v } })} label="Delete original images after review" />
+            </Row>
+            <Row label="Hide details in notification previews" desc="Lock-screen notifications show “Calendar updated” instead of event details.">
+              <Switch checked={p.hidePushDetails} onChange={(v) => dispatch({ type: 'setPrivacy', patch: { hidePushDetails: v } })} label="Hide details in notification previews" />
+            </Row>
+          </Group>
+
+          <Group title="Notifications" icon={<LuBell aria-hidden="true" />}>
+            <Row label="Shift change alerts" desc="Opt in to hear when your partner’s shifts change.">
+              <Switch checked={p.shiftChangeAlerts} onChange={(v) => dispatch({ type: 'setPrivacy', patch: { shiftChangeAlerts: v } })} label="Shift change alerts" />
+            </Row>
+            <Row label="Clash warnings" desc="Warn when a new family event overlaps either work calendar.">
+              <Switch checked={p.clashWarnings} onChange={(v) => dispatch({ type: 'setPrivacy', patch: { clashWarnings: v } })} label="Clash warnings" />
+            </Row>
+          </Group>
+
+          {!mobile ? (
+            <Group title="Keyboard shortcuts" icon={<LuKeyboard aria-hidden="true" />}>
+              <Row label="Today · Next · Previous">
+                <span className="badge">T</span>
+                <span className="badge">J</span>
+                <span className="badge">K</span>
+              </Row>
+              <Row label="Month · Week · Day · Agenda">
+                <span className="badge">M</span>
+                <span className="badge">W</span>
+                <span className="badge">D</span>
+                <span className="badge">A</span>
+              </Row>
+              <Row label="New event · Search">
+                <span className="badge">N</span>
+                <span className="badge">/</span>
+              </Row>
+              <Row label="Move between days in Month view" desc="Enter opens the selected day.">
+                <span className="badge">Arrow keys</span>
+              </Row>
+            </Group>
+          ) : null}
+
+          <Group title="Prototype" icon={<LuFlaskConical aria-hidden="true" />}>
+            <Row label="Viewing as" desc="Switch to see how permissions look for each partner.">
+              <Segmented<UserId>
+                label="Viewing as"
+                value={state.currentUser}
+                onChange={(user) => dispatch({ type: 'setUser', user })}
+                options={[
+                  { value: 'jamie', label: 'Jamie' },
+                  { value: 'sam', label: 'Sam' },
+                ]}
+              />
+            </Row>
+            <Row label="Reset demo" desc="Restores the synthetic events and default preferences.">
+              <button type="button" className="btn btn-sm" onClick={() => dispatch({ type: 'resetDemo' })}>
+                Reset
+              </button>
+            </Row>
+            <Row label="About" desc="SYNC LIFE Phase 1 visual prototype. Synthetic data only: no account, server, database, OCR or paid service.">
+              <span className="badge">v0.1.0</span>
+            </Row>
+          </Group>
+        </div>
+      </div>
+    </div>
+  );
+}
