@@ -1,0 +1,83 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const readJson = async (file: string) => JSON.parse(await readFile(path.join(root, file), 'utf8')) as Record<string, any>;
+/** Source with comment lines removed, so prose such as "never file://" does not trip the checks. */
+const source = async (file: string) =>
+  (await readFile(path.join(root, 'src', file), 'utf8'))
+    .split('\n')
+    .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+    .join('\n');
+
+test('electron-builder config: unsigned arm64 DMG, never published', async () => {
+  const c = await readJson('electron-builder.json');
+  assert.equal(c.publish, null);
+  assert.deepEqual(c.mac.target, [{ target: 'dmg', arch: ['arm64'] }]);
+  assert.equal(c.mac.identity, null, 'signing skipped');
+  assert.equal(c.mac.notarize, false);
+  assert.equal(c.mac.hardenedRuntime, false, 'documented requirement when signing is disabled');
+  assert.equal(c.dmg.sign, false);
+  assert.equal(c.asar, true);
+  assert.equal(c.appId, 'com.example.synclife', 'placeholder until the owner chooses an id');
+  assert.ok(c.files.includes('!**/*.map'));
+  assert.equal(c.win, undefined);
+  assert.equal(c.linux, undefined);
+});
+
+test('electron-builder config flips hardening fuses', async () => {
+  const f = (await readJson('electron-builder.json')).electronFuses;
+  assert.equal(f.runAsNode, false);
+  assert.equal(f.enableNodeOptionsEnvironmentVariable, false);
+  assert.equal(f.enableNodeCliInspectArguments, false);
+  assert.equal(f.enableEmbeddedAsarIntegrityValidation, true);
+  assert.equal(f.onlyLoadAppFromAsar, true);
+  assert.equal(f.enableCookieEncryption, true);
+  assert.equal(f.grantFileProtocolExtraPrivileges, false);
+  assert.equal(f.resetAdHocDarwinSignature, true, 'arm64 binaries need a valid ad-hoc signature after fuse flips');
+});
+
+test('package scripts never publish and pin exact tool versions', async () => {
+  const p = await readJson('package.json');
+  assert.equal(p.main, 'dist/main.cjs');
+  assert.match(p.scripts['dist:mac'], /--publish never/);
+  assert.equal(p.dependencies, undefined, 'everything is bundled; no runtime node_modules in the app');
+  for (const [name, version] of Object.entries(p.devDependencies as Record<string, string>)) {
+    assert.match(version, /^\d+\.\d+\.\d+$/, `${name} pinned exactly`);
+  }
+});
+
+test('main process uses the hardened building blocks', async () => {
+  const main = await source('main.ts');
+  for (const needle of [
+    'registerSchemesAsPrivileged',
+    'app.enableSandbox()',
+    'requestSingleInstanceLock',
+    'setPermissionRequestHandler',
+    'setPermissionCheckHandler',
+    'setDevicePermissionHandler(() => false)',
+    'onBeforeRequest',
+    'setWindowOpenHandler',
+    "'will-navigate'",
+    "'will-redirect'",
+    "'will-attach-webview'",
+    'protocol.handle(APP_SCHEME',
+    'isTrustedIpcSender',
+    'createMainWindowOptions',
+  ]) {
+    assert.ok(main.includes(needle), needle);
+  }
+  assert.doesNotMatch(main, /file:\/\/|loadFile\(|nodeIntegration:\s*true|contextIsolation:\s*false|sandbox:\s*false|@electron\/remote|console\./);
+});
+
+test('preload exposes only the validated bridge', async () => {
+  const preload = await source('preload.ts');
+  assert.match(preload, /exposeInMainWorld\(ELECTRON_BRIDGE_GLOBAL, createPreloadBridge\(electron\.ipcRenderer\)\)/);
+  assert.equal((preload.match(/exposeInMainWorld/g) ?? []).length, 1);
+  const bridge = await source('preload-bridge.ts');
+  assert.doesNotMatch(bridge, /ipc\.(send|on|sendSync)\(|ipcRenderer\b(?!Like)/);
+  assert.doesNotMatch(bridge + preload, /node:|from 'fs'|from 'path'|process\./);
+});
