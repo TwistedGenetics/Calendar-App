@@ -6,7 +6,14 @@ import { MEMBERS } from '../data/demo';
 
 /** CSS custom properties that bind a component to a calendar's live colour. */
 export function calVars(id: CalendarId): CSSProperties {
-  return { '--c': `var(--cal-${id})`, '--c-on': `var(--cal-${id}-on)` } as CSSProperties;
+  return {
+    '--c': `var(--cal-${id})`,
+    '--c-fill': `var(--cal-${id}-fill)`,
+    '--c-on': `var(--cal-${id}-on)`,
+    '--c-check': `var(--cal-${id}-check)`,
+    '--c-fg': `var(--cal-${id}-fg)`,
+    '--c-card': `var(--cal-${id}-card)`,
+  } as CSSProperties;
 }
 
 export function ownerOf(cal: CalendarDef): Member | null {

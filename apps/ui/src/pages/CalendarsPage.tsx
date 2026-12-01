@@ -3,7 +3,7 @@ import { LuCheck, LuEye, LuLock, LuPalette, LuRotateCcw, LuShieldCheck, LuUserX,
 import { useStore } from '../state/store';
 import type { CalendarDef, UserId } from '../domain/types';
 import { accessFor, accessLabel, canManageCalendar } from '../domain/permissions';
-import { accessibleForeground, contrastRatio, isValidHex, mix, onColour } from '../domain/colour';
+import { calendarPalette, contrastRatio, isValidHex, onColour } from '../domain/colour';
 import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
 import { CALENDAR_SWATCHES, THEMES } from '../theme/tokens';
 import { calVars, OwnerDot, Switch } from '../components/ui';
@@ -46,12 +46,12 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
   useEffect(() => setHex(cal.colour), [cal.colour]);
   useEffect(() => setName(cal.name), [cal.name]);
 
-  const pillBg = mix(cal.colour, t.panel, t.pillMix / 100);
-  const pillContrast = contrastRatio(t.text, pillBg);
-  const fg = accessibleForeground(cal.colour, t.panel);
-  const fgContrast = contrastRatio(fg, t.panel);
-  const chipContrast = contrastRatio(onColour(cal.colour), cal.colour);
-  const pass = pillContrast >= 4.5 && chipContrast >= 4.5;
+  // The exact colours the calendar is drawn with in this theme (all contrast-tested).
+  const palette = calendarPalette(cal.colour, t);
+  const fillContrast = contrastRatio(palette.onFill, palette.fill);
+  const cardContrast = contrastRatio(t.cardText, palette.card);
+  const fgContrast = contrastRatio(palette.text, t.panel);
+  const pass = fillContrast >= 4.5 && cardContrast >= 4.5 && fgContrast >= 4.5;
 
   const setColour = (c: string) => dispatch({ type: 'setCalendarColour', id: cal.id, colour: c });
 
@@ -187,9 +187,9 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
           </span>
         </div>
         <span className={pass ? 'hint' : 'error-text'} role="status">
-          {pass ? '✓ ' : '⚠ '}Text contrast on this theme: event {pillContrast.toFixed(1)}:1, filled {chipContrast.toFixed(1)}:1
+          {pass ? '✓ ' : '⚠ '}Text contrast on this theme: filled events {fillContrast.toFixed(1)}:1, agenda cards {cardContrast.toFixed(1)}:1
           {pass ? ' (meets WCAG AA).' : '. Below AA 4.5:1, choose another shade.'}
-          <span className="sr-only"> Accessible text shade {fg}, {fgContrast.toFixed(1)}:1.</span>
+          <span className="sr-only"> Event fill {palette.fill}. Calendar name colour {palette.text}, {fgContrast.toFixed(1)}:1.</span>
         </span>
       </div>
     </section>

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect } from 'react';
 import { useStore } from '../state/store';
 import { useMediaQuery } from '../components/ui';
-import { accessibleForeground, onColour } from '../domain/colour';
+import { calendarPalette } from '../domain/colour';
 import { THEMES, type ThemeName } from './tokens';
 
 export function useResolvedTheme(): ThemeName {
@@ -10,7 +10,11 @@ export function useResolvedTheme(): ThemeName {
   return state.theme === 'system' ? (systemDark ? 'dark' : 'light') : state.theme;
 }
 
-/** Applies theme, text size and live calendar colour variables to <html>. */
+/**
+ * Applies theme, text size and live calendar colour variables to <html>. Calendar
+ * colours are set through the CSSOM (style.setProperty), which a strict
+ * `style-src 'self'` Content-Security-Policy allows.
+ */
 export function useApplyTheme(): ThemeName {
   const { state } = useStore();
   const theme = useResolvedTheme();
@@ -18,11 +22,14 @@ export function useApplyTheme(): ThemeName {
     const root = document.documentElement;
     root.dataset.theme = theme;
     root.dataset.textSize = state.textSize;
-    const panel = THEMES[theme].panel;
     for (const cal of Object.values(state.calendars)) {
-      root.style.setProperty(`--cal-${cal.id}`, cal.colour);
-      root.style.setProperty(`--cal-${cal.id}-on`, onColour(cal.colour));
-      root.style.setProperty(`--cal-${cal.id}-fg`, accessibleForeground(cal.colour, panel));
+      const p = calendarPalette(cal.colour, THEMES[theme]);
+      root.style.setProperty(`--cal-${cal.id}`, p.identity);
+      root.style.setProperty(`--cal-${cal.id}-fill`, p.fill);
+      root.style.setProperty(`--cal-${cal.id}-on`, p.onFill);
+      root.style.setProperty(`--cal-${cal.id}-check`, p.check);
+      root.style.setProperty(`--cal-${cal.id}-fg`, p.text);
+      root.style.setProperty(`--cal-${cal.id}-card`, p.card);
     }
   }, [theme, state.textSize, state.calendars]);
   useEffect(() => {
