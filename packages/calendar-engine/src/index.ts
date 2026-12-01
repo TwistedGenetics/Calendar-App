@@ -3,8 +3,9 @@
 // Baseline stubs: every function throws until Stream B implements it.
 import type { CalendarEngine } from '@synclife/contracts';
 import { resolveLocalDateTime } from './resolve';
+import { expandEvents } from './expand';
 
-export { resolveLocalDateTime };
+export { resolveLocalDateTime, expandEvents };
 
 export class NotImplementedError extends Error {
   override name = 'NotImplementedError';
@@ -17,7 +18,6 @@ const todo =
   };
 
 export const validateEvent: CalendarEngine['validateEvent'] = todo('validateEvent');
-export const expandEvents: CalendarEngine['expandEvents'] = todo('expandEvents');
 export const detectClashes: CalendarEngine['detectClashes'] = todo('detectClashes');
 export const calculateAvailability: CalendarEngine['calculateAvailability'] = todo('calculateAvailability');
 export const calculateWorkHours: CalendarEngine['calculateWorkHours'] = todo('calculateWorkHours');
