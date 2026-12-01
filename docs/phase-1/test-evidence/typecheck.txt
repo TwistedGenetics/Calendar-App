@@ -1,0 +1,2 @@
+$ npm run typecheck   (tsc --noEmit -p tsconfig.json, TypeScript 6.0.3)
+exit 0 - no type errors

@@ -1,0 +1,7 @@
+$ npm run build:single
+
+  dist/app.js   316.8kb
+  dist/app.css   38.8kb
+
+⚡ Done
+single-file build: dist-single/index.html (356 KB)
