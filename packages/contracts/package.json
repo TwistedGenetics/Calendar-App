@@ -1,0 +1,17 @@
+{
+  "name": "@synclife/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SYNC LIFE shared contract v0.1: types, runtime validators and synthetic cross-stream fixtures. Lead-owned.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./fixtures": "./src/fixtures.ts"
+  },
+  "scripts": {
+    "test": "node --import tsx --test \"tests/*.test.ts\""
+  },
+  "dependencies": {
+    "zod": "3.25.76"
+  }
+}
