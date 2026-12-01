@@ -12,8 +12,8 @@
     "apps/*"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --import tsx --test \"packages/*/tests/**/*.test.ts\" \"apps/ui/tests/unit/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p apps/desktop/tsconfig.json && tsc --noEmit -p apps/mobile/tsconfig.json",
+    "test": "node --import tsx --test \"packages/*/tests/**/*.test.ts\" \"apps/ui/tests/unit/*.test.ts\" \"apps/desktop/tests/**/*.test.ts\" \"apps/mobile/tests/**/*.test.ts\"",
     "test:contracts": "node --import tsx --test \"packages/contracts/tests/*.test.ts\"",
     "build": "node apps/ui/scripts/build.mjs",
     "build:single": "node apps/ui/scripts/build.mjs --single",
