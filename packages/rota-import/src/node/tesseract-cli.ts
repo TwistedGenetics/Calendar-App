@@ -13,7 +13,10 @@ export interface TesseractCliOptions {
   binary?: string;
   /** Default "eng". */
   lang?: string;
-  /** Page segmentation mode. Default 11 (sparse text), which suits table grids. */
+  /**
+   * Page segmentation mode. Default 4 (single column of text of variable sizes): best of
+   * 3/4/11 on the synthetic benchmark at 1x scale (docs/rota-import/BENCHMARK.md).
+   */
   psm?: number;
   /** Default 60 s. */
   timeoutMs?: number;
@@ -85,7 +88,7 @@ export class TesseractCliOcrEngine implements OcrEngine {
   private readonly opts: Required<Omit<TesseractCliOptions, 'config'>> & { config: Record<string, string> };
 
   constructor(options: TesseractCliOptions = {}) {
-    this.opts = { binary: 'tesseract', lang: 'eng', psm: 11, timeoutMs: 60_000, threads: 1, config: {}, ...options };
+    this.opts = { binary: 'tesseract', lang: 'eng', psm: 4, timeoutMs: 60_000, threads: 1, config: {}, ...options };
     this.name = `tesseract-cli (${this.opts.lang}, psm ${this.opts.psm})`;
   }
 

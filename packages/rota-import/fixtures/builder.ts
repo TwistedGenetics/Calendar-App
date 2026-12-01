@@ -142,7 +142,8 @@ export function renderHtml(spec: TableSpec, style: HtmlStyle = {}): string {
     })
     .join('');
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-body{margin:24px;background:#fff;color:#111;font-family:${s.fontFamily};font-size:${s.fontSize}px}
+body{margin:0;background:#fff;color:#111;font-family:${s.fontFamily};font-size:${s.fontSize}px}
+#sheet{display:inline-block;padding:24px;background:#fff}
 h1{font-size:${Math.round(s.fontSize * 1.3)}px;margin:0 0 10px}
 .cap{font-weight:bold;margin:14px 0 6px}
 table{border-collapse:collapse;table-layout:fixed}
@@ -150,5 +151,5 @@ th,td{border:${s.borders};width:${s.colWidth}px;height:${Math.round(s.fontSize *
 th.lab,td.lab{width:${s.labelWidth}px;text-align:left}
 tr.z td{background:#eef1f4}
 .foot{margin-top:12px}
-</style></head><body>${(spec.title ?? []).map((t, i) => (i === 0 ? `<h1>${esc(t)}</h1>` : `<p>${esc(t)}</p>`)).join('')}${blocks}${(spec.footer ?? []).map((f) => `<p class="foot">${esc(f)}</p>`).join('')}</body></html>`;
+</style></head><body><div id="sheet">${(spec.title ?? []).map((t, i) => (i === 0 ? `<h1>${esc(t)}</h1>` : `<p>${esc(t)}</p>`)).join('')}${blocks}${(spec.footer ?? []).map((f) => `<p class="foot">${esc(f)}</p>`).join('')}</div></body></html>`;
 }
