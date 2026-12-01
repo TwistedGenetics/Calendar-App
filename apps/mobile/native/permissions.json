@@ -1,0 +1,30 @@
+{
+  "status": "DRAFT - wording needs owner approval before any store submission",
+  "ios": {
+    "infoPlist": {
+      "NSCameraUsageDescription": "SYNC LIFE uses the camera only when you choose to photograph a work rota, so it can read your shifts. The photo stays on your device.",
+      "NSPhotoLibraryUsageDescription": "SYNC LIFE lets you pick a rota photo or screenshot from your library so it can read your shifts. Only the image you choose is used."
+    },
+    "notes": [
+      "NSPhotoLibraryAddUsageDescription is deliberately omitted: photos are never saved to the library (saveToGallery is false).",
+      "Notifications need no Info.plist string on iOS; the system asks at first use."
+    ]
+  },
+  "android": {
+    "usesPermissions": [
+      "android.permission.POST_NOTIFICATIONS",
+      "android.permission.SCHEDULE_EXACT_ALARM"
+    ],
+    "notes": [
+      "Camera capture uses the system camera app through an intent and the file picker uses the system document picker, so no CAMERA or storage permission is declared.",
+      "SCHEDULE_EXACT_ALARM lets shift reminders arrive on time; the user can switch it off in system settings, in which case reminders may arrive late.",
+      "USE_EXACT_ALARM (granted automatically, restricted by Google Play policy to alarm and calendar apps) is an owner decision and is not declared.",
+      "Backups are disabled (allowBackup=false, data extraction rules exclude all data) so tokens and cached calendar data are not copied off the device."
+    ]
+  },
+  "inAppRationale": {
+    "camera": "Take a photo of your rota so SYNC LIFE can read your shifts. You check every shift before anything is saved.",
+    "photos": "Choose a rota photo or screenshot. Only the image you pick is read.",
+    "notifications": "Get reminders before your shifts and shared events. You can hide the details on your lock screen in Settings."
+  }
+}
