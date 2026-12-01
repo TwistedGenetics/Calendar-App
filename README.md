@@ -2,12 +2,15 @@
 Shared household calendar for two people. Working name; design approved for development direction, not pixel-level implementation.
  
 ## Governance
-Product owner: final approval. ChatGPT: architecture, specifications and independent engineering review. Claude: implementation, tests and fixes. No phase advances without product owner approval following review.
+Product owner: final approval. ChatGPT: architecture, specifications and independent engineering review. Claude: implementation, tests and fixes. Parallel development authorised; independent implementation can proceed while acceptance, deployment and release require owner approval following review.
  
 ## Scope
 macOS desktop first, then iOS and Android; responsive web/PWA optional. Exactly three core calendars: each partner owns one work calendar and both can read both; family calendar jointly editable. Photo/screenshot/PDF rota import with explicit review before saving.
  
 ## Documents
+- [Parallel development authorisation](docs/PARALLEL.md)
+- [Shared interfaces](docs/INTERFACES.md)
+- [Master coordinator prompt](docs/CLAUDE-PARALLEL-PROMPT.md)
 - [Implementation instructions](CLAUDE.md)
 - [Master engineering specification](docs/SPECIFICATION.md)
 - [Visual design contract](docs/DESIGN.md)
