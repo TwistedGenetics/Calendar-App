@@ -65,7 +65,8 @@ function findHeaders(lines: Line[], lineHeight: number): HeaderGroup[] {
     const pitch = median(cells.slice(1).map((c, k) => cellX(c).cx - cellX(cells[k]!).cx)) || lineHeight * 4;
     for (const j of [i - 1, i + 1]) {
       const q = parsed[j];
-      if (!q || q.kind !== 'weekdays' || used.has(j) || Math.abs(q.line.cy - p.line.cy) > 2.5 * lineHeight) continue;
+      // Table rows are typically 2-3 text heights tall; allow a little more.
+      if (!q || q.kind !== 'weekdays' || used.has(j) || Math.abs(q.line.cy - p.line.cy) > 4 * lineHeight) continue;
       used.add(j);
       groupLines.push(q.line);
       for (const wc of q.cells) {

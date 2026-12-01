@@ -41,6 +41,8 @@ export function matchAlias(label: string, alias: string): AliasMatch | null {
   const lf = foldConfusables(l);
   const af = foldConfusables(a);
   if (lf === af) return { score: 0.9, how: 'ocr-tolerant' };
+  // OCR often drops or adds the space between a name and an initial ("SAMR." for "SAM R.").
+  if (lf.replace(/ /g, '') === af.replace(/ /g, '')) return { score: 0.88, how: 'ocr-tolerant' };
   const lt = lf.split(' ');
   const at = af.split(' ');
   // Alias tokens appear in order in the label (label may add e.g. a grade or role).

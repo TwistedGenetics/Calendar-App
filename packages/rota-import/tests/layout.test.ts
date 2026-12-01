@@ -55,6 +55,33 @@ test('header dates: day numbers with a month title, including a December -> Janu
   assert.equal(r2.columns[10]!.date, '2027-01-07');
 });
 
+test('header dates: a misread day number is not taken for a month wrap (benchmark regression)', () => {
+  // OCR read "11" as "1". With or without weekdays, the title month must win and only that column is unknown.
+  for (const withWeekdays of [true, false]) {
+    const cells = cellsOf(['7', '8', '9', '10', '1', '12', '13']).map((c, i) => ({ ...c, weekday: withWeekdays ? ((i % 7) as 0) : null }));
+    const r = resolveHeaderDates(cells, { month: 12, year: 2026 }, '2026-12-01', false);
+    assert.deepEqual(r.columns.map((c) => c.date), ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', null, '2026-12-12', '2026-12-13'], `weekdays ${withWeekdays}`);
+  }
+});
+
+test('header dates: a title month that fits two readings is resolved by weekdays, else flagged', () => {
+  const days = ['28', '29', '30', '1', '2', '3', '4'];
+  const noWeekdays = resolveHeaderDates(cellsOf(days), { month: 12, year: 2026 }, '2026-12-01', false);
+  assert.equal(noWeekdays.columns[0]!.date, '2026-11-28');
+  assert.ok(noWeekdays.warnings.some((w) => w.code === 'ambiguous_date' && /could start in/.test(w.message)));
+  // Printed weekdays (Mon 28 Dec 2026) settle it with no warning.
+  const printed = ['28', '29', '30', '31', '1', '2', '3'].map((d, i) => `${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][i]} ${d}`);
+  const withWeekdays = resolveHeaderDates(cellsOf(printed), { month: 12, year: 2026 }, '2026-12-01', false);
+  assert.equal(withWeekdays.columns[0]!.date, '2026-12-28');
+  assert.equal(withWeekdays.columns[6]!.date, '2027-01-03');
+  assert.ok(!withWeekdays.warnings.some((w) => w.code === 'ambiguous_date'));
+  // Weekdays that contradict the title: the title month is kept and contradicting columns are left unknown.
+  const contradicting = resolveHeaderDates(cellsOf(days.map((d, i) => `${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][i]} ${d}`)), { month: 12, year: 2026 }, '2026-12-01', false);
+  assert.ok(contradicting.columns.every((c) => c.date === null || c.date.startsWith('2026-1')));
+  assert.ok(contradicting.columns.some((c) => c.date === null));
+  assert.ok(contradicting.warnings.some((w) => w.code === 'ambiguous_date'));
+});
+
 test('header dates: numeric order resolved by sequence; truly ambiguous order is flagged', () => {
   // 03/04, 04/04, 05/04 is only consecutive as day/month.
   const dm = resolveHeaderDates(cellsOf(['03/04', '04/04', '05/04']), null, '2026-03-20', true);
@@ -102,6 +129,8 @@ test('lines: words are grouped by vertical position, stacked cell text stays sep
 test('person matching: exact, punctuation, OCR confusions, initials; near-miss names never match', () => {
   assert.equal(matchAlias('SAM R.', 'Sam R.')?.score, 1);
   assert.equal(matchAlias('5AM R.', 'Sam R.')?.how, 'ocr-tolerant');
+  assert.equal(matchAlias('SAMR,.', 'Sam R.')?.how, 'ocr-tolerant');
+  assert.equal(matchAlias('SAMRK', 'Sam R.'), null);
   assert.equal(matchAlias('SAM ROBERTS (Band 5)', 'Sam Roberts')?.how, 'exact');
   assert.equal(matchAlias('SAM ROBERTS', 'Sam R.')?.how, 'initials');
   assert.equal(matchAlias('SAM ROBRTS', 'Sam Roberts')?.how, 'near');

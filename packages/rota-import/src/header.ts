@@ -389,18 +389,43 @@ export function resolveHeaderDates(cells: HeaderCell[], context: DateContext | n
     }
   }
   if (!start && context?.month !== undefined) {
-    const y = context.year ?? nearestYear(context.month, fc.day!, todayP);
-    // Title month is the month most of the columns fall in; columns before a wrap belong to the previous month.
-    let wrapAt = -1;
-    for (let k = 1; k < dated.length; k++) if (dated[k]!.c.day! < dated[k - 1]!.c.day!) wrapAt = wrapAt === -1 ? k : wrapAt;
-    const before = wrapAt === -1 ? dated.length : wrapAt;
-    const options = wrapAt !== -1 && before < dated.length - before ? [monthShift(y, context.month, -1), { y, m: context.month }] : [{ y, m: context.month }, monthShift(y, context.month, -1)];
-    for (const o of options) {
-      const cand = ymdToDate(o.y, o.m, fc.day!);
-      if (cand && (fc.weekday === null || weekdayOf(cand) === fc.weekday)) {
-        start = cand;
-        conf = context.year !== undefined ? 0.95 : 0.8;
-        break;
+    // The title month is either the month the rota starts in or the month most columns fall in
+    // ("December 2026" over 28..31, 1..10, or over 28, 29, 30, 1..). Score both readings over the
+    // whole sequence: impossible or out-of-sequence dates and weekday mismatches count against.
+    const titleMonth = context.month;
+    const y = context.year ?? nearestYear(titleMonth, fc.day!, todayP);
+    const scored = [{ y, m: titleMonth }, monthShift(y, titleMonth, -1)]
+      .map((o) => {
+        const cand = ymdToDate(o.y, o.m, fc.day!);
+        if (!cand) return null;
+        const walk = walkForward(cand, first.i, norm);
+        let s = 0;
+        let complete = true;
+        norm.forEach((c, i) => {
+          if (i < first.i || c.day === null) return;
+          const d = walk[i];
+          if (!d) {
+            s -= 10;
+            complete = false;
+            return;
+          }
+          if (c.weekday !== null && weekdayOf(d) !== c.weekday) s -= 100;
+          if (parseLocalDate(d).m === titleMonth) s += 1;
+        });
+        return { cand, s, complete };
+      })
+      .filter((x): x is { cand: LocalDate; s: number; complete: boolean } => x !== null);
+    const best = [...scored].sort((a, b) => b.s - a.s)[0];
+    // Even when printed weekdays contradict the title, the title month is kept: step 5 below
+    // leaves every contradicting column unknown rather than searching other months.
+    if (best) {
+      start = best.cand;
+      conf = context.year !== undefined ? 0.95 : 0.8;
+      const hasWeekdays = norm.some((c) => c.weekday !== null);
+      const rival = scored.find((x) => x !== best && x.complete && x.s > 0);
+      if (!hasWeekdays && best.complete && rival) {
+        base *= 0.7;
+        warnings.push({ code: 'ambiguous_date', message: `The rota header could start in ${monthLabel(best.cand)} or ${monthLabel(rival.cand)}. Assumed ${monthLabel(best.cand)}; check the dates.` });
       }
     }
   }
@@ -504,6 +529,21 @@ function pickYear(c: NormCell, index: number, all: NormCell[], today: Ymd): numb
     if (date && weekdaysConsistent(date, index, all)) return y;
   }
   return nearestYear(c.month!, c.day!, today);
+}
+
+/** Dates reached by walking forward from `start` at column `index` (null where the walk breaks). */
+function walkForward(start: LocalDate, index: number, cells: NormCell[]): (LocalDate | null)[] {
+  const out: (LocalDate | null)[] = cells.map(() => null);
+  out[index] = start;
+  let last = start;
+  for (let i = index + 1; i < cells.length; i++) {
+    const c = cells[i]!;
+    if (c.day === null) continue;
+    const next = stepTo(last, c.day, c.month, 1);
+    out[i] = next;
+    if (next) last = next;
+  }
+  return out;
 }
 
 /** Walks the sequence from `start` at column `index` and checks every printed weekday. */
