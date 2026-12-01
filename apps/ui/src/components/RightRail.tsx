@@ -29,10 +29,8 @@ export function useTogether(days: number, from?: Date): DayAvailability[] {
   );
 }
 
-export function upcomingEvents(events: CalEvent[], now: Date, days: number, limit: number): CalEvent[] {
-  const horizon = addDays(startOfDay(now), days);
-  return events.filter((e) => e.end > now && e.start < horizon).slice(0, limit);
-}
+export { upcomingEvents } from '../model/upcoming';
+import { upcomingEvents } from '../model/upcoming';
 
 /** Work hours excluding breaks for one calendar (engine seam: calculateWorkHours). */
 export function workHours(state: Pick<State, 'records' | 'household'>, calendarId: CalendarId, from: Date, to: Date): WorkHours {

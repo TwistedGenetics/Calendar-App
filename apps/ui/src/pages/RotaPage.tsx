@@ -35,7 +35,7 @@ import {
 } from '../domain/rota';
 import { canImportRota } from '../domain/permissions';
 import type { CalendarId } from '../domain/types';
-import { demoAnchor, MEMBERS, SHIFT_TEMPLATE, shiftDef } from '../data/demo';
+import { demoAnchor, MEMBERS, SHIFT_TEMPLATE, shiftDef, WORK_LOCATION } from '../data/demo';
 import { calVars, OwnerDot } from '../components/ui';
 import { SampleRotaImage } from './SampleRotaImage';
 
@@ -96,13 +96,13 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
   useEffect(() => {
     if (stage !== 'processing') return;
     if (step >= STEPS.length) {
-      setRecognition(sampleRecognition(demoAnchor(state.now), me.name, source?.name ?? 'sample', source?.kind === 'sample'));
+      setRecognition(sampleRecognition(demoAnchor(state.now), state.currentUser, me.name, source?.name ?? 'sample', source?.kind === 'sample'));
       setStage('review');
       return;
     }
     const t = setTimeout(() => setStep((s) => s + 1), 420);
     return () => clearTimeout(t);
-  }, [stage, step, me.name, source, state.now]);
+  }, [stage, step, me.name, source, state.now, state.currentUser]);
 
   const begin = (src: Source) => {
     setError(null);
@@ -187,6 +187,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
       sourceFingerprint: recognitionFingerprint(recognition),
       zone: deviceZone(),
       newId: randomUuid,
+      location: WORK_LOCATION[state.currentUser],
     });
     setImporting(true);
     setImportError(null);
@@ -589,7 +590,7 @@ function SourceThumb({ source }: { source: Source | null }) {
   const { state } = useStore();
   if (!source) return null;
   if (source.kind === 'sample') {
-    const rec = sampleRecognition(demoAnchor(state.now), MEMBERS[state.currentUser].name, '', true);
+    const rec = sampleRecognition(demoAnchor(state.now), state.currentUser, MEMBERS[state.currentUser].name, '', true);
     return (
       <div className="source-preview">
         <SampleRotaImage

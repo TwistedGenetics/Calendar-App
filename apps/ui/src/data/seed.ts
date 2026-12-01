@@ -1,12 +1,14 @@
-// SYNTHETIC DEMONSTRATION DATA ONLY - the Phase 1 demo schedule as contract
-// CalendarEvents (UUIDs, UTC instants, zone Europe/London), generated relative to
-// the current week so the prototype always looks populated. Every event, place and
-// person is fictional. Same events, times and order as Phase 1, so the approved
-// screenshots are unchanged.
+// SYNTHETIC DEMONSTRATION DATA ONLY - the demo schedule as contract CalendarEvents
+// (UUIDs, UTC instants, zone Europe/London), generated around the current week so
+// the prototype always looks populated. December 2026 matches the owner's mockup
+// exactly (data/pattern.ts); other dates follow a repeating rota pattern. Every
+// event, place and person is fictional.
 import { HOUSEHOLD, IDS } from '@synclife/contracts/fixtures';
 import type { AllDayEvent, CalendarEvent, EventKind, Instant, LocalDate, TimedEvent } from '@synclife/contracts';
-import { addLocalDays, localDaysBetween, minutesToTime, resolveWallClock, weekdayMon0, LENIENT_DST } from '../domain/zoned';
-import { DEMO_ZONE, demoAnchorDate, SAM_COVERAGE_DAYS, SAM_CYCLE, shiftDef } from './demo';
+import { addLocalDays, localDaysBetween, minutesToTime, resolveWallClock, LENIENT_DST } from '../domain/zoned';
+import type { UserId } from '../domain/types';
+import { DEMO_ZONE, demoAnchorDate, SAM_COVERAGE_DAYS, shiftDef, WORK_LOCATION } from './demo';
+import { familyPlansFor, shiftCodeFor } from './pattern';
 import type { MockWorld } from '../adapters/mockRepository';
 import { fixtureWorld } from './world';
 
@@ -15,8 +17,13 @@ export const seedId = (n: number): string => `00000000-0000-4000-a000-${n.toStri
 
 type CalSlot = 'jamie-work' | 'sam-work' | 'family';
 const CAL: Record<CalSlot, string> = { 'jamie-work': IDS.jamieWork, 'sam-work': IDS.samWork, family: IDS.family };
+const WORK: Record<UserId, CalSlot> = { jamie: 'jamie-work', sam: 'sam-work' };
 
 type Extra = Partial<Pick<CalendarEvent, 'location' | 'notes' | 'breakMinutes' | 'shiftCode' | 'createdBy'>>;
+
+/** Days before and after this week's Monday that the demo covers. */
+export const SEED_DAYS_BEFORE = 35;
+export const SEED_DAYS_AFTER = 70;
 
 function at(date: LocalDate, minutes: number): Instant {
   const r = resolveWallClock(date, minutesToTime(minutes), DEMO_ZONE, LENIENT_DST);
@@ -24,15 +31,10 @@ function at(date: LocalDate, minutes: number): Instant {
   return r.instant;
 }
 
-function christmasClosure(date: LocalDate): boolean {
-  const [, m, d] = date.split('-').map(Number);
-  return (m === 12 && d! >= 24) || (m === 1 && d === 1);
-}
-
 /** Synthetic events for the household around the week containing `now`. */
 export function buildSeedEvents(now: Date): CalendarEvent[] {
   const ws = demoAnchorDate(now);
-  const year = Number(ws.slice(0, 4));
+  const samKnownUntil = addLocalDays(ws, SAM_COVERAGE_DAYS);
   const createdAt = at(addLocalDays(ws, -42), 9 * 60);
   const events: CalendarEvent[] = [];
   let n = 0;
@@ -40,8 +42,7 @@ export function buildSeedEvents(now: Date): CalendarEvent[] {
   const author = (slot: CalSlot) => (slot === 'sam-work' ? IDS.sam : IDS.jamie);
   const clean = (extra: Extra) => Object.fromEntries(Object.entries(extra).filter(([k, v]) => v !== undefined && k !== 'createdBy'));
 
-  const timed = (slot: CalSlot, offset: number, startMin: number, endMin: number, title: string, kind: EventKind, extra: Extra = {}) => {
-    const day = addLocalDays(ws, offset);
+  const timed = (slot: CalSlot, day: LocalDate, startMin: number, endMin: number, title: string, kind: EventKind, extra: Extra = {}) => {
     const endDay = endMin <= startMin ? addLocalDays(day, 1) : day;
     const e: TimedEvent = {
       id: seedId(++n),
@@ -57,7 +58,7 @@ export function buildSeedEvents(now: Date): CalendarEvent[] {
     };
     events.push(e);
   };
-  const allDay = (slot: CalSlot, first: LocalDate, days: number, title: string, kind: EventKind, extra: Extra = {}) => {
+  const allDay = (slot: CalSlot, first: LocalDate, title: string, kind: EventKind, extra: Extra = {}) => {
     const e: AllDayEvent = {
       id: seedId(++n),
       calendarId: CAL[slot],
@@ -65,7 +66,7 @@ export function buildSeedEvents(now: Date): CalendarEvent[] {
       kind,
       timing: 'all-day',
       startDate: first,
-      endDate: addLocalDays(first, days),
+      endDate: addLocalDays(first, 1),
       zone: DEMO_ZONE,
       ...clean(extra),
       ...meta(extra.createdBy ?? author(slot)),
@@ -73,60 +74,24 @@ export function buildSeedEvents(now: Date): CalendarEvent[] {
     events.push(e);
   };
 
-  // Jamie Work: regular hybrid pattern, open-ended (always "known").
-  for (let i = -35; i < 70; i++) {
+  for (let i = -SEED_DAYS_BEFORE; i < SEED_DAYS_AFTER; i++) {
     const day = addLocalDays(ws, i);
-    const dow = weekdayMon0(day);
-    if (dow > 4 || christmasClosure(day)) continue;
-    if (dow === 1 || dow === 3) {
-      timed('jamie-work', i, 8 * 60 + 30, 16 * 60 + 30, 'Remote', 'work', { location: 'Home (remote)', breakMinutes: 30 });
-    } else {
-      timed('jamie-work', i, 9 * 60, 17 * 60 + 30, 'Office', 'work', { location: 'Canal Street office', breakMinutes: 30 });
+    for (const person of ['jamie', 'sam'] as const) {
+      // Sam's published rota ends at the coverage date: later days are unknown.
+      if (person === 'sam' && localDaysBetween(samKnownUntil, day) > 0) continue;
+      const def = shiftDef(shiftCodeFor(person, day));
+      if (!def) continue;
+      if (def.kind === 'shift' && def.start !== null && def.end !== null) {
+        timed(WORK[person], day, def.start, def.end, def.title, 'shift', { location: WORK_LOCATION[person], breakMinutes: def.breakMinutes, shiftCode: def.code });
+      } else {
+        // A rota rest day the employer published explicitly ("Sam – OFF").
+        allDay(WORK[person], day, def.title, def.kind === 'leave' ? 'leave' : 'other', { shiftCode: def.code });
+      }
     }
-  }
-  timed('jamie-work', 1, 10 * 60, 11 * 60 + 30, 'Quarterly planning', 'meeting', { location: 'Video call' });
-  timed('jamie-work', 3, 13 * 60, 15 * 60 + 30, 'Client workshop', 'meeting', { location: 'Northgate studio' });
-  timed('jamie-work', 9, 14 * 60, 15 * 60, '1:1 review', 'meeting', { location: 'Room 2' });
-  timed('jamie-work', -6, 15 * 60, 16 * 60, 'Team retro', 'meeting', { location: 'Room 2' });
-
-  // Christmas closure as an all-day leave marker on Jamie Work (synthetic).
-  for (const y of [year - 1, year]) {
-    const start = `${y}-12-24`;
-    const offset = localDaysBetween(ws, start);
-    if (offset > -40 && offset < 70) allDay('jamie-work', start, 9, 'Christmas leave', 'leave');
-  }
-
-  // Sam Work: rota shifts from the synthetic cycle, known only up to the coverage date.
-  for (let i = -14; i <= SAM_COVERAGE_DAYS; i++) {
-    const def = shiftDef(SAM_CYCLE[((i % 14) + 14) % 14]!);
-    if (!def || def.kind !== 'shift' || def.start === null || def.end === null) continue;
-    timed('sam-work', i, def.start, def.end, def.title, 'shift', { location: 'Ward 7', breakMinutes: def.breakMinutes, shiftCode: def.code });
-  }
-  allDay('sam-work', addLocalDays(ws, -10), 1, 'Training day', 'leave', { notes: 'Synthetic mandatory training marker.' });
-
-  // Family: shared plans (both partners can edit).
-  for (let w = -5; w < 10; w++) timed('family', w * 7 + 2, 20 * 60, 20 * 60 + 15, 'Bins out', 'household', { location: 'Home' });
-  timed('family', 1, 8 * 60, 10 * 60, 'Boiler service', 'household', { location: 'Home', notes: 'Engineer arrives in the 08:00-10:00 slot.' });
-  timed('family', 3, 19 * 60 + 30, 22 * 60, 'Dinner: Alex & Priya', 'social', { location: 'Bella Cucina' });
-  allDay('family', addLocalDays(ws, 4), 1, 'Priya’s birthday', 'birthday');
-  timed('family', 5, 9 * 60, 10 * 60, 'Parkrun', 'social', { location: 'Riverside park' });
-  timed('family', 5, 11 * 60, 12 * 60, 'Food shop', 'household', { location: 'Market Hall' });
-  timed('family', 6, 13 * 60, 16 * 60 + 30, 'Sunday lunch', 'social', { location: 'Mum & Dad’s, Oak Lane' });
-  timed('family', 8, 16 * 60, 16 * 60 + 40, 'Dentist', 'appointment', { location: 'High Street Dental', notes: 'Check-up for Jamie.' });
-  timed('family', 10, 20 * 60, 22 * 60 + 30, 'Cinema', 'social', { location: 'Picturehouse' });
-  allDay('family', addLocalDays(ws, 12), 2, 'Lake District trip', 'holiday', { location: 'Keswick' });
-  timed('family', 16, 8 * 60 + 30, 9 * 60 + 30, 'Car MOT', 'household', { location: 'Station Road Garage' });
-  timed('family', 19, 14 * 60, 17 * 60, 'Christmas market', 'social', { location: 'City centre' });
-  timed('family', -9, 10 * 60, 12 * 60, 'Garden centre', 'household');
-  timed('family', -3, 19 * 60, 21 * 60, 'Quiz night', 'social', { location: 'The Crown' });
-  timed('family', -1, 12 * 60, 14 * 60, 'Brunch with Chris', 'social', { location: 'Café Nero' });
-  for (const y of [year - 1, year, year + 1]) {
-    const xmas = `${y}-12-25`;
-    const offset = localDaysBetween(ws, xmas);
-    if (offset > -40 && offset < 70) {
-      allDay('family', xmas, 1, 'Christmas Day', 'holiday');
-      allDay('family', addLocalDays(xmas, 1), 1, 'Boxing Day', 'holiday');
-      timed('family', offset + 6, 20 * 60, 60, 'NYE party', 'social', { location: 'Sophie’s flat', createdBy: IDS.sam });
+    for (const plan of familyPlansFor(day)) {
+      const extra: Extra = { location: plan.location, notes: plan.notes };
+      if (plan.start !== undefined && plan.end !== undefined) timed('family', day, plan.start, plan.end, plan.title, plan.kind, extra);
+      else allDay('family', day, plan.title, plan.kind, extra);
     }
   }
   return events;

@@ -67,23 +67,29 @@ export const DEFAULT_TOGETHER: TogetherSettings = {
 
 export interface ShiftCodeDef {
   code: string;
+  /** Stored event title, e.g. "Day Shift" (shown as "Jamie – Day Shift"). */
   title: string;
+  /** Short name used on month blocks and in rota review ("Day", "Off"). */
+  short: string;
   start: number | null;
   end: number | null;
   breakMinutes: number;
   kind: 'shift' | 'off' | 'leave';
 }
 
-/** Synthetic employer template (user-editable in a later phase). */
+/**
+ * Synthetic employer template, as in the owner's mockup: Day 08:00–16:00,
+ * Late 14:00–22:00, Night 22:00–06:00 and OFF, plus annual leave. Both partners
+ * work this rota pattern. User-editable templates are a later phase.
+ */
 export const SHIFT_TEMPLATE: { name: string; codes: ShiftCodeDef[] } = {
-  name: 'Demo rota template (E / L / N / LD / OFF / AL)',
+  name: 'Demo rota template (Day / Late / Night / OFF / AL)',
   codes: [
-    { code: 'E', title: 'Early', start: 7 * 60, end: 15 * 60, breakMinutes: 30, kind: 'shift' },
-    { code: 'L', title: 'Late', start: 13 * 60 + 30, end: 21 * 60 + 30, breakMinutes: 30, kind: 'shift' },
-    { code: 'N', title: 'Night', start: 21 * 60, end: 7 * 60 + 30, breakMinutes: 45, kind: 'shift' },
-    { code: 'LD', title: 'Long day', start: 7 * 60 + 30, end: 20 * 60, breakMinutes: 60, kind: 'shift' },
-    { code: 'OFF', title: 'Rest day', start: null, end: null, breakMinutes: 0, kind: 'off' },
-    { code: 'AL', title: 'Annual leave', start: null, end: null, breakMinutes: 0, kind: 'leave' },
+    { code: 'D', title: 'Day Shift', short: 'Day', start: 8 * 60, end: 16 * 60, breakMinutes: 30, kind: 'shift' },
+    { code: 'L', title: 'Late Shift', short: 'Late', start: 14 * 60, end: 22 * 60, breakMinutes: 30, kind: 'shift' },
+    { code: 'N', title: 'Night Shift', short: 'Night', start: 22 * 60, end: 6 * 60, breakMinutes: 45, kind: 'shift' },
+    { code: 'OFF', title: 'OFF', short: 'Off', start: null, end: null, breakMinutes: 0, kind: 'off' },
+    { code: 'AL', title: 'Annual leave', short: 'Leave', start: null, end: null, breakMinutes: 0, kind: 'leave' },
   ],
 };
 
@@ -91,8 +97,8 @@ export function shiftDef(code: string | null): ShiftCodeDef | undefined {
   return SHIFT_TEMPLATE.codes.find((c) => c.code === code);
 }
 
-/** 14-day synthetic cycle for Sam's rota, anchored on a Monday. */
-export const SAM_CYCLE = ['E', 'E', 'L', 'L', 'OFF', 'OFF', 'N', 'N', 'N', 'OFF', 'OFF', 'LD', 'LD', 'OFF'] as const;
+/** Where each partner's (fictional) shifts take place: shown in event details. */
+export const WORK_LOCATION: Record<UserId, string> = { jamie: 'City Depot', sam: 'Ward 7' };
 
 export function demoAnchor(today: Date): Date {
   return startOfWeek(today);
@@ -103,8 +109,12 @@ export function demoAnchorDate(now: Date): LocalDate {
   return mondayOf(localDateOf(now, DEMO_ZONE));
 }
 
-/** Sam's published rota ends on Sunday of next week; later days are unknown (not free). */
-export const SAM_COVERAGE_DAYS = 13;
+/**
+ * Sam's published rota ends on the Sunday five weeks after this week's Monday
+ * (Sun 3 Jan 2027 for the screenshot clock); later days are unknown, never free.
+ * Jamie's pattern is open-ended (always known).
+ */
+export const SAM_COVERAGE_DAYS = 34;
 export function demoCoverage(now: Date): Coverage {
   return { jamie: null, sam: addLocalDays(demoAnchorDate(now), SAM_COVERAGE_DAYS) };
 }
