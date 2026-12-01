@@ -525,3 +525,31 @@ dialog.sheet::backdrop {
   height: 1.15rem;
   flex: none;
 }
+
+/* ---------- Sync status (only drawn when there is something to report) ---------- */
+.sync-status {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.sync-status.idle {
+  display: block;
+  height: 0;
+  margin: 0;
+}
+.sync-status.at-sidebar:not(.idle) {
+  margin-bottom: 0.6rem;
+}
+.sync-status.at-mobile:not(.idle) {
+  padding: 0 1rem 0.5rem;
+}
+.sync-status .badge {
+  font-size: 0.8125rem;
+  min-height: 1.75rem;
+  white-space: normal;
+}
+.sync-status button.badge {
+  cursor: pointer;
+  font-weight: 700;
+}

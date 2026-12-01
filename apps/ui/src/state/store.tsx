@@ -42,7 +42,8 @@ export interface EditorDraft {
 export type Dialog =
   | { kind: 'event'; id: string }
   | { kind: 'editor'; draft: EditorDraft }
-  | { kind: 'conflict'; conflict: ConflictRecord }
+  /** `base`: the version the local change was made against, when known (shows who changed what). */
+  | { kind: 'conflict'; conflict: ConflictRecord; base?: CalendarEvent }
   | null;
 
 export interface ImportBatch {

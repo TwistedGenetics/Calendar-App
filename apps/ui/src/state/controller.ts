@@ -93,6 +93,8 @@ function fieldErrors(error: ContractError): Record<string, string> {
   return out;
 }
 
+const YEAR_MS = 365 * 86_400_000;
+
 export function createController(deps: ControllerDeps): Controller {
   const { dispatch, getState } = deps;
   const now = deps.now ?? (() => new Date());
@@ -129,16 +131,23 @@ export function createController(deps: ControllerDeps): Controller {
     current = repo;
     unsubs.push(repo.subscribe((changes) => dispatch({ type: 'changes', events: changes.events, calendars: changes.calendars })));
     unsubs.push(repo.onSyncState((sync) => dispatch({ type: 'syncState', sync })));
-    const [session, calendars, changes] = await Promise.all([repo.getSession(), repo.listCalendars(), repo.pullChanges(null)]);
+    const [session, calendars, pulled] = await Promise.all([repo.getSession(), repo.listCalendars(), repo.pullChanges(null)]);
+    // Offline devices cannot pull from the server: show what this device already has.
+    const events =
+      !pulled.ok && pulled.error.code === 'offline'
+        ? await repo.listEvents({ window: { start: toInstant(now().getTime() - 3 * YEAR_MS), end: toInstant(now().getTime() + 3 * YEAR_MS) }, includeDeleted: true })
+        : pulled.ok
+          ? ok(pulled.value.events)
+          : pulled;
     if (gen !== generation) return;
-    const failure = [session, calendars, changes].find((r) => !r.ok);
+    const failure = [session, calendars, events].find((r) => !r.ok);
     if (failure && !failure.ok) {
       dispatch({ type: 'loadFailed' });
       dispatch({ type: 'toast', message: `Couldn’t load your calendars. ${describeError(failure.error, 'load')}`, tone: 'error' });
       return;
     }
-    if (!session.ok || !calendars.ok || !changes.ok) return;
-    dispatch({ type: 'loaded', session: session.value, calendars: calendars.value, events: changes.value.events, sync: repo.getSyncState() });
+    if (!session.ok || !calendars.ok || !events.ok) return;
+    dispatch({ type: 'loaded', session: session.value, calendars: calendars.value, events: events.value, sync: repo.getSyncState() });
   }
 
   const requireRepo = (): MockRepository | null => current;
@@ -149,6 +158,9 @@ export function createController(deps: ControllerDeps): Controller {
     if (!error.current) return null;
     return { operationId, eventId, local, remote: error.current as CalendarEvent, detectedAt: toInstant(now()) };
   };
+
+  const openConflict = (conflict: ConflictRecord, base?: CalendarEvent) =>
+    dispatch({ type: 'openDialog', dialog: base ? { kind: 'conflict', conflict, base } : { kind: 'conflict', conflict } });
 
   const toastError = (error: ContractError, context: Parameters<typeof describeError>[1]) =>
     dispatch({ type: 'toast', message: describeError(error, context, getState().household), tone: 'error' });
@@ -184,7 +196,7 @@ export function createController(deps: ControllerDeps): Controller {
       added = true;
       if (!r.ok && r.error.code === 'conflict') {
         const c = conflictFrom(operationId, draftId, { kind: 'create', draft: draft.value }, r.error);
-        if (c) dispatch({ type: 'openDialog', dialog: { kind: 'conflict', conflict: c } });
+        if (c) openConflict(c);
         return fail(r.error, !!c);
       }
     } else {
@@ -203,7 +215,7 @@ export function createController(deps: ControllerDeps): Controller {
         const r = await repo.updateEvent(existing.id, patch.value, { operationId, expectedRevision: existing.revision });
         if (!r.ok && r.error.code === 'conflict') {
           const c = conflictFrom(operationId, existing.id, { kind: 'update', patch: patch.value }, r.error);
-          if (c) dispatch({ type: 'openDialog', dialog: { kind: 'conflict', conflict: c } });
+          if (c) openConflict(c, existing);
           return fail(r.error, !!c);
         }
         result = r.ok ? ok([r.value]) : r;
@@ -240,7 +252,7 @@ export function createController(deps: ControllerDeps): Controller {
     const r = await repo.deleteEvent(existing.id, { operationId, expectedRevision: existing.revision });
     if (!r.ok) {
       const c = r.error.code === 'conflict' ? conflictFrom(operationId, existing.id, { kind: 'delete' }, r.error) : null;
-      if (c) dispatch({ type: 'openDialog', dialog: { kind: 'conflict', conflict: c } });
+      if (c) openConflict(c, existing);
       else toastError(r.error, 'delete');
       return;
     }
@@ -340,7 +352,9 @@ export function createController(deps: ControllerDeps): Controller {
     }
     if (!r.ok) {
       const again = repo.getSyncState().conflicts.find((c) => c.operationId === conflict.operationId);
-      if (again && r.error.code === 'conflict') dispatch({ type: 'openDialog', dialog: { kind: 'conflict', conflict: again } });
+      const s0 = getState();
+      const base = s0.dialog?.kind === 'conflict' ? s0.dialog.base : undefined;
+      if (again && r.error.code === 'conflict') openConflict(again, base);
       else {
         dispatch({ type: 'openDialog', dialog: null });
         toastError(r.error, 'resolve');
@@ -361,7 +375,7 @@ export function createController(deps: ControllerDeps): Controller {
     await repo.setOnline(online);
     if (online) {
       const first = repo.getSyncState().conflicts[0];
-      if (first) dispatch({ type: 'openDialog', dialog: { kind: 'conflict', conflict: first } });
+      if (first) openConflict(first);
     }
   }
 
@@ -394,7 +408,7 @@ export function createController(deps: ControllerDeps): Controller {
       return;
     }
     const c = mine.error.code === 'conflict' ? conflictFrom(operationId, target.id, { kind: 'update', patch }, mine.error) : null;
-    if (c) dispatch({ type: 'openDialog', dialog: { kind: 'conflict', conflict: c } });
+    if (c) openConflict(c, target);
     else toastError(mine.error, 'save');
   }
 

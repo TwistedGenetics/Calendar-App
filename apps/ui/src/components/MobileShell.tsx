@@ -18,6 +18,7 @@ import {
 import { CALENDAR_ORDER } from '../data/demo';
 import { calVars, eventAriaLabel, OwnerDot, Segmented } from './ui';
 import { periodTitle } from './Toolbar';
+import { SyncStatus } from './SyncStatus';
 import { eventsForMonthDay, WEEKDAYS } from './MonthView';
 import { TimeGrid } from './TimeGrid';
 import { AgendaView } from './AgendaView';
@@ -49,6 +50,7 @@ export function MobileShell() {
   return (
     <div className="app" data-layout="mobile" aria-busy={state.loading}>
       {state.route === 'calendar' ? <MobileCalendarHeader /> : <div style={{ height: 'calc(env(safe-area-inset-top, 0px) + 0.75rem)' }} />}
+      <SyncStatus placement="mobile" />
       <main className="m-main" id="main">
         {state.route === 'calendar' ? <MobileCalendarBody /> : null}
         {state.route === 'together' ? <TogetherPage compact /> : null}

@@ -103,7 +103,9 @@ export function EventDialogHost() {
     >
       {state.dialog?.kind === 'event' && event ? <EventDetails event={event} onClose={close} /> : null}
       {state.dialog?.kind === 'editor' ? <EventEditor key={state.dialog.draft.id ?? 'new'} draft={state.dialog.draft} onClose={close} /> : null}
-      {state.dialog?.kind === 'conflict' ? <ConflictPanel key={state.dialog.conflict.operationId} conflict={state.dialog.conflict} onClose={close} /> : null}
+      {state.dialog?.kind === 'conflict' ? (
+        <ConflictPanel key={state.dialog.conflict.operationId} conflict={state.dialog.conflict} base={state.dialog.base} onClose={close} />
+      ) : null}
     </dialog>
   );
 }
@@ -403,7 +405,7 @@ function yourVersion(c: ConflictRecord): CalendarEvent | null {
  * both revisions side by side; nothing is overwritten until the user chooses.
  * "Decide later" leaves the conflict open (the sync status keeps showing it).
  */
-function ConflictPanel({ conflict, onClose }: { conflict: ConflictRecord; onClose: () => void }) {
+function ConflictPanel({ conflict, base, onClose }: { conflict: ConflictRecord; base?: CalendarEvent; onClose: () => void }) {
   const { state, commands } = useStore();
   const [busy, setBusy] = useState<'local' | 'remote' | null>(null);
   const remote = conflict.remote;
@@ -412,12 +414,19 @@ function ConflictPanel({ conflict, onClose }: { conflict: ConflictRecord; onClos
   const byPartner = slot && remote.updatedBy !== state.household.actingUserId;
   const who = byPartner ? MEMBERS[slot].name : 'Another device';
   const theirsLabel = byPartner ? `${who}’s version` : 'Saved version';
-  const rows: { label: string; theirs: string; yours: string }[] = [
-    { label: 'Title', theirs: remote.deletedAt ? 'Deleted' : remote.title, yours: mine ? mine.title : 'Delete this event' },
-    { label: 'When', theirs: describeWhen(remote), yours: mine ? describeWhen(mine) : '–' },
-    { label: 'Location', theirs: remote.location ?? '–', yours: mine ? (mine.location ?? '–') : '–' },
-    { label: 'Notes', theirs: remote.notes ?? '–', yours: mine ? (mine.notes ?? '–') : '–' },
-  ];
+  const field = {
+    Title: (e: CalendarEvent) => (e.deletedAt ? 'Deleted' : e.title),
+    When: describeWhen,
+    Location: (e: CalendarEvent) => e.location ?? '–',
+    Notes: (e: CalendarEvent) => e.notes ?? '–',
+  };
+  const rows = (Object.keys(field) as (keyof typeof field)[]).map((label) => {
+    const theirs = field[label](remote);
+    const yours = mine ? field[label](mine) : label === 'Title' ? 'Delete this event' : '–';
+    // With the version this device started from, say which side changed each field.
+    const theyChanged = base ? field[label](base) !== theirs : false;
+    return { label, theirs, yours, theyChanged, youChanged: yours !== theirs };
+  });
   const choose = async (choice: 'local' | 'remote') => {
     setBusy(choice);
     await commands.resolveConflict(conflict, choice);
@@ -451,19 +460,17 @@ function ConflictPanel({ conflict, onClose }: { conflict: ConflictRecord; onClos
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => {
-              const differs = r.theirs !== r.yours;
-              return (
-                <tr key={r.label} className={differs ? 'differs' : ''}>
-                  <th scope="row">{r.label}</th>
-                  <td>{r.theirs}</td>
-                  <td>
-                    {r.yours}
-                    {differs ? <span className="sr-only"> (different)</span> : null}
-                  </td>
-                </tr>
-              );
-            })}
+            {rows.map((r) => (
+              <tr key={r.label} className={r.youChanged ? 'differs' : r.theyChanged ? 'changed' : ''}>
+                <th scope="row">
+                  {r.label}
+                  {r.theyChanged ? <span className="conflict-who">{byPartner ? `${who} changed` : 'Changed'}</span> : null}
+                  {r.youChanged ? <span className="conflict-who">You changed</span> : null}
+                </th>
+                <td>{r.theirs}</td>
+                <td>{r.yours}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
         <p className="hint">Keep mine applies your change on top of {byPartner ? `${who}’s` : 'the saved'} version. Keep theirs discards your change.</p>

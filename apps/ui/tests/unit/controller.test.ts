@@ -214,3 +214,22 @@ test('calendar rename goes through the repository: owner only, revision bumped, 
   await h.commands.resetDemo();
   assert.equal(h.state.calendars['jamie-work'].name, 'Jamie Work', 'reset reseeds the mock repository');
 });
+
+test('each demo user is a separate device: switching back to an offline device loads its local data and queue', async () => {
+  const h = await createHarness();
+  await h.commands.setOnline(false);
+  const id = uuid();
+  await h.commands.saveEvent(values({ title: 'Queued on Jamie’s device' }), id);
+  h.dispatch({ type: 'setUser', user: 'sam' });
+  await h.controller.connect('sam');
+  assert.equal(h.state.sync.status, 'online', 'Sam’s device is online');
+  assert.ok(!h.state.events.some((e) => e.eventId === id), 'Sam cannot see an edit that has not synced');
+  h.dispatch({ type: 'setUser', user: 'jamie' });
+  await h.controller.connect('jamie');
+  assert.equal(h.state.loading, false);
+  assert.equal(h.state.toast?.tone, undefined, 'no load error while offline');
+  assert.deepEqual([h.state.sync.status, h.state.sync.pendingOperations], ['offline', 1]);
+  assert.ok(h.state.events.some((e) => e.eventId === id), 'local change still shown');
+  await h.commands.setOnline(true);
+  assert.ok(h.server().getEvent(IDS.sam, id).ok);
+});

@@ -292,6 +292,66 @@ for (const scheme of ['dark', 'light']) {
   });
   await shot(page, `${p}-10-settings`);
 
+  if (scheme === 'dark') {
+    await check(`[${scheme}] sync status: offline edits wait as pending, then sync on reconnect`, async () => {
+      const status = page.locator('.sidebar .sync-status');
+      assert((await status.getAttribute('class')).includes('idle') && (await status.locator('.badge').count()) === 0, 'nothing drawn while synced');
+      await page.getByRole('switch', { name: 'Simulate offline' }).click();
+      await status.getByText('Offline').waitFor({ timeout: 5000 });
+      await page.locator('.sidebar .nav-item', { hasText: /^Calendar$/ }).click();
+      await page.getByRole('button', { name: 'New Event' }).click();
+      await page.waitForSelector('dialog.sheet[open]');
+      await page.getByLabel('Title').fill('Offline plan');
+      await page.getByRole('button', { name: 'Add event' }).click();
+      await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+      await status.getByText('1 change waiting to sync').waitFor({ timeout: 5000 });
+    });
+    await shot(page, `${p}-11-sync-offline`);
+    await check(`[${scheme}] rota import while offline is refused with an accessible message`, async () => {
+      // Each demo user is a separate device: take Sam's offline too, then try an import.
+      await page.getByRole('group', { name: 'Switch demo user' }).getByRole('button', { name: 'Sam' }).click();
+      await nav(page, 'Settings');
+      await page.getByRole('switch', { name: 'Simulate offline' }).click();
+      await nav(page, 'Scan Rota');
+      await page.getByRole('button', { name: 'Try the synthetic sample rota' }).click();
+      await page.waitForSelector('.review-table', { timeout: 10_000 });
+      const rows = page.locator('.review-table tbody tr:not(.note-row)');
+      for (const i of [5, 8, 13]) await rows.nth(i).getByLabel(/^Include /).uncheck();
+      await page.getByRole('button', { name: /^Import/ }).click();
+      const alert = page.locator('.review-foot [role="alert"]');
+      await alert.waitFor({ timeout: 5000 });
+      assert(/offline/i.test(await alert.innerText()), await alert.innerText());
+      await nav(page, 'Settings');
+      await page.getByRole('switch', { name: 'Simulate offline' }).click();
+      await page.getByRole('group', { name: 'Switch demo user' }).getByRole('button', { name: 'Jamie' }).click();
+    });
+    await check(`[${scheme}] reconnecting replays the queued change`, async () => {
+      await nav(page, 'Settings');
+      await page.getByRole('switch', { name: 'Simulate offline' }).click();
+      const status = page.locator('.sidebar .sync-status');
+      await page.waitForFunction(() => document.querySelector('.sidebar .sync-status')?.classList.contains('idle'), null, { timeout: 5000 });
+      assert((await status.locator('.badge').count()) === 0, 'synced again');
+    });
+    await check(`[${scheme}] simulated conflict shows both versions and needs an explicit choice`, async () => {
+      await page.getByRole('button', { name: 'Simulate conflict' }).click();
+      await page.waitForSelector('dialog.sheet[open] .conflict-table');
+      const heads = await page.locator('.conflict-table thead th').allInnerTexts();
+      assert(heads[1] === 'Sam’s version' && heads[2] === 'Your version', heads.join('|'));
+      const notes = page.locator('.conflict-table tbody tr', { hasText: 'Notes' });
+      assert(/You changed/.test(await notes.locator('th').innerText()), 'my change marked');
+      const when = page.locator('.conflict-table tbody tr', { hasText: 'When' });
+      assert(/Sam changed/.test(await when.locator('th').innerText()), 'their change marked');
+      assert(/1 conflict/.test(await page.locator('.sidebar .sync-status').innerText()), 'status shows the conflict');
+    });
+    await shot(page, `${p}-12-conflict`);
+    await check(`[${scheme}] keeping their version resolves the conflict`, async () => {
+      await page.getByRole('button', { name: 'Keep Sam’s' }).click();
+      await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+      await page.getByRole('status').filter({ hasText: 'Kept Sam’s version.' }).waitFor({ timeout: 5000 });
+      await page.waitForFunction(() => document.querySelector('.sidebar .sync-status')?.classList.contains('idle'), null, { timeout: 5000 });
+    });
+  }
+
   await check(`[${scheme}] no console or page errors`, async () => {
     assert(errors.length === 0, errors.join(' | '));
   });

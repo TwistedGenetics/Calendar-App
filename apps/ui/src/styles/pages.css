@@ -913,6 +913,14 @@
   font-weight: 600;
   color: var(--text);
 }
-.conflict-table tr.differs td {
+.conflict-table tr.differs td,
+.conflict-table tr.changed td {
   background: color-mix(in srgb, var(--warning) 9%, var(--panel));
+}
+.conflict-who {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--warning);
 }
