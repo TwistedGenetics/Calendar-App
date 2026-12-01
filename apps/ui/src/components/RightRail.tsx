@@ -1,9 +1,9 @@
 import { useMemo, type CSSProperties } from 'react';
 import { LuArrowRight, LuCalendarRange, LuCircleHelp, LuHeartHandshake, LuInfo } from 'react-icons/lu';
-import { useStore } from '../state/store';
+import type { WorkHours } from '@synclife/contracts';
+import { useStore, type State } from '../state/store';
 import {
   addDays,
-  diffMinutes,
   formatDuration,
   formatShortDate,
   formatTime,
@@ -13,17 +13,19 @@ import {
   startOfWeek,
 } from '../domain/dates';
 import { computeRange, upcomingWindows, type DayAvailability, type FreeWindow } from '../domain/together';
-import type { CalEvent } from '../domain/types';
+import type { CalEvent, CalendarId } from '../domain/types';
 import { MEMBERS } from '../data/demo';
+import { engine } from '../services/engine';
 import { calVars, eventAriaLabel, OwnerDot } from './ui';
 
+/** Together Time for `days` days from `from` (engine seam: calculateAvailability). */
 export function useTogether(days: number, from?: Date): DayAvailability[] {
   const { state } = useStore();
   const start = from ?? state.now;
   return useMemo(
-    () => computeRange(start, days, state.events, MEMBERS, state.together, state.coverage),
+    () => computeRange(start, days, { records: state.records, calendars: state.contractCalendars, index: state.household }, state.together, state.coverage),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [start.getTime(), days, state.events, state.together, state.coverage],
+    [start.getTime(), days, state.records, state.contractCalendars, state.household, state.together, state.coverage],
   );
 }
 
@@ -32,10 +34,10 @@ export function upcomingEvents(events: CalEvent[], now: Date, days: number, limi
   return events.filter((e) => e.end > now && e.start < horizon).slice(0, limit);
 }
 
-export function workMinutes(events: CalEvent[], calendarId: string, from: Date, to: Date): number {
-  return events
-    .filter((e) => e.calendarId === calendarId && !e.allDay && (e.type === 'work' || e.type === 'shift') && e.start >= from && e.start < to)
-    .reduce((sum, e) => sum + diffMinutes(e.start, e.end) - (e.breakMinutes ?? 0), 0);
+/** Work hours excluding breaks for one calendar (engine seam: calculateWorkHours). */
+export function workHours(state: Pick<State, 'records' | 'household'>, calendarId: CalendarId, from: Date, to: Date): WorkHours {
+  const window = { start: from.toISOString(), end: to.toISOString() };
+  return engine.calculateWorkHours(engine.expandEvents(Object.values(state.records), window), state.household.calendarIds[calendarId], window);
 }
 
 export function UpcomingCard({ limit = 6 }: { limit?: number }) {
@@ -44,8 +46,8 @@ export function UpcomingCard({ limit = 6 }: { limit?: number }) {
   const items = upcomingEvents(visible, state.now, 7, limit);
   const weekStart = startOfWeek(state.now);
   const weekEnd = addDays(weekStart, 7);
-  const jamieMin = workMinutes(state.events, 'jamie-work', weekStart, weekEnd);
-  const samShifts = state.events.filter((e) => e.calendarId === 'sam-work' && e.type === 'shift' && e.start >= weekStart && e.start < weekEnd);
+  const jamieMin = workHours(state, 'jamie-work', weekStart, weekEnd).workedMinutes;
+  const samShifts = workHours(state, 'sam-work', weekStart, weekEnd).count;
   const restOfWeek = useTogether(Math.max(1, Math.round((weekEnd.getTime() - startOfDay(state.now).getTime()) / 86_400_000)));
   const freeMin = upcomingWindows(restOfWeek, state.now, 50).reduce((s, w) => s + w.minutes, 0);
 
@@ -79,7 +81,7 @@ export function UpcomingCard({ limit = 6 }: { limit?: number }) {
           <div className="stat" style={calVars('sam-work')}>
             <div className="stat-value tnum">
               <i aria-hidden="true" />
-              {samShifts.length}
+              {samShifts}
             </div>
             <div className="stat-label">Sam’s shifts</div>
           </div>

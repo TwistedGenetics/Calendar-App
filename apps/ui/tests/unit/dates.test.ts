@@ -6,9 +6,11 @@ import {
   dateKey,
   formatTime,
   formatTimeRange,
+  formatUkDate,
   monthGrid,
   parseDateKey,
   parseHHMM,
+  parseUkDate,
   startOfWeek,
   weekDays,
 } from '../../src/domain/dates';
@@ -57,4 +59,15 @@ test('date keys round-trip and reject impossible dates', () => {
   assert.equal(dateKey(parseDateKey('2026-12-01')!), '2026-12-01');
   assert.equal(parseDateKey('2026-02-30'), null);
   assert.equal(parseDateKey('01/12/2026'), null);
+});
+
+test('UK date entry: day first, four-digit year, impossible dates rejected (ISS-004)', () => {
+  assert.equal(formatUkDate(new Date(2026, 11, 5)), '05/12/2026');
+  assert.equal(dateKey(parseUkDate('05/12/2026')!), '2026-12-05');
+  assert.equal(dateKey(parseUkDate(' 5/12/2026 ')!), '2026-12-05');
+  assert.equal(dateKey(parseUkDate('5.12.2026')!), '2026-12-05');
+  assert.equal(dateKey(parseUkDate('29-02-2028')!), '2028-02-29');
+  for (const bad of ['31/02/2026', '12/31/2026', '05/12/26', '2026-12-05', '', '5/12', '00/12/2026', 'tomorrow']) {
+    assert.equal(parseUkDate(bad), null, bad);
+  }
 });

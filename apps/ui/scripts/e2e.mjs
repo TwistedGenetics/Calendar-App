@@ -83,7 +83,8 @@ async function newPage({ width, height, scheme, mobile = false, frame = true }) 
   });
   await page.clock.setFixedTime(FIXED_NOW);
   await page.goto(`${base}/${frame && !mobile ? '?frame=mac' : ''}#/calendar/month`);
-  await page.waitForSelector('.app');
+  // Calendar data arrives asynchronously from the repository adapter; the shell is aria-busy until then.
+  await page.waitForSelector('.app[aria-busy="false"]');
   return { page, context, errors };
 }
 
@@ -159,6 +160,39 @@ for (const scheme of ['dark', 'light']) {
   });
   await shot(page, `${p}-02-week`);
 
+  if (scheme === 'dark') {
+    await check(`[${scheme}] keyboard: arrow keys move between time slots and events in Week view`, async () => {
+      const slot = page.locator('.tg-slot');
+      await slot.focus();
+      assert(/^Tuesday,? 1 December, 09:00 to 09:30/.test(await slot.getAttribute('aria-label')), await slot.getAttribute('aria-label'));
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowRight');
+      const label = await slot.getAttribute('aria-label');
+      assert(/^Wednesday,? 2 December, 10:00 to 10:30/.test(label), label);
+      assert(await slot.evaluate((el) => el === document.activeElement), 'focus stays on the slot');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('dialog.sheet[open]');
+      assert((await page.getByLabel('Starts (24-hour)').inputValue()) === '10:00', 'start time prefilled');
+      assert((await page.getByLabel('Date (DD/MM/YYYY)').inputValue()) === '02/12/2026', 'date prefilled');
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+      const where = () =>
+        page.evaluate(() => {
+          const a = document.activeElement;
+          return { event: !!a?.classList.contains('tg-event'), col: [...document.querySelectorAll('.tg-col')].indexOf(a?.closest('.tg-col')), label: a?.getAttribute('aria-label') ?? '' };
+        });
+      await page.locator('.tg-col').nth(1).locator('.tg-event').first().focus();
+      const start = await where();
+      await page.keyboard.press('ArrowDown');
+      const down = await where();
+      assert(down.event && down.col === 1 && down.label !== start.label, `next event the same day: ${JSON.stringify(down)}`);
+      await page.keyboard.press('ArrowRight');
+      const right = await where();
+      assert(right.event && right.col === 2, `nearest event the next day: ${JSON.stringify(right)}`);
+    });
+  }
+
   await setView(page, 'Day');
   await check(`[${scheme}] day view shows side-by-side calendar lanes`, async () => {
     const lanes = await page.locator('.tg-lane-head .name').allInnerTexts();
@@ -215,6 +249,25 @@ for (const scheme of ['dark', 'light']) {
     assert(found.length === 1 && found[0] === 'Prototype test dinner', `search found ${found.join(',')}`);
   });
 
+  if (scheme === 'dark') {
+    await check(`[${scheme}] event date is typed day-first (DD/MM/YYYY) and read back in words`, async () => {
+      await page.getByRole('button', { name: 'New Event' }).click();
+      await page.waitForSelector('dialog.sheet[open]');
+      const date = page.getByLabel('Date (DD/MM/YYYY)');
+      const check = page.locator('#editor-date-check');
+      assert((await date.inputValue()) === '01/12/2026', await date.inputValue());
+      assert(/^Tuesday,? 1 December 2026$/.test(await check.innerText()), await check.innerText());
+      await date.fill('7/12/2026');
+      assert(/^Monday,? 7 December 2026$/.test(await check.innerText()), await check.innerText());
+      await page.getByLabel('Title').fill('Date entry check');
+      await date.fill('31/02/2026');
+      await page.getByRole('button', { name: 'Add event' }).click();
+      assert(/Enter a real date as DD\/MM\/YYYY/.test(await check.innerText()), await check.innerText());
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+    });
+  }
+
   await nav(page, 'Together Time');
   await check(`[${scheme}] Together Time: 14-day timeline, unknown (not free) after rota coverage`, async () => {
     assert((await page.locator('.tl-row').count()) === 14, 'fourteen rows');
@@ -262,9 +315,9 @@ for (const scheme of ['dark', 'light']) {
     const btn = page.getByRole('button', { name: /^Import/ });
     assert(await btn.isEnabled(), 'import enabled once answered');
     await btn.click();
-    assert(await page.getByText(/Rota imported into Sam Work/).isVisible(), 'imported');
+    await page.getByText(/Rota imported into Sam Work/).waitFor({ timeout: 5000 });
     await page.getByRole('button', { name: 'Undo import' }).click();
-    assert(await page.getByText('Import undone').first().isVisible(), 'undone');
+    await page.getByText('Import undone').first().waitFor({ timeout: 5000 });
   });
 
   await page.getByRole('group', { name: 'Switch demo user' }).getByRole('button', { name: 'Jamie' }).click();
@@ -290,6 +343,66 @@ for (const scheme of ['dark', 'light']) {
     assert(applied === other.toLowerCase(), applied);
   });
   await shot(page, `${p}-10-settings`);
+
+  if (scheme === 'dark') {
+    await check(`[${scheme}] sync status: offline edits wait as pending, then sync on reconnect`, async () => {
+      const status = page.locator('.sidebar .sync-status');
+      assert((await status.getAttribute('class')).includes('idle') && (await status.locator('.badge').count()) === 0, 'nothing drawn while synced');
+      await page.getByRole('switch', { name: 'Simulate offline' }).click();
+      await status.getByText('Offline').waitFor({ timeout: 5000 });
+      await page.locator('.sidebar .nav-item', { hasText: /^Calendar$/ }).click();
+      await page.getByRole('button', { name: 'New Event' }).click();
+      await page.waitForSelector('dialog.sheet[open]');
+      await page.getByLabel('Title').fill('Offline plan');
+      await page.getByRole('button', { name: 'Add event' }).click();
+      await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+      await status.getByText('1 change waiting to sync').waitFor({ timeout: 5000 });
+    });
+    await shot(page, `${p}-11-sync-offline`);
+    await check(`[${scheme}] rota import while offline is refused with an accessible message`, async () => {
+      // Each demo user is a separate device: take Sam's offline too, then try an import.
+      await page.getByRole('group', { name: 'Switch demo user' }).getByRole('button', { name: 'Sam' }).click();
+      await nav(page, 'Settings');
+      await page.getByRole('switch', { name: 'Simulate offline' }).click();
+      await nav(page, 'Scan Rota');
+      await page.getByRole('button', { name: 'Try the synthetic sample rota' }).click();
+      await page.waitForSelector('.review-table', { timeout: 10_000 });
+      const rows = page.locator('.review-table tbody tr:not(.note-row)');
+      for (const i of [5, 8, 13]) await rows.nth(i).getByLabel(/^Include /).uncheck();
+      await page.getByRole('button', { name: /^Import/ }).click();
+      const alert = page.locator('.review-foot [role="alert"]');
+      await alert.waitFor({ timeout: 5000 });
+      assert(/offline/i.test(await alert.innerText()), await alert.innerText());
+      await nav(page, 'Settings');
+      await page.getByRole('switch', { name: 'Simulate offline' }).click();
+      await page.getByRole('group', { name: 'Switch demo user' }).getByRole('button', { name: 'Jamie' }).click();
+    });
+    await check(`[${scheme}] reconnecting replays the queued change`, async () => {
+      await nav(page, 'Settings');
+      await page.getByRole('switch', { name: 'Simulate offline' }).click();
+      const status = page.locator('.sidebar .sync-status');
+      await page.waitForFunction(() => document.querySelector('.sidebar .sync-status')?.classList.contains('idle'), null, { timeout: 5000 });
+      assert((await status.locator('.badge').count()) === 0, 'synced again');
+    });
+    await check(`[${scheme}] simulated conflict shows both versions and needs an explicit choice`, async () => {
+      await page.getByRole('button', { name: 'Simulate conflict' }).click();
+      await page.waitForSelector('dialog.sheet[open] .conflict-table');
+      const heads = await page.locator('.conflict-table thead th').allInnerTexts();
+      assert(heads[1] === 'Sam’s version' && heads[2] === 'Your version', heads.join('|'));
+      const notes = page.locator('.conflict-table tbody tr', { hasText: 'Notes' });
+      assert(/You changed/.test(await notes.locator('th').innerText()), 'my change marked');
+      const when = page.locator('.conflict-table tbody tr', { hasText: 'When' });
+      assert(/Sam changed/.test(await when.locator('th').innerText()), 'their change marked');
+      assert(/1 conflict/.test(await page.locator('.sidebar .sync-status').innerText()), 'status shows the conflict');
+    });
+    await shot(page, `${p}-12-conflict`);
+    await check(`[${scheme}] keeping their version resolves the conflict`, async () => {
+      await page.getByRole('button', { name: 'Keep Sam’s' }).click();
+      await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+      await page.getByRole('status').filter({ hasText: 'Kept Sam’s version.' }).waitFor({ timeout: 5000 });
+      await page.waitForFunction(() => document.querySelector('.sidebar .sync-status')?.classList.contains('idle'), null, { timeout: 5000 });
+    });
+  }
 
   await check(`[${scheme}] no console or page errors`, async () => {
     assert(errors.length === 0, errors.join(' | '));

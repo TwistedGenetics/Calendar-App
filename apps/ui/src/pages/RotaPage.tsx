@@ -17,10 +17,14 @@ import {
   LuUpload,
 } from 'react-icons/lu';
 import { useStore } from '../state/store';
-import { formatDayMonth, formatShortDate, minutesToHHMM, parseHHMM } from '../domain/dates';
+import { dateKey, formatDayMonth, formatShortDate, minutesToHHMM, parseHHMM } from '../domain/dates';
+import { randomUuid } from '../domain/ids';
+import { deviceZone } from '../domain/zoned';
+import { describeError } from '../model/errors';
 import {
   CONFIDENCE_LABEL,
   planImport,
+  recognitionFingerprint,
   rowIssues,
   rowStatus,
   sampleRecognition,
@@ -56,7 +60,7 @@ const STATUS_BADGE: Record<RowStatus, { label: string; cls: string }> = {
 };
 
 export function RotaPage({ mobile }: { mobile?: boolean }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, commands } = useStore();
   const [stage, setStage] = useState<Stage>('upload');
   const [source, setSource] = useState<Source | null>(null);
   const [step, setStep] = useState(0);
@@ -65,6 +69,8 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
   const [enlarged, setEnlarged] = useState(false);
   const [drag, setDrag] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
   const [result, setResult] = useState<{ batchId: string; counts: ReturnType<typeof planImport>['counts'] } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -171,15 +177,26 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
   const checks = analysed.filter((a) => a.row.include && [a.row.code, a.row.start, a.row.end, a.row.breakMinutes].some((f) => f.confidence === 'medium')).length;
   const changeCount = (counts.new ?? 0) + (counts.changed ?? 0) + (counts.leave ?? 0) + analysed.filter((a) => a.status === 'cancelled' && a.row.decision === 'remove').length;
 
-  const doImport = () => {
-    if (!recognition || issueCount > 0 || !allowed) return;
-    const batchId = `import-${Date.now().toString(36)}`;
-    const plan = planImport(recognition, state.events, destinationId, state.currentUser, batchId);
-    dispatch({
-      type: 'applyImport',
-      batch: { id: batchId, calendarId: destinationId, added: plan.add, removed: plan.remove, at: state.now, undone: false, previousCoverage: state.coverage },
-      coverageUntil: recognition.dateRange.end,
+  const doImport = async () => {
+    if (!recognition || issueCount > 0 || !allowed || importing) return;
+    const batchId = randomUuid();
+    const plan = planImport(recognition, state.events, {
+      calendarId: destinationId,
+      calendarUuid: destination.contractId,
+      batchId,
+      sourceFingerprint: recognitionFingerprint(recognition),
+      zone: deviceZone(),
+      newId: randomUuid,
     });
+    setImporting(true);
+    setImportError(null);
+    // One atomic WriteBatch: everything is imported or nothing is.
+    const r = await commands.applyImport({ plan, batchId, calendarId: destinationId, coverageUntil: dateKey(recognition.dateRange.end) });
+    setImporting(false);
+    if (!r.ok) {
+      setImportError(describeError(r.error, 'import', state.household));
+      return;
+    }
     setResult({ batchId, counts: plan.counts });
     if (state.privacy.deleteRotaImages && source?.url) {
       URL.revokeObjectURL(source.url);
@@ -242,11 +259,11 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
             {state.imports.slice(0, 3).map((b) => (
               <div key={b.id} className="access-row" style={{ padding: '0.3rem 0' }}>
                 <span className="who">
-                  {b.added.length} shifts · {state.calendars[b.calendarId].name}
+                  {b.addedCount} shifts · {state.calendars[b.calendarId].name}
                   {b.undone ? ' · undone' : ''}
                 </span>
                 {!b.undone ? (
-                  <button type="button" className="btn btn-sm" onClick={() => dispatch({ type: 'undoImport', id: b.id })}>
+                  <button type="button" className="btn btn-sm" onClick={() => void commands.undoImport(b.id)}>
                     <LuUndo2 aria-hidden="true" />
                     Undo
                   </button>
@@ -378,7 +395,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
               </p>
               <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
                 {!batch?.undone ? (
-                  <button type="button" className="btn" onClick={() => dispatch({ type: 'undoImport', id: result.batchId })}>
+                  <button type="button" className="btn" onClick={() => void commands.undoImport(result.batchId)}>
                     <LuUndo2 aria-hidden="true" />
                     Undo import
                   </button>
@@ -533,7 +550,11 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
             )}
             <div className="review-foot">
               <div className="grow" role="status">
-                {issueCount > 0 ? (
+                {importError ? (
+                  <span className="error-text" role="alert">
+                    {importError}
+                  </span>
+                ) : issueCount > 0 ? (
                   <span className="error-text">
                     Answer {issueCount} question{issueCount === 1 ? '' : 's'} marked in red to continue.
                   </span>
@@ -546,7 +567,13 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
               <button type="button" className="btn" onClick={reset}>
                 Discard
               </button>
-              <button type="button" className="btn btn-primary" disabled={issueCount > 0 || !allowed || changeCount === 0} onClick={doImport}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={issueCount > 0 || !allowed || changeCount === 0 || importing}
+                aria-busy={importing}
+                onClick={() => void doImport()}
+              >
                 <LuUpload aria-hidden="true" />
                 Import {changeCount} to {destination.name}
               </button>

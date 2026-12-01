@@ -1,21 +1,20 @@
-// In-memory prototype state. No network, no database. A small set of viewer
-// preferences is kept in localStorage (wrapped in try/catch); events are rebuilt
-// from synthetic fixtures on every load.
-import { createContext, useContext, useEffect, useMemo, useReducer, type Dispatch, type ReactNode } from 'react';
+// UI state. Calendar data comes ONLY from the RepositoryAdapter (contract v0.1):
+// the store keeps the adapter's contract records and derives the view models the
+// components render (src/model/mapping.ts). Every write goes through the
+// controller's commands (state/controller.ts) with an operation ID and expected
+// revision. A small set of viewer preferences is kept in localStorage (wrapped in
+// try/catch). No network: the adapter is the in-memory mock until integration.
+import { createContext, useContext, useEffect, useMemo, useReducer, useRef, type Dispatch, type ReactNode } from 'react';
+import type { Calendar, CalendarEvent, ConflictRecord, LocalDate, Session, SyncState, WriteBatch } from '@synclife/contracts';
 import { addDays, addMonths, startOfDay } from '../domain/dates';
-import type {
-  CalEvent,
-  CalendarDef,
-  CalendarId,
-  Route,
-  TextSize,
-  ThemePref,
-  TogetherSettings,
-  UserId,
-  ViewMode,
-} from '../domain/types';
+import type { CalEvent, CalendarDef, CalendarId, Route, TextSize, ThemePref, TogetherSettings, UserId, ViewMode } from '../domain/types';
 import type { Coverage } from '../domain/together';
-import { buildDemoEvents, DEFAULT_CALENDARS, DEFAULT_TOGETHER, demoCoverage } from '../data/demo';
+import type { ImportPlan } from '../domain/rota';
+import { DEFAULT_CALENDARS, DEFAULT_TOGETHER, DEMO_USER_IDS, demoCoverage } from '../data/demo';
+import { buildHouseholdIndex, demoHouseholdIndex, type HouseholdIndex } from '../model/household';
+import { toViewCalendar, toViewEvents } from '../model/mapping';
+import { engine } from '../services/engine';
+import { createController, type Commands } from './controller';
 
 export interface PrivacySettings {
   deleteRotaImages: boolean;
@@ -24,8 +23,12 @@ export interface PrivacySettings {
   clashWarnings: boolean;
 }
 
-export interface EventDraft {
+/** Event editor contents (local wall-clock values). */
+export interface EditorDraft {
+  /** Contract event id when editing an existing event. */
   id?: string;
+  /** Record the editor was opened from (optimistic concurrency base). */
+  base?: CalendarEvent;
   calendarId: CalendarId;
   title: string;
   allDay: boolean;
@@ -36,29 +39,51 @@ export interface EventDraft {
   notes: string;
 }
 
-export type Dialog = { kind: 'event'; id: string } | { kind: 'editor'; draft: EventDraft } | null;
+export type Dialog =
+  | { kind: 'event'; id: string }
+  | { kind: 'editor'; draft: EditorDraft }
+  /** `base`: the version the local change was made against, when known (shows who changed what). */
+  | { kind: 'conflict'; conflict: ConflictRecord; base?: CalendarEvent }
+  | null;
 
 export interface ImportBatch {
+  /** WriteBatch id of the applied import. */
   id: string;
   calendarId: CalendarId;
-  added: CalEvent[];
-  removed: CalEvent[];
+  counts: ImportPlan['counts'];
+  /** Number of new events the import created. */
+  addedCount: number;
+  /** Revision-aware inverse operations for one-step undo. */
+  inverse: WriteBatch;
   at: Date;
   undone: boolean;
   previousCoverage: Coverage;
 }
 
+export type UndoAction = { kind: 'restore'; events: CalendarEvent[] } | { kind: 'undoImport'; id: string };
+
 export interface Toast {
   id: number;
   message: string;
-  undo?: Action;
+  undo?: UndoAction;
+  tone?: 'error';
 }
+
+const INITIAL_SYNC: SyncState = { status: 'online', pendingOperations: 0, conflicts: [] };
 
 export interface State {
   now: Date;
   currentUser: UserId;
+  /** True until the adapter has answered for the first time. */
+  loading: boolean;
+  household: HouseholdIndex;
+  /** Contract records from the adapter, by event id (tombstones included). */
+  records: Record<string, CalendarEvent>;
+  contractCalendars: Calendar[];
+  /** View models (derived). */
   calendars: Record<CalendarId, CalendarDef>;
   events: CalEvent[];
+  sync: SyncState;
   coverage: Coverage;
   route: Route;
   view: ViewMode;
@@ -84,7 +109,6 @@ export type Action =
   | { type: 'setSearch'; value: string }
   | { type: 'toggleCalendar'; id: CalendarId }
   | { type: 'setCalendarColour'; id: CalendarId; colour: string }
-  | { type: 'renameCalendar'; id: CalendarId; name: string }
   | { type: 'setUser'; user: UserId }
   | { type: 'setTheme'; theme: ThemePref }
   | { type: 'setTextSize'; size: TextSize }
@@ -92,12 +116,16 @@ export type Action =
   | { type: 'setTogether'; patch: Partial<TogetherSettings> }
   | { type: 'setPrivacy'; patch: Partial<PrivacySettings> }
   | { type: 'openDialog'; dialog: Dialog }
-  | { type: 'saveEvent'; event: CalEvent }
-  | { type: 'deleteEvent'; id: string }
-  | { type: 'restoreEvents'; events: CalEvent[] }
-  | { type: 'applyImport'; batch: ImportBatch; coverageUntil: Date | null }
-  | { type: 'undoImport'; id: string }
-  | { type: 'toast'; message: string; undo?: Action }
+  | { type: 'loaded'; session: Session; calendars: Calendar[]; events: CalendarEvent[]; sync: SyncState }
+  | { type: 'loadFailed' }
+  /** Authoritative changes delivered by the adapter (subscription or pull): replace. */
+  | { type: 'changes'; events: CalendarEvent[]; calendars: Calendar[] }
+  /** Results returned by our own writes: applied unless a newer revision is already known. */
+  | { type: 'writeResult'; events: CalendarEvent[] }
+  | { type: 'syncState'; sync: SyncState }
+  | { type: 'importApplied'; batch: ImportBatch; coverageUntil: LocalDate | null }
+  | { type: 'importUndone'; id: string }
+  | { type: 'toast'; message: string; undo?: UndoAction; tone?: 'error' }
   | { type: 'dismissToast' }
   | { type: 'resetDemo' };
 
@@ -110,7 +138,8 @@ interface StoredPrefs {
   defaultView?: ViewMode;
   together?: TogetherSettings;
   privacy?: PrivacySettings;
-  calendars?: Partial<Record<CalendarId, Pick<CalendarDef, 'colour' | 'visible' | 'name'>>>;
+  /** Per-device viewer preferences only. Calendar names are shared data and live in the repository. */
+  calendars?: Partial<Record<CalendarId, Partial<Pick<CalendarDef, 'colour' | 'visible'>>>>;
 }
 
 function readPrefs(): StoredPrefs {
@@ -130,9 +159,7 @@ function writePrefs(state: State) {
     defaultView: state.defaultView,
     together: state.together,
     privacy: state.privacy,
-    calendars: Object.fromEntries(
-      Object.values(state.calendars).map((c) => [c.id, { colour: c.colour, visible: c.visible, name: c.name }]),
-    ),
+    calendars: Object.fromEntries(Object.values(state.calendars).map((c) => [c.id, { colour: c.colour, visible: c.visible }])),
   };
   try {
     globalThis.localStorage?.setItem(PREFS_KEY, JSON.stringify(prefs));
@@ -150,6 +177,7 @@ export const DEFAULT_PRIVACY: PrivacySettings = {
 
 const VIEWS: ViewMode[] = ['month', 'week', 'day', 'agenda'];
 const ROUTES: Route[] = ['calendar', 'together', 'rota', 'calendars', 'settings'];
+const USERS: UserId[] = ['jamie', 'sam'];
 
 export function parseHash(hash: string): { route?: Route; view?: ViewMode } {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
@@ -165,17 +193,22 @@ export function initialState(now: Date, hash = '', ignoreStored = false): State 
   for (const id of Object.keys(calendars) as CalendarId[]) {
     const saved = savedCalendars[id];
     if (!saved) continue;
-    if (typeof saved.colour === 'string' && /^#[0-9a-f]{6}$/i.test(saved.colour)) calendars[id].colour = saved.colour;
+    if (typeof saved.colour === 'string' && /^#[0-9a-f]{6}$/i.test(saved.colour)) calendars[id].colour = saved.colour.toUpperCase();
     if (typeof saved.visible === 'boolean') calendars[id].visible = saved.visible;
-    if (typeof saved.name === 'string' && saved.name.trim()) calendars[id].name = saved.name.slice(0, 40);
   }
   const fromHash = parseHash(hash);
   const defaultView = prefs.defaultView ?? 'month';
+  const currentUser = USERS.includes(prefs.currentUser as UserId) ? (prefs.currentUser as UserId) : 'jamie';
   return {
     now,
-    currentUser: prefs.currentUser ?? 'jamie',
+    currentUser,
+    loading: true,
+    household: demoHouseholdIndex(DEMO_USER_IDS[currentUser]),
+    records: {},
+    contractCalendars: [],
     calendars,
-    events: buildDemoEvents(now),
+    events: [],
+    sync: INITIAL_SYNC,
     coverage: demoCoverage(now),
     route: fromHash.route ?? 'calendar',
     view: fromHash.view ?? defaultView,
@@ -190,6 +223,26 @@ export function initialState(now: Date, hash = '', ignoreStored = false): State 
     toast: null,
     imports: [],
   };
+}
+
+/** Re-derives view events after the contract records change. */
+function withRecords(state: State, records: Record<string, CalendarEvent>): State {
+  return { ...state, records, events: toViewEvents(Object.values(records), state.household, state.now, engine) };
+}
+
+/** Re-derives view calendars after contract calendars change, keeping per-device colour and visibility. */
+function withCalendars(state: State, incoming: Calendar[], household = state.household): State {
+  const byId = new Map(state.contractCalendars.map((c) => [c.id, c]));
+  for (const c of incoming) byId.set(c.id, c);
+  const contractCalendars = [...byId.values()];
+  const calendars = { ...state.calendars };
+  for (const c of contractCalendars) {
+    const slot = household.calendarSlots[c.id];
+    if (!slot) continue;
+    const view = toViewCalendar(c, household, state.calendars[slot]);
+    if (view) calendars[slot] = view;
+  }
+  return { ...state, household, contractCalendars, calendars };
 }
 
 let toastSeq = 0;
@@ -228,11 +281,6 @@ export function reducer(state: State, action: Action): State {
       const cal = state.calendars[action.id];
       return { ...state, calendars: { ...state.calendars, [action.id]: { ...cal, colour: action.colour.toUpperCase() } } };
     }
-    case 'renameCalendar': {
-      const cal = state.calendars[action.id];
-      const name = action.name.trim().slice(0, 40) || cal.name;
-      return { ...state, calendars: { ...state.calendars, [action.id]: { ...cal, name } } };
-    }
     case 'setUser':
       return { ...state, currentUser: action.user, dialog: null };
     case 'setTheme':
@@ -247,61 +295,55 @@ export function reducer(state: State, action: Action): State {
       return { ...state, privacy: { ...state.privacy, ...action.patch } };
     case 'openDialog':
       return { ...state, dialog: action.dialog };
-    case 'saveEvent': {
-      const exists = state.events.some((e) => e.id === action.event.id);
-      const events = exists
-        ? state.events.map((e) => (e.id === action.event.id ? action.event : e))
-        : [...state.events, action.event];
-      return { ...state, events: events.sort((a, b) => a.start.getTime() - b.start.getTime()), dialog: null };
+    case 'loaded': {
+      const household = buildHouseholdIndex(action.session, action.calendars);
+      const withCals = withCalendars({ ...state, contractCalendars: [] }, action.calendars, household);
+      const records = Object.fromEntries(action.events.map((e) => [e.id, e]));
+      return { ...withRecords(withCals, records), loading: false, sync: action.sync };
     }
-    case 'deleteEvent': {
-      const victim = state.events.find((e) => e.id === action.id);
-      if (!victim) return state;
-      return {
-        ...state,
-        events: state.events.filter((e) => e.id !== action.id),
-        dialog: null,
-        toast: { id: ++toastSeq, message: `Deleted “${victim.title}”`, undo: { type: 'restoreEvents', events: [victim] } },
-      };
+    case 'loadFailed':
+      return { ...state, loading: false };
+    case 'changes': {
+      if (action.events.length === 0 && action.calendars.length === 0) return state;
+      const next = action.calendars.length ? withCalendars(state, action.calendars) : state;
+      if (action.events.length === 0) return withRecords(next, next.records);
+      const records = { ...next.records };
+      for (const e of action.events) records[e.id] = e;
+      return withRecords(next, records);
     }
-    case 'restoreEvents': {
-      const ids = new Set(state.events.map((e) => e.id));
-      const restored = action.events.filter((e) => !ids.has(e.id));
-      return {
-        ...state,
-        events: [...state.events, ...restored].sort((a, b) => a.start.getTime() - b.start.getTime()),
-        toast: null,
-      };
+    case 'writeResult': {
+      const records = { ...state.records };
+      let changed = false;
+      for (const e of action.events) {
+        const known = records[e.id];
+        if (!known || e.revision >= known.revision) {
+          records[e.id] = e;
+          changed = true;
+        }
+      }
+      return changed ? withRecords(state, records) : state;
     }
-    case 'applyImport': {
-      const removeIds = new Set(action.batch.removed.map((e) => e.id));
-      const events = [...state.events.filter((e) => !removeIds.has(e.id)), ...action.batch.added].sort(
-        (a, b) => a.start.getTime() - b.start.getTime(),
-      );
+    case 'syncState':
+      return { ...state, sync: action.sync };
+    case 'importApplied': {
       const owner = state.calendars[action.batch.calendarId].ownerId;
+      const known = owner ? state.coverage[owner] : null;
       const coverage =
-        owner && action.coverageUntil && state.coverage[owner] !== null && action.coverageUntil > (state.coverage[owner] ?? 0)
-          ? { ...state.coverage, [owner]: action.coverageUntil }
-          : state.coverage;
-      return { ...state, events, coverage, imports: [action.batch, ...state.imports] };
+        owner && action.coverageUntil && known !== null && action.coverageUntil > known ? { ...state.coverage, [owner]: action.coverageUntil } : state.coverage;
+      return { ...state, coverage, imports: [action.batch, ...state.imports] };
     }
-    case 'undoImport': {
+    case 'importUndone': {
       const batch = state.imports.find((b) => b.id === action.id);
       if (!batch || batch.undone) return state;
-      const addedIds = new Set(batch.added.map((e) => e.id));
-      const events = [...state.events.filter((e) => !addedIds.has(e.id)), ...batch.removed].sort(
-        (a, b) => a.start.getTime() - b.start.getTime(),
-      );
       return {
         ...state,
-        events,
         coverage: batch.previousCoverage,
         imports: state.imports.map((b) => (b.id === action.id ? { ...b, undone: true } : b)),
         toast: { id: ++toastSeq, message: 'Import undone. Your calendar is back as it was.' },
       };
     }
     case 'toast':
-      return { ...state, toast: { id: ++toastSeq, message: action.message, undo: action.undo } };
+      return { ...state, toast: { id: ++toastSeq, message: action.message, undo: action.undo, tone: action.tone } };
     case 'dismissToast':
       return { ...state, toast: null };
     case 'resetDemo': {
@@ -318,6 +360,7 @@ export function reducer(state: State, action: Action): State {
 interface StoreValue {
   state: State;
   dispatch: Dispatch<Action>;
+  commands: Commands;
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
@@ -326,6 +369,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, undefined, () =>
     initialState(new Date(), typeof location !== 'undefined' ? location.hash : ''),
   );
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const controller = useMemo(() => createController({ dispatch, getState: () => stateRef.current }), []);
+
+  // Sign in to the (mock) repository as the selected demo user; switching user switches session.
+  useEffect(() => {
+    void controller.connect(state.currentUser);
+  }, [controller, state.currentUser]);
+  useEffect(() => () => controller.dispose(), [controller]);
 
   // Keep "now" fresh for the current-time line and upcoming lists.
   useEffect(() => {
@@ -357,7 +409,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => removeEventListener('hashchange', onHash);
   }, []);
 
-  const value = useMemo(() => ({ state, dispatch }), [state]);
+  const value = useMemo(() => ({ state, dispatch, commands: controller.commands }), [state, controller]);
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }
 

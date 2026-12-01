@@ -1,6 +1,17 @@
-import { useLayoutEffect, useMemo, useRef, type CSSProperties, type MouseEvent } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react';
 import { useStore, useVisibleEvents } from '../state/store';
-import { dateKey, formatTimeRange, formatWeekdayShort, intersectsDay, isSameDay, minutesOfDay, startOfDay, weekDays } from '../domain/dates';
+import {
+  dateKey,
+  formatFullDate,
+  formatTimeRange,
+  formatWeekdayShort,
+  intersectsDay,
+  isSameDay,
+  minutesOfDay,
+  minutesToHHMM,
+  startOfDay,
+  weekDays,
+} from '../domain/dates';
 import { segmentsForDay, type Segment } from '../domain/layout';
 import type { CalEvent, CalendarId } from '../domain/types';
 import { CALENDAR_ORDER } from '../data/demo';
@@ -51,16 +62,87 @@ export function TimeGrid({ mode }: { mode: 'week' | 'day' }) {
   const template = { gridTemplateColumns: `3.75rem repeat(${Math.max(columns.length, 1)}, minmax(0, 1fr))` } as CSSProperties;
   const showNow = columns.some((c) => isSameDay(c.day, today));
 
-  const onColumnClick = (col: Column) => (e: MouseEvent<HTMLDivElement>) => {
-    if (e.target !== e.currentTarget) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const minutes = Math.floor(((e.clientY - rect.top) / rect.height) * 1440 / 30) * 30;
+  const openEditorAt = (col: Column, minutes: number) => {
     const draft = newEventDraft(state, col.day, minutes);
     if (col.calendarId && draft.calendarId !== col.calendarId) {
       const cal = state.calendars[col.calendarId];
       if (accessFor(cal, state.currentUser) !== 'viewer') draft.calendarId = col.calendarId;
     }
     dispatch({ type: 'openDialog', dialog: { kind: 'editor', draft } });
+  };
+
+  const onColumnClick = (col: Column) => (e: MouseEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    openEditorAt(col, Math.floor(((e.clientY - rect.top) / rect.height) * 1440 / 30) * 30);
+  };
+
+  // ISS-013 keyboard access. One roving "slot" button per grid (the first tab stop):
+  // arrows move it by 30 minutes or one column, Page Up/Down by 2 hours, Home/End to
+  // the ends of the day, Enter adds an event there. It is invisible until focused.
+  const todayCol = mode === 'week' ? columns.findIndex((c) => isSameDay(c.day, today)) : 0;
+  const [slot, setSlot] = useState({ col: Math.max(todayCol, 0), minutes: 9 * 60 });
+  const slotCol = Math.min(slot.col, Math.max(columns.length - 1, 0));
+  const slotRef = useRef<HTMLButtonElement>(null);
+  const slotColumn = columns[slotCol];
+  const slotWhere = slotColumn
+    ? mode === 'week'
+      ? formatFullDate(slotColumn.day)
+      : `${state.calendars[slotColumn.calendarId!].name}, ${formatFullDate(slotColumn.day)}`
+    : '';
+  const slotLabel = `${slotWhere}, ${minutesToHHMM(slot.minutes)} to ${minutesToHHMM(slot.minutes + 30)}. Press Enter to add an event here.`;
+  const onSlotKey = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+    const moves: Record<string, (s: typeof slot) => typeof slot> = {
+      ArrowUp: (s) => ({ ...s, minutes: s.minutes - 30 }),
+      ArrowDown: (s) => ({ ...s, minutes: s.minutes + 30 }),
+      ArrowLeft: (s) => ({ ...s, col: s.col - 1 }),
+      ArrowRight: (s) => ({ ...s, col: s.col + 1 }),
+      PageUp: (s) => ({ ...s, minutes: s.minutes - 120 }),
+      PageDown: (s) => ({ ...s, minutes: s.minutes + 120 }),
+      Home: (s) => ({ ...s, minutes: 0 }),
+      End: (s) => ({ ...s, minutes: 1410 }),
+    };
+    const move = moves[e.key];
+    if (!move) return;
+    e.preventDefault();
+    setSlot((s) => {
+      const next = move({ ...s, col: slotCol });
+      return { col: clamp(next.col, 0, columns.length - 1), minutes: clamp(next.minutes, 0, 1410) };
+    });
+  };
+  useLayoutEffect(() => {
+    if (document.activeElement === slotRef.current) slotRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [slot]);
+
+  // Arrow keys between events: up/down within a day or lane, left/right to the nearest event next door.
+  const onEventKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    if (!target.classList.contains('tg-event')) return;
+    const cols = [...e.currentTarget.querySelectorAll<HTMLElement>('.tg-col')];
+    const colEl = target.closest<HTMLElement>('.tg-col');
+    if (!colEl) return;
+    const inCol = (c: HTMLElement) => [...c.querySelectorAll<HTMLElement>('.tg-event')];
+    const list = inCol(colEl);
+    const i = list.indexOf(target);
+    let next: HTMLElement | undefined;
+    if (e.key === 'ArrowDown') next = list[i + 1];
+    else if (e.key === 'ArrowUp') next = list[i - 1];
+    else if (e.key === 'Home') next = list[0];
+    else if (e.key === 'End') next = list[list.length - 1];
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const dir = e.key === 'ArrowRight' ? 1 : -1;
+      for (let c = cols.indexOf(colEl) + dir; c >= 0 && c < cols.length && !next; c += dir) {
+        const candidates = inCol(cols[c]!);
+        if (candidates.length === 0) continue;
+        next = candidates.reduce((best, el) => (Math.abs(el.offsetTop - target.offsetTop) < Math.abs(best.offsetTop - target.offsetTop) ? el : best));
+      }
+    } else return;
+    e.preventDefault();
+    if (next) {
+      next.focus();
+      next.scrollIntoView({ block: 'nearest' });
+    }
   };
 
   return (
@@ -108,7 +190,7 @@ export function TimeGrid({ mode }: { mode: 'week' | 'day' }) {
       </div>
 
       <div className="tg-scroll" ref={scrollRef}>
-        <div className="tg-body" style={{ ...template, height: 'calc(var(--hour-h) * 24)' }}>
+        <div className="tg-body" style={{ ...template, height: 'calc(var(--hour-h) * 24)' }} onKeyDown={onEventKey}>
           <div className="tg-gutter" aria-hidden="true">
             {HOURS.map((h) => (
               <span key={h} className="tg-hour-label" style={{ top: hourStyle(h * 60) }}>
@@ -116,6 +198,25 @@ export function TimeGrid({ mode }: { mode: 'week' | 'day' }) {
               </span>
             ))}
           </div>
+          {slotColumn ? (
+            <button
+              ref={slotRef}
+              type="button"
+              className="tg-slot"
+              aria-label={slotLabel}
+              aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight PageUp PageDown Home End Enter"
+              style={{
+                top: hourStyle(slot.minutes),
+                height: hourStyle(30),
+                left: `calc(3.75rem + (100% - 3.75rem) / ${columns.length} * ${slotCol})`,
+                width: `calc((100% - 3.75rem) / ${columns.length})`,
+              }}
+              onKeyDown={onSlotKey}
+              onClick={() => openEditorAt(slotColumn, slot.minutes)}
+            >
+              <span aria-hidden="true">{minutesToHHMM(slot.minutes)}</span>
+            </button>
+          ) : null}
           {columns.map((col) => (
             <div
               key={col.key}

@@ -5,6 +5,7 @@ import type { Route, UserId } from '../domain/types';
 import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
 import { accessFor, accessLabel } from '../domain/permissions';
 import { BrandMark, calVars, OwnerDot, Segmented } from './ui';
+import { SyncStatus } from './SyncStatus';
 
 export const NAV: { route: Route; label: string; icon: ReactNode }[] = [
   { route: 'calendar', label: 'Calendar', icon: <LuCalendarDays /> },
@@ -87,6 +88,7 @@ export function Sidebar() {
       </section>
 
       <div className="side-foot">
+        <SyncStatus placement="sidebar" />
         <div className="viewer-card">
           <div className="viewer-row">
             <span className="avatar" style={calVars(state.currentUser === 'jamie' ? 'jamie-work' : 'sam-work')} aria-hidden="true">

@@ -16,6 +16,7 @@ import type { TextSize, ThemePref, UserId, ViewMode } from '../domain/types';
 import { minutesToHHMM, parseHHMM } from '../domain/dates';
 import { Segmented, Switch } from '../components/ui';
 import { VIEW_OPTIONS } from '../components/Toolbar';
+import { MEMBERS } from '../data/demo';
 
 function Row({ label, desc, children, htmlFor }: { label: string; desc?: ReactNode; children: ReactNode; htmlFor?: string }) {
   return (
@@ -65,7 +66,7 @@ function TimeField({ id, value, onCommit }: { id: string; value: number; onCommi
 }
 
 export function SettingsPage({ mobile }: { mobile?: boolean }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, commands } = useStore();
   const t = state.together;
   const p = state.privacy;
   return (
@@ -213,6 +214,9 @@ export function SettingsPage({ mobile }: { mobile?: boolean }) {
               <Row label="Move between days in Month view" desc="Enter opens the selected day.">
                 <span className="badge">Arrow keys</span>
               </Row>
+              <Row label="Move between time slots and events in Week and Day views" desc="Tab into the grid, then use the arrow keys. Enter on a time slot adds an event there.">
+                <span className="badge">Arrow keys</span>
+              </Row>
             </Group>
           ) : null}
 
@@ -228,12 +232,27 @@ export function SettingsPage({ mobile }: { mobile?: boolean }) {
                 ]}
               />
             </Row>
+            <Row label="Simulate offline" desc="Changes you make queue on this device and sync, in order, when you switch this off. Rota imports need a connection.">
+              <Switch
+                checked={state.sync.status === 'offline'}
+                onChange={(offline) => void commands.setOnline(!offline)}
+                label="Simulate offline"
+              />
+            </Row>
+            <Row
+              label="Simulate a conflict"
+              desc={`${MEMBERS[state.currentUser === 'jamie' ? 'sam' : 'jamie'].name} changes an upcoming family event on another device just before you save an edit to it. You choose which version to keep.`}
+            >
+              <button type="button" className="btn btn-sm" onClick={() => void commands.simulateConflict()} disabled={state.sync.status === 'offline'}>
+                Simulate conflict
+              </button>
+            </Row>
             <Row label="Reset demo" desc="Restores the synthetic events and default preferences.">
-              <button type="button" className="btn btn-sm" onClick={() => dispatch({ type: 'resetDemo' })}>
+              <button type="button" className="btn btn-sm" onClick={() => void commands.resetDemo()}>
                 Reset
               </button>
             </Row>
-            <Row label="About" desc="SYNC LIFE Phase 1 visual prototype. Synthetic data only: no account, server, database, OCR or paid service.">
+            <Row label="About" desc="SYNC LIFE visual prototype on shared contract v0.1 with an in-memory mock repository. Synthetic data only: no account, server, database, OCR or paid service.">
               <span className="badge">v0.1.0</span>
             </Row>
           </Group>

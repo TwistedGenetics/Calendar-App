@@ -1,4 +1,5 @@
 import { useEffect, useMemo } from 'react';
+import { LuCircleAlert } from 'react-icons/lu';
 import { useStore } from './state/store';
 import { useApplyTheme } from './theme/useTheme';
 import { useMediaQuery } from './components/ui';
@@ -67,7 +68,7 @@ function DesktopShell({ showRail, frame }: { showRail: boolean; frame: 'preview'
   const { state } = useStore();
   const rail = showRail && state.route === 'calendar';
   return (
-    <div className="app" data-layout="desktop">
+    <div className="app" data-layout="desktop" aria-busy={state.loading}>
       <a className="sr-only" href="#main">
         Skip to main content
       </a>
@@ -107,20 +108,27 @@ function DesktopShell({ showRail, frame }: { showRail: boolean; frame: 'preview'
 }
 
 function ToastHost() {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, commands } = useStore();
   const toast = state.toast;
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => dispatch({ type: 'dismissToast' }), toast.undo ? 7000 : 4000);
+    const t = setTimeout(() => dispatch({ type: 'dismissToast' }), toast.undo ? 7000 : toast.tone === 'error' ? 9000 : 4000);
     return () => clearTimeout(t);
   }, [toast, dispatch]);
   if (!toast) return null;
+  const error = toast.tone === 'error';
   return (
-    <div className="toast" role="status" key={toast.id}>
+    <div className={`toast ${error ? 'error' : ''}`} role={error ? 'alert' : 'status'} key={toast.id}>
+      {error ? <LuCircleAlert aria-hidden="true" /> : null}
       <span>{toast.message}</span>
       {toast.undo ? (
-        <button type="button" onClick={() => dispatch(toast.undo!)}>
+        <button type="button" onClick={() => void commands.undo(toast.undo!)}>
           Undo
+        </button>
+      ) : null}
+      {error ? (
+        <button type="button" onClick={() => dispatch({ type: 'dismissToast' })}>
+          Dismiss
         </button>
       ) : null}
     </div>
