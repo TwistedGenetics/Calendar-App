@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-single/
+test-results/
+*.log
+.DS_Store
+
+# Never commit real data, rota images or secrets (see README)
+.env
+.env.*
+private/
+real-rotas/
