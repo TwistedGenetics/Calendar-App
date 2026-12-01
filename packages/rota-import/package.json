@@ -5,10 +5,12 @@
   "description": "Local-first rota extraction (OCR layout -> DraftBatch), comparison with existing shifts, explicit approval into an atomic batch, undo, synthetic rota fixtures and an accuracy benchmark.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./node": "./src/node/index.ts"
   },
   "scripts": {
-    "test": "node --import tsx --test \"tests/**/*.test.ts\""
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
+    "bench": "node --import tsx bench/run.ts"
   },
   "dependencies": {
     "@synclife/contracts": "0.1.0"
