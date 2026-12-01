@@ -2,6 +2,9 @@
 // (callers pass "now"), deterministic for the shared fixtures.
 // Baseline stubs: every function throws until Stream B implements it.
 import type { CalendarEngine } from '@synclife/contracts';
+import { resolveLocalDateTime } from './resolve';
+
+export { resolveLocalDateTime };
 
 export class NotImplementedError extends Error {
   override name = 'NotImplementedError';
@@ -14,7 +17,6 @@ const todo =
   };
 
 export const validateEvent: CalendarEngine['validateEvent'] = todo('validateEvent');
-export const resolveLocalDateTime: CalendarEngine['resolveLocalDateTime'] = todo('resolveLocalDateTime');
 export const expandEvents: CalendarEngine['expandEvents'] = todo('expandEvents');
 export const detectClashes: CalendarEngine['detectClashes'] = todo('detectClashes');
 export const calculateAvailability: CalendarEngine['calculateAvailability'] = todo('calculateAvailability');
