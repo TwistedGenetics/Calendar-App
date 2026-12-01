@@ -170,8 +170,14 @@ function weekdayFraction(cells: HeaderCell[]): number {
 
 export type HeaderLineKind = 'dates' | 'weekdays' | null;
 
-/** Is this line a date header? Requires at least 3 cells in a plausible day sequence (or weekday order). */
-export function headerLineKind(cells: HeaderCell[]): HeaderLineKind {
+/**
+ * Is this line a date header? Requires at least 3 cells in a plausible day sequence
+ * (or weekday order), and date words must make up most of the line: a row such as
+ * "SAM R.  SP 06-07 / 08-09" contains date-like tokens but is not a header.
+ */
+export function headerLineKind(cells: HeaderCell[], wordCount?: number): HeaderLineKind {
+  const inCells = cells.reduce((n, c) => n + c.words.length, 0);
+  if (wordCount !== undefined && inCells < 0.6 * wordCount) return null;
   const dated = cells.filter((c) => c.day !== null || c.numeric !== null);
   if (dated.length >= 3 && plausibleFraction(dated) >= 0.6) return 'dates';
   const weekdays = cells.filter((c) => c.weekday !== null && c.day === null && c.numeric === null);

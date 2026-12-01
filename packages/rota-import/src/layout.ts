@@ -52,7 +52,7 @@ interface HeaderGroup {
 function findHeaders(lines: Line[], lineHeight: number): HeaderGroup[] {
   const parsed = lines.map((l) => {
     const cells = parseHeaderCells(l.words, lineHeight);
-    return { line: l, cells, kind: headerLineKind(cells) };
+    return { line: l, cells, kind: headerLineKind(cells, l.words.length) };
   });
   const used = new Set<number>();
   const groups: HeaderGroup[] = [];
