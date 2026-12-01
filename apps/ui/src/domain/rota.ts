@@ -127,7 +127,12 @@ export function rowStatus(row: RotaRow, events: CalEvent[], calendarId: Calendar
   const def = shiftDef(row.code.value);
   if (def?.kind === 'off' || def?.kind === 'leave') {
     if (existing.length > 0) return 'cancelled';
-    return def.kind === 'leave' ? 'leave' : 'off';
+    if (def.kind === 'leave') {
+      // Same leave marker already imported (same source code on that day): a duplicate, not a new day.
+      const already = events.some((e) => e.calendarId === calendarId && e.allDay && e.shiftCode === def.code && isSameDay(e.start, row.date));
+      return already ? 'duplicate' : 'leave';
+    }
+    return 'off';
   }
   if (existing.length === 0) return 'new';
   const same = existing.some(

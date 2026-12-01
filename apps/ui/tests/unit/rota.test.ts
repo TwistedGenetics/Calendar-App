@@ -2,16 +2,17 @@ import { NOW } from './setup';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IDS } from '@synclife/contracts/fixtures';
-import { parseEventDraft } from '@synclife/contracts';
+import { parseEventDraft, type BatchOperation } from '@synclife/contracts';
 import { planImport, recognitionFingerprint, rowIssues, rowStatus, sampleRecognition, type ImportContext, type Recognition } from '../../src/domain/rota';
 import { demoAnchor } from '../../src/data/demo';
-import { buildSeedEvents } from '../../src/data/seed';
+import { buildSeedEvents, createDemoWorld } from '../../src/data/seed';
 import { canImportRota } from '../../src/domain/permissions';
 import { DEFAULT_CALENDARS } from '../../src/data/demo';
 import { sequentialUuids } from '../../src/domain/ids';
 import { demoHouseholdIndex } from '../../src/model/household';
 import { toViewEvents } from '../../src/model/mapping';
 import { engine } from '../../src/services/engine';
+import { createMockRepository, MockServer } from '../../src/adapters/mockRepository';
 
 const events = toViewEvents(buildSeedEvents(NOW), demoHouseholdIndex(), NOW, engine);
 const sample = () => sampleRecognition(demoAnchor(NOW), 'Sam', 'sample', true);
@@ -85,6 +86,27 @@ test('absent shifts are only removed after an explicit "remove" decision', () =>
   assert.equal(night.end, '2026-12-21T07:30:00Z', 'night shift ends the next morning');
   const leave = remove.creates.find((d) => d.kind === 'leave')!;
   assert.deepEqual(leave.timing === 'all-day' && [leave.startDate, leave.endDate], ['2026-12-17', '2026-12-18']);
+});
+
+test('SCENARIOS.duplicateImport: importing the same rota twice yields only duplicates and no writes', async () => {
+  const server = new MockServer(createDemoWorld(NOW));
+  const repo = createMockRepository(server, IDS.sam, { newId: uuid });
+  const plan = planImport(answered('remove'), events, ctx(uuid()));
+  const operations: BatchOperation[] = [
+    ...plan.creates.map((draft): BatchOperation => ({ op: 'create', draft })),
+    ...plan.updates.map((u): BatchOperation => ({ op: 'update', id: u.existing.eventId, patch: u.patch, expectedRevision: u.existing.revision })),
+    ...plan.deletes.map((e): BatchOperation => ({ op: 'delete', id: e.eventId, expectedRevision: e.revision })),
+  ];
+  const applied = await repo.applyBatch({ batchId: uuid(), operations }, { operationId: uuid() });
+  assert.ok(applied.ok, 'imported as one batch');
+  const pulled = await repo.pullChanges(null);
+  assert.ok(pulled.ok);
+  const after = toViewEvents(pulled.value.events, demoHouseholdIndex(IDS.sam), NOW, engine);
+  const again = answered('remove');
+  const statuses = again.rows.map((r) => rowStatus(r, after, 'sam-work'));
+  assert.ok(statuses.every((st) => st === 'duplicate' || st === 'off'), statuses.join(','));
+  const second = planImport(again, after, ctx(uuid()));
+  assert.equal(second.creates.length + second.updates.length + second.deletes.length, 0, 'no writes the second time');
 });
 
 test('excluded rows are skipped and do not block import', () => {
