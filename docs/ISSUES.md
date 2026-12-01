@@ -1,0 +1,22 @@
+# Issue register
+
+Open items, known limitations and questions for review. Severity: **High** blocks a gate, **Medium** should be resolved before the phase it belongs to, **Low** is minor or informational.
+
+| ID | Severity | Area | Description | Owner / next step |
+| --- | --- | --- | --- | --- |
+| ISS-001 | High | Design | The approved mockup images are not in the repository and were not available to the developer. The prototype follows the written DESIGN.md contract (palette, layout, mobile structure). **Pixel fidelity to the mockups is not claimed.** | Product owner to supply mockups; developer to do a fidelity pass before gate approval. |
+| ISS-002 | Medium | Build | No `package-lock.json`: the build environment could not reach the npm registry. Runtime dependencies and tools are pinned to exact versions; `@types/*` use caret ranges. The first `npm install` on a networked machine creates the lock file, which should be committed. | Developer, on first networked install. |
+| ISS-003 | Medium | Dates | All times are local wall-clock values. IANA zones, UTC storage and DST ambiguous/non-existent time resolution are not implemented. | Phase 2 (calendar domain). |
+| ISS-004 | Low | Forms | The New Event date field uses the browser's native date picker, which follows the operating system's locale (could show month/day order outside the UK). Time fields are strict 24-hour text inputs. | Phase 2: replace with a UK-format date control. |
+| ISS-005 | Medium | Design | Mobile offers Month / Agenda / Week / Day. DESIGN.md describes a month/agenda toggle; Week and Day were added so all four required views exist on mobile. Mobile Week is a readable day-by-day list, not a seven-column grid. | Owner to confirm or ask for month/agenda only. |
+| ISS-006 | Medium | Product | Calendar colours are a per-device viewer preference. The specification does not say whether colours should be shared across the household. | Owner decision. |
+| ISS-007 | Low | Prototype | Events created, edited, deleted or imported live only in memory and are reset on reload. Preferences persist in `localStorage`. | Intended for Phase 1; Phase 3 adds persistence and sync. |
+| ISS-008 | Low | Rota | Recognition is simulated. Any upload produces the same synthetic result; files are never read, PDFs are not rendered, and image previews use a local object URL that is revoked after review by default. | Phase 4 (local OCR baseline). |
+| ISS-009 | Medium | Accessibility | Automated accessibility auditing (for example axe-core) was not run because the package could not be installed. Covered so far: WCAG contrast unit tests for every token and colour, keyboard navigation in Month view, accessible names on icon buttons and event pills, focus rings, reduced motion, three text sizes. Screen-reader testing (VoiceOver, TalkBack) not yet done. | Add axe-core to the e2e suite once dependencies can be installed; manual VoiceOver pass before Phase 7. |
+| ISS-010 | Low | Platform | Electron and Capacitor shells are not created (packaging is Phase 6). The macOS title bar is a visual preview enabled with `?frame=mac`; under Electron the drag region is kept and the native traffic lights are expected to replace the drawn ones. | Phase 6. |
+| ISS-011 | Low | Evidence | Screenshots were rendered in headless Chromium on Linux with the Inter font. On macOS the app uses the system SF Pro font, so text metrics differ slightly. | Owner to view on a Mac with `npm run dev`. |
+| ISS-012 | Low | Together Time | Prototype logic only (subtraction with travel and post-night rest buffers, unknown beyond rota coverage). Jamie's synthetic pattern is treated as always known. Clash warnings, recurring patterns and notifications are not implemented. | Phase 5. |
+| ISS-013 | Low | Accessibility | Week and Day time grids are reachable by Tab (events are buttons) but do not support arrow-key movement between time slots. | Phase 2 or later. |
+| ISS-014 | Low | Testing | Only Chromium was tested. Safari/WKWebView (iOS Capacitor) needs version 16.2+ for `color-mix()`; not verified. | Device testing in Phase 6. |
+| ISS-015 | Low | Layout | Between 760 and 1179 px wide the right rail is hidden with no toggle; Upcoming is still available through Agenda and Together Time has its own page. | Owner to confirm whether a toggle is wanted. |
+| ISS-016 | Low | Product | A Family event is suggested as the default for New Event, so the user's own work calendar is never assumed. | Owner to confirm. |
