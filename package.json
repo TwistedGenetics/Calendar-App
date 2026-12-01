@@ -1,26 +1,26 @@
 {
   "name": "sync-life",
-  "version": "0.1.0-phase1",
+  "version": "0.1.0",
   "private": true,
-  "description": "SYNC LIFE shared household calendar - Phase 1 visual prototype (synthetic data only, no backend)",
+  "description": "SYNC LIFE shared household calendar - monorepo (apps + packages). Synthetic data only.",
   "type": "module",
   "engines": {
     "node": ">=22"
   },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
-    "dev": "node scripts/dev.mjs",
-    "build": "node scripts/build.mjs",
-    "build:single": "node scripts/build.mjs --single",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --import tsx --test \"tests/unit/*.test.ts\"",
-    "test:e2e": "node scripts/e2e.mjs",
-    "screenshots": "node scripts/e2e.mjs --screenshots",
+    "test": "node --import tsx --test \"packages/*/tests/**/*.test.ts\" \"apps/ui/tests/unit/*.test.ts\"",
+    "test:contracts": "node --import tsx --test \"packages/contracts/tests/*.test.ts\"",
+    "build": "node apps/ui/scripts/build.mjs",
+    "build:single": "node apps/ui/scripts/build.mjs --single",
+    "dev": "node apps/ui/scripts/dev.mjs",
+    "test:e2e": "node apps/ui/scripts/e2e.mjs",
+    "screenshots": "node apps/ui/scripts/e2e.mjs --screenshots",
     "verify": "npm run typecheck && npm test && npm run build && npm run test:e2e"
-  },
-  "dependencies": {
-    "react": "19.2.8",
-    "react-dom": "19.2.8",
-    "react-icons": "5.7.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

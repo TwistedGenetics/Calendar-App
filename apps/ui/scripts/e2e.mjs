@@ -1,6 +1,6 @@
 // End-to-end smoke tests + screenshot capture for the Phase 1 prototype.
 //   npm run build && npm run test:e2e        -> runs interaction checks
-//   npm run build && npm run screenshots     -> also writes docs/phase-1/screenshots/*.png
+//   npm run build && npm run screenshots     -> also writes docs/ui/screenshots/*.png
 // The clock is frozen at Tue 1 Dec 2026 10:30 Europe/London so output is reproducible.
 import { chromium } from 'playwright';
 import http from 'node:http';
@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
-const shotsDir = path.join(root, 'docs/phase-1/screenshots');
+// UI screenshots live with the repository docs (Phase 1 evidence stays frozen in docs/phase-1/).
+const shotsDir = path.resolve(root, '../../docs/ui/screenshots');
 const takeShots = process.argv.includes('--screenshots');
 const FIXED_NOW = new Date('2026-12-01T10:30:00Z'); // GMT in December, so 10:30 London time
 

@@ -1,0 +1,30 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "exactOptionalPropertyTypes": false,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "types": ["node"],
+    "noEmit": true,
+    "paths": {
+      "@synclife/contracts": ["./packages/contracts/src/index.ts"],
+      "@synclife/contracts/*": ["./packages/contracts/src/*"],
+      "@synclife/calendar-engine": ["./packages/calendar-engine/src/index.ts"],
+      "@synclife/sync": ["./packages/sync/src/index.ts"],
+      "@synclife/rota-import": ["./packages/rota-import/src/index.ts"],
+      "@synclife/platform": ["./packages/platform/src/index.ts"]
+    }
+  }
+}
