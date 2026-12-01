@@ -170,3 +170,19 @@ export function minutesToHHMM(minutes: number): string {
   const m = minutes % 60;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
+
+/** UK date entry: "05/12/2026" (day first). */
+export function formatUkDate(d: Date): string {
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+}
+
+/**
+ * Parses a UK day-first date: D/M/YYYY or DD/MM/YYYY, with "/", "." or "-" (or
+ * spaces) between parts. A four-digit year is required so the date is never
+ * ambiguous. Returns null for anything else, including impossible dates (31/02).
+ */
+export function parseUkDate(text: string): Date | null {
+  const m = /^\s*(\d{1,2})\s*[/.\- ]\s*(\d{1,2})\s*[/.\- ]\s*(\d{4})\s*$/.exec(text);
+  if (!m) return null;
+  return parseDateKey(`${m[3]}-${m[2]!.padStart(2, '0')}-${m[1]!.padStart(2, '0')}`);
+}

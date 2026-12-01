@@ -22,9 +22,11 @@ import {
   formatDuration,
   formatFullDateYear,
   formatTimeRange,
+  formatUkDate,
   minutesToHHMM,
   parseDateKey,
   parseHHMM,
+  parseUkDate,
   startOfDay,
 } from '../domain/dates';
 import type { CalEvent, CalendarId } from '../domain/types';
@@ -243,7 +245,7 @@ function EventEditor({ draft, onClose }: { draft: EditorDraft; onClose: () => vo
   const [title, setTitle] = useState(draft.title);
   const [calendarId, setCalendarId] = useState<CalendarId>(draft.calendarId);
   const [allDay, setAllDay] = useState(draft.allDay);
-  const [date, setDate] = useState(dateKey(draft.date));
+  const [date, setDate] = useState(formatUkDate(draft.date));
   const [start, setStart] = useState(minutesToHHMM(draft.startMinutes));
   const [end, setEnd] = useState(minutesToHHMM(draft.endMinutes % 1440));
   const [location, setLocation] = useState(draft.location);
@@ -252,11 +254,11 @@ function EventEditor({ draft, onClose }: { draft: EditorDraft; onClose: () => vo
 
   const startMin = parseHHMM(start);
   const endMin = parseHHMM(end);
-  const day = parseDateKey(date);
+  const day = parseUkDate(date);
   const overnight = !allDay && startMin !== null && endMin !== null && endMin < startMin;
   const errors: Record<string, string> = {};
   if (!title.trim()) errors.title = 'Give the event a title.';
-  if (!day) errors.date = 'Choose a valid date.';
+  if (!day) errors.date = 'Enter a real date as DD/MM/YYYY, e.g. 05/12/2026.';
   if (!allDay) {
     if (startMin === null) errors.start = 'Use 24-hour time, e.g. 09:30.';
     if (endMin === null) errors.end = 'Use 24-hour time, e.g. 17:00.';
@@ -336,9 +338,27 @@ function EventEditor({ draft, onClose }: { draft: EditorDraft; onClose: () => vo
         </div>
         <div className="form-grid">
           <label className="field span-2">
-            <span>Date</span>
-            <input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} aria-invalid={!!show('date')} />
-            {show('date') ? <span className="error-text">{show('date')}</span> : null}
+            <span>Date (DD/MM/YYYY)</span>
+            <input
+              className="input tnum"
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder="DD/MM/YYYY"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              aria-invalid={!!show('date')}
+              aria-describedby="editor-date-check"
+            />
+            {show('date') ? (
+              <span className="error-text" id="editor-date-check">
+                {show('date')}
+              </span>
+            ) : (
+              // Read back in words so day/month order can never be misread.
+              <span className="hint" id="editor-date-check" aria-live="polite">
+                {day ? formatFullDateYear(day) : 'Day, month, year: for example 05/12/2026.'}
+              </span>
+            )}
           </label>
           {!allDay ? (
             <>

@@ -216,6 +216,25 @@ for (const scheme of ['dark', 'light']) {
     assert(found.length === 1 && found[0] === 'Prototype test dinner', `search found ${found.join(',')}`);
   });
 
+  if (scheme === 'dark') {
+    await check(`[${scheme}] event date is typed day-first (DD/MM/YYYY) and read back in words`, async () => {
+      await page.getByRole('button', { name: 'New Event' }).click();
+      await page.waitForSelector('dialog.sheet[open]');
+      const date = page.getByLabel('Date (DD/MM/YYYY)');
+      const check = page.locator('#editor-date-check');
+      assert((await date.inputValue()) === '01/12/2026', await date.inputValue());
+      assert(/^Tuesday,? 1 December 2026$/.test(await check.innerText()), await check.innerText());
+      await date.fill('7/12/2026');
+      assert(/^Monday,? 7 December 2026$/.test(await check.innerText()), await check.innerText());
+      await page.getByLabel('Title').fill('Date entry check');
+      await date.fill('31/02/2026');
+      await page.getByRole('button', { name: 'Add event' }).click();
+      assert(/Enter a real date as DD\/MM\/YYYY/.test(await check.innerText()), await check.innerText());
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+    });
+  }
+
   await nav(page, 'Together Time');
   await check(`[${scheme}] Together Time: 14-day timeline, unknown (not free) after rota coverage`, async () => {
     assert((await page.locator('.tl-row').count()) === 14, 'fourteen rows');
