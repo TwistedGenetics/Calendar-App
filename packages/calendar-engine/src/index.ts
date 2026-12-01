@@ -4,8 +4,9 @@
 import type { CalendarEngine } from '@synclife/contracts';
 import { resolveLocalDateTime } from './resolve';
 import { expandEvents } from './expand';
+import { validateEvent } from './validate';
 
-export { resolveLocalDateTime, expandEvents };
+export { resolveLocalDateTime, expandEvents, validateEvent };
 
 export class NotImplementedError extends Error {
   override name = 'NotImplementedError';
@@ -17,7 +18,6 @@ const todo =
     throw new NotImplementedError(`@synclife/calendar-engine: ${fn} is not implemented yet (Stream B)`);
   };
 
-export const validateEvent: CalendarEngine['validateEvent'] = todo('validateEvent');
 export const detectClashes: CalendarEngine['detectClashes'] = todo('detectClashes');
 export const calculateAvailability: CalendarEngine['calculateAvailability'] = todo('calculateAvailability');
 export const calculateWorkHours: CalendarEngine['calculateWorkHours'] = todo('calculateWorkHours');
