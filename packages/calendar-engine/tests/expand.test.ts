@@ -209,6 +209,8 @@ test('malformed events are skipped and unusable recurrences degrade to one insta
   assert.deepEqual(expandEvents(bad, DEC), []);
   const zeroInterval = timed('2026-12-01T09:00:00Z', '2026-12-01T10:00:00Z', { recurrence: { freq: 'daily', interval: 0 } });
   assert.equal(expandEvents([zeroInterval], DEC).length, 1);
+  const junkExceptions = timed('2026-12-01T09:00:00Z', '2026-12-01T10:00:00Z', { recurrence: { freq: 'daily', interval: 1, count: 3, exceptions: 42 as unknown as string[] } });
+  assert.equal(expandEvents([junkExceptions], DEC).length, 3);
 });
 
 test('guard: a single series never emits more than MAX_OCCURRENCES_PER_SERIES in one call', () => {

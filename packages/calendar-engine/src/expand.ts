@@ -134,9 +134,12 @@ function expandSeries(
 ): void {
   const zone = e.zone;
   const excluded = new Set<number>();
-  for (const x of e.recurrence?.exceptions ?? []) {
-    const d = parseLocalDate(x);
-    if (d !== null) excluded.add(d);
+  const exceptions: unknown = e.recurrence?.exceptions;
+  if (Array.isArray(exceptions)) {
+    for (const x of exceptions) {
+      const d = parseLocalDate(x);
+      if (d !== null) excluded.add(d);
+    }
   }
   for (const d of moved ?? []) excluded.add(d);
 
