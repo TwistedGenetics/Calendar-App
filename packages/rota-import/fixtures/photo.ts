@@ -38,7 +38,7 @@ export const PHOTO_PRESETS: Record<'flat' | 'mild' | 'moderate' | 'hard', PhotoS
 };
 
 /** HTML page with the photographed sheet inside #frame (screenshot that element). */
-export function renderPhotoHtml(spec: TableSpec, style: HtmlStyle, photo: PhotoStyle, extraCss = ''): string {
+export function renderPhotoHtml(spec: TableSpec, style: HtmlStyle, photo: PhotoStyle, extraCss = '', frame?: { width: number; height: number }): string {
   const { css, html } = renderSheet(spec, style);
   const p = photo;
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
@@ -60,7 +60,10 @@ ${extraCss}
 f.style.width='4000px';f.style.height='3000px';
 var fr=f.getBoundingClientRect(),r=pa.getBoundingClientRect();
 st.style.left=(M-(r.left-fr.left))+'px';st.style.top=(M-(r.top-fr.top))+'px';
-f.style.width=Math.ceil(r.width+2*M)+'px';f.style.height=Math.ceil(r.height+2*M)+'px';
+var FW=${frame ? frame.width : 0},FH=${frame ? frame.height : 0};
+var W=Math.max(Math.ceil(r.width+2*M),FW),H=Math.max(Math.ceil(r.height+2*M),FH);
+st.style.left=(parseFloat(st.style.left)+(W-Math.ceil(r.width+2*M))/2)+'px';st.style.top=(parseFloat(st.style.top)+(H-Math.ceil(r.height+2*M))/2)+'px';
+f.style.width=W+'px';f.style.height=H+'px';
 var w=Math.ceil(f.offsetWidth*devicePixelRatio),h=Math.ceil(f.offsetHeight*devicePixelRatio);c.width=w;c.height=h;
 var x=c.getContext('2d'),img=x.createImageData(w,h),s=${p.seed}>>>0||1;
 for(var i=0;i<w*h;i++){s^=s<<13;s>>>=0;s^=s>>>17;s^=s<<5;s>>>=0;var v=s&255;img.data[i*4]=v;img.data[i*4+1]=v;img.data[i*4+2]=v;img.data[i*4+3]=255;}

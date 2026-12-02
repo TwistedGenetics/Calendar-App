@@ -2,7 +2,7 @@
 // decoder, the image pipeline and the adapter run on the page; OCR runs in the worker.
 // Assets are fetched from the test page's own origin (Playwright serves them from disk).
 import type { RotaTemplate } from '@synclife/contracts';
-import { createBrowserOcrEngine, createCanvasImageDecoder, createRotaAdapter, vendoredCoreFiles, wasmSimdSupported, type DecodeOptions } from '../../src/index';
+import { createBrowserImagePreparer, createBrowserOcrEngine, createCanvasImageDecoder, createRotaAdapter, vendoredCoreFiles, wasmSimdSupported, type DecodeOptions } from '../../src/index';
 
 const files = vendoredCoreFiles(wasmSimdSupported());
 // The shells' factory: nothing is loaded until the first photo is read.
@@ -14,11 +14,14 @@ const engine = createBrowserOcrEngine({
       .then((b) => new Uint8Array(b)),
 });
 const adapter = createRotaAdapter({ ocrEngine: engine, imageDecoder: createCanvasImageDecoder() });
+// ISS-050: the same reading with decode + preprocessing in a worker.
+const workerAdapter = createRotaAdapter({ ocrEngine: engine, imagePreparer: createBrowserImagePreparer({ assetBase: '/ocr/' }) });
 
 declare global {
   interface Window {
     rotaTest: (b64: string, mimeType: string, template: RotaTemplate, ctx: { calendarId: string; now: string }) => Promise<unknown>;
     rotaCdnRefused: () => Promise<unknown>;
+    rotaMeasure: (b64: string, mimeType: string, mode: 'main' | 'worker', template: RotaTemplate, ctx: { calendarId: string; now: string }, cancelAfterMs?: number) => Promise<unknown>;
     rotaDecode: (source: { b64?: string; synthetic?: { width: number; height: number } }, mimeType: string, options: DecodeOptions) => Promise<unknown>;
   }
 }
@@ -68,3 +71,43 @@ window.rotaCdnRefused = () =>
     });
     w.postMessage({ type: 'init', coreScriptUrl: 'https://cdn.example.com/tesseract-core.js', wasm: new ArrayBuffer(8), langData: new ArrayBuffer(8), lang: 'eng' });
   });
+
+/**
+ * Reads a photo while a PerformanceObserver records main-thread long tasks (> 50 ms); with
+ * `cancelAfterMs` it aborts after that delay and reports how long cancelling took.
+ */
+window.rotaMeasure = async (b64, mimeType, mode, template, ctx, cancelAfterMs) => {
+  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const tasks: { start: number; duration: number }[] = [];
+  const observer = new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) tasks.push({ start: e.startTime, duration: e.duration });
+  });
+  observer.observe({ type: 'longtask', buffered: false });
+  const controller = new AbortController();
+  let abortedAt: number | null = null;
+  const t0 = performance.now();
+  if (cancelAfterMs !== undefined) {
+    setTimeout(() => {
+      abortedAt = performance.now();
+      controller.abort();
+    }, cancelAfterMs);
+  }
+  const a = mode === 'worker' ? workerAdapter : adapter;
+  const r = await a.extractDetailed({ kind: 'image', name: 'photo', mimeType, bytes }, template, ctx, { signal: controller.signal });
+  const end = performance.now();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  observer.disconnect();
+  const during = tasks.filter((t) => t.start >= t0 - 1 && t.start <= end);
+  return {
+    ok: r.ok,
+    reason: r.ok ? null : (r.error.reason ?? r.error.message),
+    batch: r.ok ? r.value.batch : null,
+    ms: Math.round(end - t0),
+    longTasks: during.length,
+    maxLongTask: Math.round(Math.max(0, ...during.map((t) => t.duration))),
+    totalLongTask: Math.round(during.reduce((n, t) => n + t.duration, 0)),
+    // From the abort() call to the read settling, and from the requested abort time (shows a blocked main thread).
+    cancelLatency: abortedAt === null ? null : Math.round(end - abortedAt),
+    cancelFromRequest: cancelAfterMs === undefined ? null : Math.round(end - (t0 + cancelAfterMs)),
+  };
+};
