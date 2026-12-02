@@ -180,7 +180,9 @@ test('rota import goes through rota-import approve() as ONE atomic batch, and it
   assert.equal(h.state.coverage.sam, '2027-01-10', 'rota coverage extended to the end of the import');
   const receipt = h.state.imports[0]!.receipt;
   assert.equal(receipt.applied.operations.length, 6 + 1 + 1 + 1 + 5, 'creates, update, delete and markers in one batch');
-  assert.equal(receipt.inverse.operations.length, receipt.applied.operations.length);
+  // SL-DATA-001: a removed event is undone by restore + a full-content update (two inverse operations).
+  const deletes = receipt.applied.operations.filter((op) => op.op === 'delete').length;
+  assert.equal(receipt.inverse.operations.length, receipt.applied.operations.length + deletes);
 
   await h.commands.undoImport(batch.batchId);
   assert.deepEqual(h.state.events.map(contentOf).sort(), before, 'calendar content is back as it was');

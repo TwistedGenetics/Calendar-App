@@ -36,7 +36,8 @@ env:
   BASELINE_CHROME_ZIP_SHA256: 59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e
   BASELINE_INTER_SHA256: be6d709dcb730ddaf050cbdae6fe89bd56d5d14dc66885639bbf6f06bd03521b
   # Skips allowed only for tools that wait on dependency approval (ISS-002, ISS-037).
-  ALLOWED_SKIPS: 'pdf\.js|pdf-lib|@napi-rs/canvas|sharp'
+  # rota-import marks those skips "OCR-TOOLS-SKIP: missing <tool> (optional tool, ...)"; mandatory tools fail instead.
+  ALLOWED_SKIPS: 'OCR-TOOLS-SKIP: missing [a-z0-9@/, -]+ \(optional tool|pdf\.js|pdf-lib|@napi-rs/canvas|sharp'
 
 jobs:
   unit:
