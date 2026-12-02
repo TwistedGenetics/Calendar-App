@@ -10,7 +10,9 @@ No signing, store submission, TestFlight, public installer or paid service witho
 
 | Path | Purpose |
 | --- | --- |
-| `capacitor.config.ts` | App id (placeholder `com.example.synclife`), `webDir: ../ui/dist`, logging off, https scheme, no cleartext, no external navigation, native HTTP/cookie patching off |
+| `capacitor.config.ts` | App id (placeholder `com.example.synclife`), `webDir: dist/web`, logging off, https scheme, no cleartext, no external navigation, native HTTP/cookie patching off |
+| `scripts/build-web.ts` | Builds `dist/web`: the UI bundle byte for byte plus `native-ocr.js`, loaded before `app.js` |
+| `src/native-ocr-entry.ts` | Registers the on-device recogniser (Vision on iOS, ML Kit on Android) with the UI when the native plugins exist; feature-detected (see below) |
 | `native/permissions.json` | **Draft** iOS usage strings, Android permissions and in-app rationale text (plain English, owner to approve wording) |
 | `src/native-config.ts`, `scripts/apply-native-config.ts` | Idempotent patcher that writes those strings/permissions into the generated projects and disables Android backup |
 | `src/mobile-platform.ts` | `createMobilePlatform(modules)`: Capacitor adapter on device, web adapter in a browser |
@@ -49,6 +51,13 @@ const platform = createMobilePlatform({ Capacitor, Camera, FilePicker, SecureSto
 
 ## On-device text recognition (rota photos)
 
+**Registration with the UI (ISS-029, prepared behind dependency approval).** `dist/web/native-ocr.js` runs before `app.js` and calls `registerNativeOcr(window)`. It registers an engine only when all of these hold, and otherwise does nothing (the UI then offers the sample rota only, as in a browser):
+
+- `window.Capacitor` is the native bridge and `isNativePlatform()` is true, on `ios` or `android`;
+- the native side declares the plugins in `Capacitor.PluginHeaders`: `Filesystem` (`writeFile`, `deleteFile`; `rmdir` used when present) and `VisionTextRecognition.recognizeText` (iOS, first-party Swift plugin) or `TextRecognition.processImage` (Android, `@capacitor-mlkit/text-recognition`).
+
+Plugins are called through the bridge's own `nativePromise`, so it works whether or not `@capacitor/core`'s JavaScript is bundled, and only declared methods are used. The engine is published once, frozen, on `window.synclifeNativeOcr`; `createDefaultPlatform()` in the unchanged UI bundle exposes it as `PlatformServices.ocrEngine` (native wins over WebAssembly). Leftover scratch copies are purged at start, before the first photo. No network and no cloud OCR. Tested with a mocked bridge (`tests/native-ocr-entry.test.ts`); **not yet run on a device** (needs the plugin dependencies, `cap add` and a phone).
+
 `src/ocr/` maps the native results to the contract `OcrDocument` (words, confidence 0..1, pixel boxes with a top-left origin on the upright image) and returns `Result<OcrDocument>` with the same shape as the rota importer's `OcrEngine` (Stream D), so it can be passed in directly:
 
 ```ts
@@ -67,11 +76,12 @@ Prerequisites: dependencies installed by the lead; for iOS a Mac with the Xcode 
 
 ```sh
 npm run build                                   # repository root: UI bundle -> apps/ui/dist
+node --import tsx apps/mobile/scripts/build-web.ts   # -> apps/mobile/dist/web (webDir)
 cd apps/mobile
 npx cap add ios                                 # creates apps/mobile/ios
 npx cap add android                             # creates apps/mobile/android
 node --import tsx scripts/apply-native-config.ts   # usage strings, permissions, backup off
-npx cap sync                                    # copies apps/ui/dist and plugins into both projects
+npx cap sync                                    # copies dist/web and plugins into both projects
 npx cap open ios                                # or: npx cap open android
 ```
 

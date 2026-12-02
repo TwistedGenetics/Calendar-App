@@ -14,8 +14,8 @@ const loadPermissions = async () =>
     inAppRationale: Record<string, string>;
   };
 
-test('capacitor config points at the built UI and keeps the web view locked down', () => {
-  assert.equal(path.resolve(root, config.webDir), path.resolve(root, '../ui/dist'));
+test('capacitor config points at the mobile web build and keeps the web view locked down', () => {
+  assert.equal(path.resolve(root, config.webDir), path.resolve(root, 'dist/web'));
   assert.equal(config.loggingBehavior, 'none', 'plugin calls (including secure storage values) are never logged');
   assert.equal(config.server?.androidScheme, 'https');
   assert.equal(config.server?.cleartext, false);
@@ -30,9 +30,12 @@ test('capacitor config points at the built UI and keeps the web view locked down
   assert.equal(config.appId, 'com.example.synclife', 'placeholder until the owner chooses');
 });
 
-test('capacitor config webDir matches the UI build output location', async () => {
-  const build = await readFile(path.join(root, '../ui/scripts/build.mjs'), 'utf8');
-  assert.match(build, /outdir: path\.join\(root, 'dist'\)/);
+test('capacitor config webDir matches the mobile web build output, which copies the UI build output', async () => {
+  const ui = await readFile(path.join(root, '../ui/scripts/build.mjs'), 'utf8');
+  assert.match(ui, /outdir: path\.join\(root, 'dist'\)/);
+  const web = await readFile(path.join(root, 'scripts/build-web.ts'), 'utf8');
+  assert.match(web, /options\.uiDist \?\? path\.join\(MOBILE_ROOT, '\.\.\/ui\/dist'\)/);
+  assert.match(web, /options\.outDir \?\? path\.join\(MOBILE_ROOT, 'dist\/web'\)/);
 });
 
 test('permission drafts are complete, plain English and least-privilege', async () => {
