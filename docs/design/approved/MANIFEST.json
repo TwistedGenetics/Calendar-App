@@ -132,6 +132,13 @@
       "sha256": "ac4a68655eadd3d1447e48d677ae0fa896b225df7ddd08976d91c178ec4a85ee"
     },
     {
+      "file": "desktop-dark-19-rota-reading.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "8dd039ce21f05b4f9eb604e49892810a69d08e56f8538527354fe7f7eec5d0df"
+    },
+    {
       "file": "desktop-light-01-month.png",
       "platform": "desktop",
       "theme": "day",
@@ -235,6 +242,13 @@
       "theme": "day",
       "pixels": "1440x900",
       "sha256": "7cab0624adb3f9e3a79451c9b3c6e39f3159121c30bce9f73b27e608e7a7ce73"
+    },
+    {
+      "file": "desktop-light-19-rota-reading.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "10d2e1b799e1de4ad5217b42d3c28b9b6d84be585f0d8a6da8c4258f0987e588"
     },
     {
       "file": "mobile-dark-01-welcome.png",
@@ -452,6 +466,17 @@
         "mobile-light-11-settings.png"
       ],
       "added": []
+    },
+    {
+      "at": "2026-12-02",
+      "by": "Lead developer (Claude), ADR-017 as amended by review 01",
+      "sourceCommit": "feature/ui 3ab46fa (integration 360ba78); e2e test build with a fake OCR engine held mid-read (apps/ui/tests/e2e/fake-ocr.ts, never in dist/)",
+      "reason": "New screen state, not a change to an approved screen: Rota Import while an on-device engine reads a photo (ISS-028, ADR-014). Existing components only (processing card and step list, \"Stays on this device\" badge, hint line, outline Cancel, Import details card with the existing on-device copy). Flagged for ChatGPT and owner veto in SPRINT-3-REVIEW-REQUEST.md.",
+      "replaced": [],
+      "added": [
+        "desktop-dark-19-rota-reading.png",
+        "desktop-light-19-rota-reading.png"
+      ]
     }
   ]
 }
