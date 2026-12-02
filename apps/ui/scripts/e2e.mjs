@@ -145,7 +145,9 @@ async function shot(page, name) {
     // A rule in the app's own stylesheet (CSSOM insertRule is allowed by the strict CSP)
     // also covers a toast that is rendered while the capture is in progress.
     const sheet = [...document.styleSheets].find((s) => s.href?.endsWith('app.css'));
-    if (sheet) window.__synclifeToastRule = sheet.cssRules[sheet.insertRule('.toast { visibility: hidden !important; }', sheet.cssRules.length)];
+    // display:none (not just visibility) so the compositor drops the toast's layer: with
+    // visibility alone, a partly painted toast could survive in the capture.
+    if (sheet) window.__synclifeToastRule = sheet.cssRules[sheet.insertRule('.toast { display: none !important; }', sheet.cssRules.length)];
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
   const png = await page.screenshot();

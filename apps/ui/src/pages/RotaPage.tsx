@@ -631,7 +631,15 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
             <dt>Your row</dt>
             <dd>{personRow}</dd>
             <dt>Dates</dt>
-            <dd>{range ? `${formatShortDate(parseDateKey(range.start)!)} – ${formatShortDate(parseDateKey(range.end)!)} ${range.end.slice(0, 4)}` : 'Not found'}</dd>
+            <dd>
+              {range ? (
+                <>
+                  {formatShortDate(parseDateKey(range.start)!)} – {formatShortDate(parseDateKey(range.end)!)} {parseDateKey(range.end)!.getFullYear()}
+                </>
+              ) : (
+                'Not found'
+              )}
+            </dd>
             <dt>Saving to</dt>
             <dd style={calVars(destinationId)}>
               <OwnerDot cal={destination} /> {destination.name}

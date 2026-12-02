@@ -158,7 +158,11 @@ function MenuSheet({ onClose }: { onClose: () => void }) {
           ))}
         </nav>
         <p className="m-menu-who">
-          {state.account.demoHousehold ? `Viewing as ${state.household.members[state.currentUser].name} (demo). Switch in Settings › Prototype.` : `Signed in as ${state.account.info?.displayName ?? state.household.members[state.currentUser].name}.`}
+          {state.account.demoHousehold ? (
+            <>Viewing as {state.household.members[state.currentUser].name} (demo). Switch in Settings › Prototype.</>
+          ) : (
+            <>Signed in as {state.account.info?.displayName ?? state.household.members[state.currentUser].name}.</>
+          )}
         </p>
       </div>
     </div>
