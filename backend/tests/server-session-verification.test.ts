@@ -31,6 +31,8 @@ import {
   serverNamespace,
 } from '@synclife/sync';
 import type { Connection, DeviceKeyStore, MemoryKeyValueStore, StoredSession } from '@synclife/sync';
+import { webcrypto } from 'node:crypto';
+import { createMemoryKv, createWebSecureStorage } from '@synclife/platform';
 import { DAY, MINUTE, api, errOf, startTestServer, uuid, waitFor } from './server-helpers';
 import type { TestServer } from './server-helpers';
 
@@ -268,6 +270,48 @@ describe('session verification: real client, real HTTP server, SQLite', () => {
     t.clock.advance(ACCESS + MINUTE);
     const r = await reloaded.c.auth.resumeSession!();
     assert.ok(r.ok && r.value?.persistent === true, JSON.stringify(r));
+  });
+
+  test('(a) over Stream E’s real web store (@synclife/platform): persists as ciphertext only, resumes after a reload, sign-out leaves nothing', async () => {
+    // E's own store logic and Node's WebCrypto; the "disk" is E's memory SecureKv (IndexedDB in a browser).
+    const kv = createMemoryKv();
+    const page = () => {
+      const inner = createWebSecureStorage({ kv, subtle: webcrypto.subtle as unknown as SubtleCrypto, randomBytes: (len) => webcrypto.getRandomValues(new Uint8Array(len)) });
+      return Object.assign(inner, { snapshot: () => ({}) as Record<string, string> });
+    };
+    const first = page();
+    assert.equal(first.protection, 'non-extractable-key');
+    const d = device(t, { secure: first });
+    const { userId } = await signUp(d, true);
+    const record = `${PERSIST_PREFIX}${sessionKeyOf(t)}`;
+    const names = await kv.keys();
+    assert.ok(names.some((k) => k.endsWith(record)), `the persistent session is on disk (${names.join(', ')})`);
+    assert.ok(names.every((k) => k.endsWith(record) || k.startsWith('key:')), 'nothing else but E’s keys');
+    const onDisk = async () => {
+      let bytes = '';
+      for (const k of await kv.keys()) {
+        const v = (await kv.get(k)) as { data?: ArrayBuffer } | undefined;
+        if (v?.data) bytes += Buffer.from(v.data).toString('latin1');
+      }
+      return bytes;
+    };
+    assert.ok((await onDisk()).length > 0 && !(await onDisk()).includes('slt_') && !(await onDisk()).includes('slr_'), 'ciphertext only: no token readable on disk');
+    assert.ok(parseStoredSession(await first.get(record))?.refreshToken?.startsWith('slr_'), 'the page itself can read it back');
+
+    // Reload: a new store over the same disk, a new connection.
+    d.c.close();
+    t.clock.advance(ACCESS + MINUTE);
+    const reloaded = device(t, { secure: page(), keys: d.keys, store: d.store });
+    const r = await reloaded.c.auth.resumeSession!();
+    assert.ok(r.ok && r.value?.persistent === true && r.value.userId === userId, JSON.stringify(r));
+    assert.ok(!(await onDisk()).includes('slr_'), 'the rotated refresh token is ciphertext too');
+
+    assert.ok((await reloaded.c.auth.signOut()).ok);
+    assert.ok((await kv.keys()).every((k) => !k.endsWith(record)), 'sign-out removes the persisted session');
+    assert.equal(await reloaded.keys.load(deviceKeyIdOf(t)), null);
+    const again = device(t, { secure: page(), keys: d.keys, store: d.store });
+    const none = await again.c.auth.resumeSession!();
+    assert.ok(none.ok && none.value === null);
   });
 
   test('(a) without "stay signed in" a restart needs a new sign-in (OS store, PWA, memory-only store); no refresh token is stored', async () => {

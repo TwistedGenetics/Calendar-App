@@ -22,6 +22,20 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+/**
+ * Everything the script could write to is pinned inside the temp folder: HOME, XDG_CONFIG_HOME
+ * (GitHub runners set it) and TMPDIR. An inherited SYNCLIFE_RESTART_CMD or SYNCLIFE_TAILSCALE_NAME
+ * would run commands, so those are set here and the test below checks the script ignores them.
+ */
+const BASE_ENV: Record<string, string | undefined> = {
+  ...process.env,
+  HOME: dir,
+  XDG_CONFIG_HOME: path.join(dir, '.config'),
+  TMPDIR: dir,
+  SYNCLIFE_RESTART_CMD: `touch ${path.join(dir, 'inherited-command-ran')}`,
+  SYNCLIFE_BACKUP_DIR: path.join(dir, 'inherited-backups'),
+  SYNCLIFE_TRUSTED_PROXY: '10.0.0.1',
+};
 const DB = path.join(dir, 'data', 'synclife.db');
 const BACKUPS = path.join(dir, 'data', 'backups');
 
@@ -45,12 +59,12 @@ function settings(extra = ''): string {
 }
 
 const run = (args: string[], env: Record<string, string> = {}) =>
-  spawnSync('bash', [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), ...env, SYNCLIFE_ENV: env.SYNCLIFE_ENV ?? settings() } });
+  spawnSync('bash', [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: { ...BASE_ENV, ...env, SYNCLIFE_ENV: env.SYNCLIFE_ENV ?? settings() } });
 const healthOf = async (url: string) => ((await (await fetch(`${url}/v1/health`)).json()) as { value: { status: string } }).value.status;
 
 function serve(): Promise<{ child: ChildProcess; url: string; listening: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
-    const child = spawn('bash', [SCRIPT, 'serve'], { cwd: dir, env: { ...process.env, HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), SYNCLIFE_ENV: settings() }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('bash', [SCRIPT, 'serve'], { cwd: dir, env: { ...BASE_ENV, SYNCLIFE_ENV: settings() }, stdio: ['ignore', 'pipe', 'pipe'] });
     children.push(child);
     let out = '';
     let err = '';
@@ -77,12 +91,12 @@ const stop = (child: ChildProcess) =>
 describe('beta household-server kit (backend/beta)', () => {
   test('the script is valid bash; without a settings file or database path it refuses with status 2', () => {
     assert.equal(spawnSync('bash', ['-n', SCRIPT]).status, 0);
-    const missing = spawnSync('bash', [SCRIPT, 'check'], { encoding: 'utf8', env: { ...process.env, HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), SYNCLIFE_ENV: path.join(dir, 'nope.env') } });
+    const missing = spawnSync('bash', [SCRIPT, 'check'], { encoding: 'utf8', env: { ...BASE_ENV, SYNCLIFE_ENV: path.join(dir, 'nope.env') } });
     assert.equal(missing.status, 2);
     assert.match(missing.stderr, /settings file not found/);
     const empty = path.join(dir, 'empty.env');
     writeFileSync(empty, 'SYNCLIFE_MODE=production\n');
-    const noDb = spawnSync('bash', [SCRIPT, 'check'], { encoding: 'utf8', env: { ...process.env, HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), SYNCLIFE_ENV: empty } });
+    const noDb = spawnSync('bash', [SCRIPT, 'check'], { encoding: 'utf8', env: { ...BASE_ENV, SYNCLIFE_ENV: empty } });
     assert.equal(noDb.status, 2);
     assert.match(noDb.stderr, /SYNCLIFE_DB is not set/);
   });
@@ -186,6 +200,11 @@ describe('beta household-server kit (backend/beta)', () => {
     assert.equal(dated.length, 2, `kept ${dated.join(', ')}`);
     assert.ok(!dated.includes(old[0]!) && !dated.includes(old[1]!), 'the oldest went first');
     assert.ok(left.includes('keep-me.db'));
+    // SYNCLIFE_* values inherited from the environment are ignored: only the settings file decides.
+    assert.equal(existsSync(path.join(dir, 'inherited-backups')), false);
+    assert.equal(run(['restart'], { SYNCLIFE_ENV: settings('SYNCLIFE_RESTART_CMD=true') }).status, 0);
+    assert.equal(existsSync(path.join(dir, 'inherited-command-ran')), false);
+    assert.ok(!run(['check']).stdout.includes('--trusted-proxy'));
   });
 
   test('install-launchd and install-systemd write complete service files with no placeholders or secrets', () => {

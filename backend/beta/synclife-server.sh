@@ -27,6 +27,11 @@ die() {
 }
 say() { echo "synclife-server: $*"; }
 
+# Only the settings file decides: SYNCLIFE_* values inherited from the environment are dropped.
+for inherited in $(env | sed -n 's/^\(SYNCLIFE_[A-Za-z0-9_]*\)=.*/\1/p'); do
+  if [ "$inherited" != SYNCLIFE_ENV ]; then unset "$inherited"; fi
+done
+
 [ -f "$ENV_FILE" ] || die "settings file not found: $ENV_FILE (copy backend/beta/server.env.example there and edit it)"
 # shellcheck source=/dev/null
 . "$ENV_FILE"
