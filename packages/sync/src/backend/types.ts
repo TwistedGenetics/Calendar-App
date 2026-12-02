@@ -5,11 +5,12 @@
 // both the in-process backend and the node:sqlite server.
 import type {
   AccountInfo as ContractAccountInfo,
+  HouseholdBackup,
+  RestoreSummary,
   AuthSession,
   BatchResult,
   Calendar,
   CalendarEvent,
-  CalendarId,
   ChangeSet,
   HexColor,
   HouseholdId,
@@ -63,8 +64,13 @@ export interface AcceptInviteInput {
 
 /** Returned by sign-up and sign-in. The token goes straight into secure storage; it never crosses the AuthAdapter. */
 export interface AuthGrant {
+  /** Short-lived access token (bearer). */
   token: AccessToken;
   session: AuthSession;
+  /** ADR-020: present when the sign-in carried a device key. Single-use; each refresh returns the next one. */
+  refresh?: { token: string; renewableUntil: Instant; persistent: boolean };
+  /** Server clock at issue, so a device can estimate its clock offset for refresh proofs. */
+  serverTime?: Instant;
 }
 
 /**
@@ -82,29 +88,8 @@ export type InviteFailureReason =
   | 'household_full'
   | 'household_not_pending';
 
-/** JSON backup of one household: everything its members can read, nothing secret (no e-mails, hashes, tokens, invites or logs). */
-export interface HouseholdBackup {
-  format: 'synclife.household-backup';
-  version: 1;
-  exportedAt: Instant;
-  exportedBy: UserId;
-  household: { id: HouseholdId; name: string; createdAt: Instant };
-  members: { userId: UserId; displayName: string; initials: string }[];
-  calendars: Calendar[];
-  /** Including tombstones. */
-  events: CalendarEvent[];
-}
-
-export interface RestoreSummary {
-  /** Events written back (created, changed, revived or re-deleted) to match the backup. */
-  restoredEvents: number;
-  /** Events not in the backup that were soft-deleted (tombstones; recoverable with restoreEvent). */
-  tombstonedEvents: number;
-  unchangedEvents: number;
-  renamedCalendars: number;
-  /** Calendars in the backup the caller may not write (the partner's work calendar): left untouched. */
-  skippedCalendars: CalendarId[];
-}
+/** Contract v0.3 (sync-003): the backup types live in @synclife/contracts (repository.ts); re-exported for existing importers. */
+export type { BackupAdapter, HouseholdBackup, RestoreSummary } from '@synclife/contracts';
 
 export interface BackendApi {
   getAccount(token: AccessToken): Result<AccountInfo>;
@@ -130,8 +115,10 @@ export interface BackendApi {
   leaveHousehold(token: AccessToken): Result<null>;
   /** The caller removes their partner; the partner's access stops immediately. */
   removePartner(token: AccessToken): Result<null>;
-  /** Revokes this token (sign-out). */
-  signOut(token: AccessToken): Result<null>;
+  /** Sign-out: revokes this token and its session family (the refresh token may identify the family). */
+  signOut(token: AccessToken, input?: unknown): Result<null>;
+  /** ADR-020: exchanges a refresh token plus a device-key proof for new tokens. `path` is the request's path (proof binding). */
+  refreshSession(input: unknown, context?: { path?: string }): Promise<Result<AuthGrant>>;
 
   /** v0.2: e-mail + password accounts. Asynchronous because password hashing is. */
   signUp(input: unknown): Promise<Result<AuthGrant>>;
@@ -181,14 +168,18 @@ export interface MemoryBackendOptions {
   passwordHasher?: PasswordHasher;
   /** Change-feed page size. Default 500. */
   pageSize?: number;
+  /** ADR-020: session lifetimes and proof windows (defaults in DEFAULT_SESSION_POLICY; out-of-bounds values are refused). */
+  sessions?: Partial<import('../core/sessions').SessionPolicy>;
+  /** ADR-021: days a deleted event stays restorable before its tombstone is purged. Default 30; 7-365. */
+  deletedEventRetentionDays?: number;
+  /** Lifetime of auth.issueToken tokens (default 30 days) and, when set, of access tokens (tests and demos; not bounded). */
+  sessionTtlMinutes?: number;
 }
 
 export interface SyncCoreOptions extends MemoryBackendOptions {
   store: SyncStore;
   /** SHA-256 hex of a UTF-8 string. Default: the package's pure implementation (the server injects node:crypto). */
   sha256?: (input: string) => string;
-  /** Session lifetime. Default 30 days. */
-  sessionTtlMinutes?: number;
   /** Largest backup accepted by restoreHousehold. Default 20 000 events. */
   maxBackupEvents?: number;
   /** Idempotency-log retention used by maintenance(). Default 30 days. */
@@ -219,7 +210,7 @@ export interface SyncCore extends BackendApi {
   /** Realtime hint (no data): fires after a commit that changed the household's feed or membership. */
   onChange(listener: (householdId: HouseholdId) => void): Unsubscribe;
   /** Housekeeping: purge old sessions and idempotency-log entries. */
-  maintenance(): { sessions: number; operations: number };
+  maintenance(): { sessions: number; families: number; operations: number; tombstones: number };
   /** Test-only inspection that bypasses authorisation. Never exposed through a transport. */
   readonly inspect: {
     event(id: string): CalendarEvent | undefined;

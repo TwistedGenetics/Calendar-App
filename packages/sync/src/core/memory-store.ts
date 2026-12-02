@@ -1,8 +1,8 @@
 // In-memory SyncStore (browser-safe). Rows are copied on the way in and out, like
 // a database, and transactions keep an undo log so a failed operation leaves no trace.
-import type { CalendarId, HouseholdId, Instant, UserId } from '@synclife/contracts';
+import type { CalendarEvent, CalendarId, EventId, HouseholdId, Instant, UserId } from '@synclife/contracts';
 import { clone } from '../util';
-import type { CalendarRecord, EventRecord, HouseholdRow, InviteRow, MemberRow, OperationLogRow, SessionRow, SyncStore, UserRow } from './store';
+import type { CalendarRecord, EventRecord, HouseholdRow, InviteRow, MemberRow, OperationLogRow, PurgedEventRow, RefreshTokenRow, SessionFamilyRow, SessionRow, SyncStore, UserRow } from './store';
 
 class Table<V> {
   readonly rows = new Map<string, V>();
@@ -55,6 +55,9 @@ export function createMemoryStore(): MemoryStore {
   const events = new Table<EventRecord>(undo);
   const invites = new Table<InviteRow>(undo);
   const ops = new Table<OperationLogRow>(undo);
+  const families = new Table<SessionFamilyRow>(undo);
+  const refreshTokens = new Table<RefreshTokenRow>(undo);
+  const purged = new Table<PurgedEventRow>(undo);
 
   const memberKey = (h: HouseholdId, u: UserId) => `${h}:${u}`;
 
@@ -116,6 +119,36 @@ export function createMemoryStore(): MemoryStore {
       return n;
     },
 
+    insertFamily(row) {
+      if (families.rows.has(row.id)) throw new Error('UNIQUE constraint failed: session_families.id');
+      families.set(row.id, row);
+    },
+    getFamily: (id) => families.get(id),
+    updateFamily: (row) => families.set(row.id, row),
+    listFamiliesOfUser: (userId) => [...families.raw()].filter((f) => f.userId === userId).map((f) => clone(f)),
+    revokeFamilySessions(familyId, at) {
+      for (const s of sessions.values()) if (s.familyId === familyId && s.revokedAt === null) sessions.set(s.tokenHash, { ...s, revokedAt: at });
+    },
+    insertRefreshToken(row) {
+      if (refreshTokens.rows.has(row.tokenHash)) throw new Error('UNIQUE constraint failed: refresh_tokens.token_hash');
+      if (!families.rows.has(row.familyId)) throw new Error('FOREIGN KEY constraint failed: refresh_tokens.family_id');
+      refreshTokens.set(row.tokenHash, row);
+    },
+    getRefreshToken: (hash) => refreshTokens.get(hash),
+    updateRefreshToken: (row) => refreshTokens.set(row.tokenHash, row),
+    purgeFamilies(before) {
+      let n = 0;
+      for (const f of families.values()) {
+        const ended = f.absoluteExpiresAt < before || f.idleExpiresAt < before || (f.revokedAt !== null && f.revokedAt < before);
+        if (!ended) continue;
+        for (const t of refreshTokens.values()) if (t.familyId === f.id) refreshTokens.delete(t.tokenHash);
+        for (const sess of sessions.values()) if (sess.familyId === f.id) sessions.set(sess.tokenHash, { ...sess, familyId: null });
+        families.delete(f.id);
+        n++;
+      }
+      return n;
+    },
+
     getHousehold: (id) => households.get(id),
     insertHousehold(row) {
       if (households.rows.has(row.id)) throw new Error('UNIQUE constraint failed: households.id');
@@ -164,6 +197,24 @@ export function createMemoryStore(): MemoryStore {
         .slice(0, limit)
         .map((r) => clone(r)),
     countEvents: (householdId) => [...events.raw()].filter((r) => !householdId || r.event.householdId === householdId).length,
+    purgeTombstones(before) {
+      const expired = (e: CalendarEvent) => Boolean(e.deletedAt && e.deletedAt < before);
+      // Series still named by an event that stays (live or a newer tombstone) are kept.
+      const named = new Set<EventId>();
+      for (const r of events.values()) if (r.event.recurrenceOf && !expired(r.event)) named.add(r.event.recurrenceOf.seriesId);
+      const out: { id: EventId; householdId: HouseholdId; seq: number }[] = [];
+      for (const r of [...events.values()]) {
+        if (expired(r.event) && !named.has(r.event.id)) {
+          out.push({ id: r.event.id, householdId: r.event.householdId, seq: r.seq });
+          events.delete(r.event.id);
+        }
+      }
+      return out;
+    },
+    insertPurgedEvent(row) {
+      purged.set(row.id, row);
+    },
+    getPurgedEvent: (id) => purged.get(id),
 
     getInvite: (hash) => invites.get(hash),
     insertInvite(row) {
@@ -200,6 +251,9 @@ export function createMemoryStore(): MemoryStore {
       events: events.rows.size,
       invites: invites.rows.size,
       operations: ops.rows.size,
+      families: families.rows.size,
+      refreshTokens: refreshTokens.rows.size,
+      purgedEvents: purged.rows.size,
     }),
   };
 }

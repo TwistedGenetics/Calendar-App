@@ -1,6 +1,16 @@
 // SyncTransport over HTTP to the self-hosted server (protocol in ../http/protocol.ts).
 // Browser-safe: fetch only. The token is read from secure storage for each request
 // and sent only in the Authorization header; cookies are never used.
+//
+// ui-008 (contract v0.3): every transport failure says why in ContractError.reason,
+// and errors that come from an HTTP response carry ContractError.status:
+//   device_offline  not sent: the platform reports no network      (code offline)
+//   network         fetch failed: DNS, TLS, refused, blocked (CSP)  (code offline)
+//   timeout         aborted by this transport's own timer           (code offline)
+//   server_error    5xx without a protocol body                     (code unknown)
+//   bad_response    an answer that is not this protocol's JSON      (code unknown)
+// `offline` means the request may or may not have reached the server; both offline
+// and unknown keep queued operations, so transient failures never drop work.
 import { err, ok } from '@synclife/contracts';
 import type { ContractError, ErrorCode } from '@synclife/contracts';
 import { HEALTH_PATH, encodeRequest } from '../http/protocol';
@@ -22,8 +32,21 @@ export interface HttpTransportOptions {
   allowInsecureHttp?: boolean;
 }
 
+/** Transport failure reasons (ui-008; part of KnownErrorReason in contract v0.3). */
+export type TransportFailureReason = 'device_offline' | 'network' | 'timeout' | 'server_error' | 'bad_response';
+
+export interface TransportFailure {
+  reason: TransportFailureReason | string;
+  /** HTTP status, when the failure came from a response. */
+  status?: number;
+}
+
 export interface HttpTransport extends SyncTransport {
   readonly baseUrl: string;
+  /** How the last failed request ended (null after a success). For a sync badge or diagnostics. */
+  lastFailure(): TransportFailure | null;
+  /** GET /v1/health (no token): the server's protocol and contract versions (v0.3). */
+  health(): Promise<{ protocol: number; contractVersion: string | null } | null>;
   /** Platform network events or tests. Going online triggers a sync in the client. */
   setOnline(online: boolean): void;
   /** Called by the realtime stream when the server reports new changes. */
@@ -73,14 +96,21 @@ export function createHttpTransport(options: HttpTransportOptions): HttpTranspor
   const probeMax = options.probeMaxMs ?? 30_000;
   const nav = (globalThis as { navigator?: { onLine?: boolean } }).navigator;
   let online = nav?.onLine ?? true;
+  /** The platform says there is no network (read fresh each time). */
+  const deviceOffline = (): boolean => nav?.onLine === false;
+  /** Why the transport is latched offline: the platform said so, or the last request failed. */
+  let offlineReason: TransportFailureReason = 'device_offline';
+  let last: TransportFailure | null = null;
   let closed = false;
   let probeTimer: ReturnType<typeof setTimeout> | null = null;
   let probeDelay = probeMin;
   const connectivity = new Set<(online: boolean) => void>();
   const changes = new Set<() => void>();
 
-  const setOnline = (value: boolean) => {
-    if (closed || value === online) return;
+  const setOnline = (value: boolean, reason: TransportFailureReason = 'device_offline') => {
+    if (closed) return;
+    if (!value) offlineReason = reason;
+    if (value === online) return;
     online = value;
     if (value) {
       probeDelay = probeMin;
@@ -112,7 +142,13 @@ export function createHttpTransport(options: HttpTransportOptions): HttpTranspor
   }
 
   const onlineListener = () => setOnline(true);
-  const offlineListener = () => setOnline(false);
+  const offlineListener = () => setOnline(false, 'device_offline');
+  /** A failure with a machine-readable reason (and the HTTP status when there was a response). */
+  const failure = (code: ErrorCode, message: string, reason: TransportFailureReason, status?: number): { ok: false; error: ContractError } => {
+    last = status === undefined ? { reason } : { reason, status };
+    const error: ContractError = { code, message, reason, ...(status !== undefined ? { status } : {}) };
+    return { ok: false, error };
+  };
   const win = globalThis as { addEventListener?: (t: string, l: () => void) => void; removeEventListener?: (t: string, l: () => void) => void };
   win.addEventListener?.('online', onlineListener);
   win.addEventListener?.('offline', offlineListener);
@@ -121,7 +157,15 @@ export function createHttpTransport(options: HttpTransportOptions): HttpTranspor
     baseUrl,
     async call(method, ...args) {
       if (closed) return err('offline', 'The connection was closed');
-      if (!online) return err('offline', 'You are offline');
+      if (deviceOffline()) {
+        setOnline(false, 'device_offline');
+        return failure('offline', 'You are offline', 'device_offline');
+      }
+      if (!online) {
+        return offlineReason === 'device_offline'
+          ? failure('offline', 'You are offline', 'device_offline')
+          : failure('offline', 'Cannot reach the sync server', offlineReason);
+      }
       const needsToken = !UNAUTHENTICATED_METHODS.includes(method);
       const token = needsToken ? await options.getToken() : null;
       if (needsToken && !token) return err('unauthorized', 'Sign in again', { reason: 'invalid_token', issues: [{ path: 'auth', message: 'invalid_token' }] });
@@ -145,23 +189,50 @@ export function createHttpTransport(options: HttpTransportOptions): HttpTranspor
         });
       } catch {
         clearTimeout(timer);
-        setOnline(false);
-        return err('offline', 'Cannot reach the sync server');
+        const reason: TransportFailureReason = controller.signal.aborted ? 'timeout' : deviceOffline() ? 'device_offline' : 'network';
+        setOnline(false, reason);
+        return failure('offline', reason === 'timeout' ? 'The sync server took too long to answer' : reason === 'device_offline' ? 'You are offline' : 'Cannot reach the sync server', reason);
       }
       let body: unknown;
       try {
         body = await res.json();
       } catch {
         clearTimeout(timer);
-        return err('unknown', res.status >= 500 ? 'The sync server had a problem; will retry' : 'The server sent an unreadable response');
+        if (controller.signal.aborted) {
+          setOnline(false, 'timeout');
+          return failure('offline', 'The sync server took too long to answer', 'timeout', res.status);
+        }
+        return res.status >= 500
+          ? failure('unknown', 'The sync server had a problem; will retry', 'server_error', res.status)
+          : failure('unknown', 'The server sent an unreadable response', 'bad_response', res.status);
       }
       clearTimeout(timer);
-      if (isPlainObject(body) && body.ok === true && 'value' in body) return ok(body.value);
+      if (isPlainObject(body) && body.ok === true && 'value' in body) {
+        last = null;
+        return ok(body.value);
+      }
       if (isPlainObject(body) && body.ok === false) {
         const e = readError(body.error);
-        if (e) return { ok: false, error: e };
+        if (e) {
+          // The server's own answer: its code and reason stand; the status is added (v0.3 ContractError.status).
+          last = { reason: e.reason ?? e.code, status: res.status };
+          return { ok: false, error: { ...e, status: res.status } };
+        }
       }
-      return err('unknown', 'The server sent an unreadable response');
+      return res.status >= 500
+        ? failure('unknown', 'The sync server had a problem; will retry', 'server_error', res.status)
+        : failure('unknown', 'The server sent an unreadable response', 'bad_response', res.status);
+    },
+    lastFailure: () => (last ? { ...last } : null),
+    async health() {
+      try {
+        const res = await doFetch(`${baseUrl}${HEALTH_PATH}`, { method: 'GET', cache: 'no-store', credentials: 'omit', redirect: 'error' });
+        const body = (await res.json()) as unknown;
+        if (!isPlainObject(body) || body.ok !== true || !isPlainObject(body.value) || typeof body.value.protocol !== 'number') return null;
+        return { protocol: body.value.protocol, contractVersion: typeof body.value.contractVersion === 'string' ? body.value.contractVersion.slice(0, 32) : null };
+      } catch {
+        return null;
+      }
     },
     isOnline: () => online && !closed,
     onConnectivityChange(listener) {

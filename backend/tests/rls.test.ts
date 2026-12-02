@@ -485,8 +485,204 @@ describe('PostgreSQL migrations and RLS (throwaway local cluster)', { skip: bin 
     });
   });
 
+  describe('contract v0.3, ADR-021 retention and ADR-020 session tables (0003)', () => {
+    const upd = (id: string, patch: unknown, rev: number) => `select public.sync_update_event(${lit(crypto.randomUUID())}, ${lit(id)}, ${jsonb(patch)}, ${rev});`;
+    const del = (id: string, rev: number) => `select public.sync_delete_event(${lit(crypto.randomUUID())}, ${lit(id)}, ${rev});`;
+    const restore = (id: string, rev: number) => `select public.sync_restore_event(${lit(crypto.randomUUID())}, ${lit(id)}, ${rev});`;
+    /** Ages a tombstone without touching its revision or feed position (triggers off, superuser only). */
+    const age = (id: string, days: number) =>
+      ok(su(`set local session_replication_role = replica;\nupdate public.events set deleted_at = now() - make_interval(days => ${days}) where id = ${lit(id)} and deleted_at is not null;`), 'age tombstone');
+    const seqOf = (id: string) => Number(ok(su(`select change_seq from public.events where id = ${lit(id)};`)));
+    const purgedSeq = () => Number(ok(su(`select purged_seq from public.households where id = ${lit(HH.jamie)};`)));
+
+    test('leaveCoversWork is stored, kept false, cleared with null, typed, kept by a tombstone and restored (RPC, batch and direct)', () => {
+      const leave = {
+        id: crypto.randomUUID(),
+        calendarId: CAL.samWork,
+        title: 'Annual leave (synthetic)',
+        kind: 'leave',
+        timing: 'all-day',
+        startDate: '2027-03-01',
+        endDate: '2027-03-04',
+        zone: 'Europe/London',
+        leaveCoversWork: true,
+        source: { type: 'ics-import', importBatchId: crypto.randomUUID(), sourceFingerprint: 'synthetic-ics-0001' },
+      };
+      const created = json<CalendarEvent>(as('sam', create(leave), { commit: true }));
+      assert.equal(created.leaveCoversWork, true);
+      assert.equal(created.source?.type, 'ics-import');
+      assert.ok(parseCalendarEvent(created).ok);
+      assert.equal(ok(su(`select leave_covers_work from public.events where id = ${lit(leave.id)};`)), 't');
+
+      const off = json<CalendarEvent>(as('sam', upd(leave.id, { leaveCoversWork: false }, 1), { commit: true }));
+      assert.equal(off.leaveCoversWork, false, 'false is stored and returned, not dropped');
+      assert.ok(parseCalendarEvent(off).ok);
+      fails(as('sam', upd(leave.id, { leaveCoversWork: 'yes' }, 2)), 'SL422', 'wrong JSON type');
+      fails(as('sam', create({ ...leave, id: crypto.randomUUID(), leaveCoversWork: null })), 'SL422', 'a draft cannot send null');
+      const cleared = json<CalendarEvent>(as('sam', upd(leave.id, { leaveCoversWork: null }, 2), { commit: true }));
+      assert.ok(!('leaveCoversWork' in cleared), 'null clears it');
+      assert.equal(ok(su(`select leave_covers_work is null from public.events where id = ${lit(leave.id)};`)), 't');
+
+      // Direct table writes use the new column grant (revision rule still applies).
+      assert.equal(ok(as('sam', `update public.events set leave_covers_work = true, revision = revision + 1 where id = ${lit(leave.id)} returning leave_covers_work;`, { commit: true })), 't');
+      fails(as('jamie', `update public.events set leave_covers_work = false where id = ${lit(EVENTS.familyDinner.id)};`), 'SL409', 'revision rule');
+
+      // A tombstone keeps it; restore (RPC and batch) brings it back; a restore cannot change it.
+      const tomb = json<CalendarEvent>(as('sam', del(leave.id, 4), { commit: true }));
+      assert.equal(tomb.leaveCoversWork, true);
+      fails(as('sam', `update public.events set deleted_at = null, leave_covers_work = false, revision = 6 where id = ${lit(leave.id)};`), 'SL422', 'restore cannot change it');
+      const back = json<CalendarEvent>(as('sam', restore(leave.id, 5), { commit: true }));
+      assert.equal(back.leaveCoversWork, true);
+      ok(as('sam', del(leave.id, 6), { commit: true }));
+      const batch = { batchId: crypto.randomUUID(), operations: [{ op: 'restore', id: leave.id, expectedRevision: 7 }, { op: 'update', id: leave.id, patch: { leaveCoversWork: false }, expectedRevision: 8 }] };
+      const r = json<{ events: CalendarEvent[] }>(as('sam', `select public.sync_apply_batch(${lit(crypto.randomUUID())}, ${jsonb(batch)});`, { commit: true }));
+      assert.deepEqual(r.events.map((e) => [e.revision, e.leaveCoversWork]), [[8, true], [9, false]]);
+
+      // It syncs: the partner's pull carries it.
+      const pull = json<{ events: CalendarEvent[] }>(as('jamie', 'select public.sync_pull(0);'));
+      assert.equal(pull.events.find((e) => e.id === leave.id)?.leaveCoversWork, false);
+    });
+
+    test("EventSource: 'ics-import' is accepted; unknown types and keys are refused (RPC and direct)", () => {
+      const ics = json<CalendarEvent>(as('jamie', create(timedDraft(CAL.family, { source: { type: 'ics-import' } })), { commit: true }));
+      assert.deepEqual(ics.source, { type: 'ics-import' });
+      for (const source of [{ type: 'csv-import' }, { type: 'ics-import', extra: 1 }, { importBatchId: crypto.randomUUID() }, { type: 3 }]) {
+        fails(as('jamie', create(timedDraft(CAL.family, { source }))), '23514', JSON.stringify(source));
+      }
+      fails(as('jamie', upd(ics.id, { source: { type: 'scan' } }, 1)), '23514', 'patch');
+      fails(
+        as('jamie', `insert into public.events (id, calendar_id, title, kind, timing, start_at, end_at, zone, source) values (${lit(crypto.randomUUID())}, ${lit(CAL.family)}, 'x', 'other', 'timed', '2026-12-10T10:00:00Z', '2026-12-10T11:00:00Z', 'Europe/London', '{"type":"other"}');`),
+        '23514',
+        'direct insert',
+      );
+      assert.equal(ok(su(`select convalidated from pg_constraint where conname = 'events_source_shape';`)), 't', 'validated against existing rows');
+    });
+
+    test('retention: old tombstones are purged to ID-only markers; restore_expired, id_in_use and cursor_expired; recent tombstones stay', () => {
+      assert.deepEqual(json(as('sam', 'select public.sync_retention();')), { deletedEventDays: 30 });
+      const before = json<{ cursor: string }>(as('sam', 'select public.sync_pull(0);'));
+      const oldCursor = Number(before.cursor.split(':')[1]);
+      const old = timedDraft(CAL.family, { title: 'Old dinner (synthetic)', notes: 'gone after purge' });
+      const recent = timedDraft(CAL.family, { title: 'Recent dinner (synthetic)' });
+      const series = timedDraft(CAL.family, { title: 'Old series (synthetic)', recurrence: { freq: 'weekly', interval: 1 } });
+      const override = timedDraft(CAL.family, { title: 'Override (synthetic)', recurrenceOf: { seriesId: series.id, originalStartDate: '2026-12-10' } });
+      for (const d of [old, recent, series, override]) ok(as('jamie', create(d), { commit: true }));
+      for (const d of [old, recent, series]) ok(as('jamie', del(d.id, 1), { commit: true }));
+      age(old.id, 31);
+      age(series.id, 40);
+      age(recent.id, 29);
+      const oldSeq = seqOf(old.id);
+
+      fails(as('jamie', 'select public.sl_maintenance();'), '42501', 'clients cannot purge');
+      fails(as('jamie', 'select public.sl_purge_tombstones();'), '42501', 'clients cannot purge');
+      fails(as(null, 'select public.sl_purge_tombstones();', { role: 'anon' }), '42501', 'anon cannot purge');
+      const result = json<{ tombstones: number; families: number }>(su('select public.sl_maintenance();'));
+      assert.equal(result.tombstones, 1, 'only the old, unreferenced tombstone');
+      assert.equal(ok(su(`select count(*) from public.events where id = ${lit(old.id)};`)), '0', 'row removed');
+      assert.equal(ok(su(`select count(*) from public.events where id in (${lit(recent.id)}, ${lit(series.id)});`)), '2', 'recent and still-referenced tombstones stay');
+      assert.equal(ok(su(`select household_id from public.purged_events where id = ${lit(old.id)};`)), HH.jamie, 'ID-only marker');
+      assert.deepEqual(
+        ok(su(`select column_name from information_schema.columns where table_schema = 'public' and table_name = 'purged_events' order by ordinal_position;`)).split('\n'),
+        ['id', 'household_id', 'purged_at'],
+        'no content columns',
+      );
+      assert.equal(purgedSeq(), oldSeq);
+
+      // Restore, update, delete and batch: restore_expired (not found) for the household; plain not-found for outsiders.
+      for (const [label, sql] of [
+        ['restore', restore(old.id, 2)],
+        ['update', upd(old.id, { title: 'x' }, 2)],
+        ['delete', del(old.id, 2)],
+        ['batch', `select public.sync_apply_batch(${lit(crypto.randomUUID())}, ${jsonb({ batchId: crypto.randomUUID(), operations: [{ op: 'restore', id: old.id, expectedRevision: 2 }] })});`],
+      ] as const) {
+        const r = fails(as('sam', sql), 'SL404', label);
+        assert.match(r.message ?? '', /restore_expired/, label);
+      }
+      assert.doesNotMatch(fails(as('outsider', restore(old.id, 2)), 'SL404').message ?? '', /restore_expired/, 'no oracle for outsiders');
+
+      // The purged ID never comes back.
+      assert.match(fails(as('jamie', create(old)), 'SL422', 'create').message ?? '', /id_in_use/);
+      fails(as('jamie', `insert into public.events (id, calendar_id, title, kind, timing, start_at, end_at, zone) values (${lit(old.id)}, ${lit(CAL.family)}, 'x', 'other', 'timed', '2026-12-10T10:00:00Z', '2026-12-10T11:00:00Z', 'Europe/London');`), 'SL422', 'direct insert');
+
+      // A cursor from before the purge must re-pull from 0; a full pull omits the purged event.
+      for (const fn of [`sync_pull(${oldCursor})`, `sync_pull_page(${oldCursor}, 50)`]) {
+        const r = fails(as('sam', `select public.${fn};`), 'SL422', fn);
+        assert.match(r.message ?? '', /cursor_expired/);
+        assert.equal(r.hint, 'cursor');
+      }
+      const full = json<{ cursor: string; events: CalendarEvent[] }>(as('sam', 'select public.sync_pull(0);'));
+      assert.equal(full.events.some((e) => e.id === old.id), false, 'never resurrected');
+      assert.ok(full.events.some((e) => e.id === recent.id && e.deletedAt), 'recent tombstone still synced');
+      json(as('sam', `select public.sync_pull(${full.cursor.split(':')[1]});`), 'a current cursor works');
+      json(as('sam', `select public.sync_pull(${purgedSeq()});`), 'a cursor at purged_seq works');
+
+      // Recent tombstone is still restorable; once the override goes too, the series can be purged.
+      ok(as('jamie', restore(recent.id, 2), { commit: true }));
+      ok(as('jamie', del(override.id, 1), { commit: true }));
+      age(override.id, 35);
+      assert.equal(json<number>(su('select public.sl_purge_tombstones();')), 2, 'series and override together');
+      assert.equal(ok(su(`select count(*) from public.purged_events where id in (${lit(series.id)}, ${lit(override.id)});`)), '2');
+    });
+
+    test('retention settings, markers and purged_seq are not client-accessible; the period is bounded', () => {
+      for (const sql of [
+        'select count(*) from public.purged_events;',
+        'select count(*) from public.sync_settings;',
+        'update public.sync_settings set deleted_event_retention_days = 7;',
+        `insert into public.purged_events (id, household_id) values (${lit(crypto.randomUUID())}, ${lit(HH.jamie)});`,
+        `update public.households set purged_seq = 0 where id = ${lit(HH.jamie)};`,
+        `select public.sl_revoke_session_families(${lit(UID.sam)}, 'signed_out');`,
+      ]) {
+        fails(as('jamie', sql), '42501', sql);
+      }
+      fails(su('update public.sync_settings set deleted_event_retention_days = 6;', false), '23514', 'below 7 days');
+      fails(su('update public.sync_settings set deleted_event_retention_days = 366;', false), '23514', 'above 365 days');
+      fails(su('insert into public.sync_settings (singleton) values (false);', false), '23514', 'one settings row');
+      assert.deepEqual(json(as('jamie', 'select public.sync_retention();')), { deletedEventDays: 30 });
+      fails(as(null, 'select public.sync_retention();'), '42501', 'needs a signed-in user');
+    });
+
+    test('session_families and refresh_tokens: RLS on, no client access, constraints, cascade and housekeeping', () => {
+      assert.equal(ok(su(`select string_agg(relname || ':' || relrowsecurity, ',' order by relname) from pg_class where relname in ('session_families', 'refresh_tokens', 'purged_events', 'sync_settings') and relnamespace = 'public'::regnamespace;`)), 'purged_events:true,refresh_tokens:true,session_families:true,sync_settings:true');
+      const thumb = 'A'.repeat(43);
+      const family = (user: string, extra = '') =>
+        `insert into public.session_families (user_id, idle_expires_at, absolute_expires_at, persistent, device_key_thumbprint${extra ? ', revoked_at, revoked_reason' : ''}) values (${lit(user)}, now() + interval '14 days', now() + interval '30 days', true, ${lit(thumb)}${extra}) returning id;`;
+      for (const actor of ['jamie', 'sam'] as const) {
+        for (const sql of [
+          'select count(*) from public.session_families;',
+          'select count(*) from public.refresh_tokens;',
+          family(UID[actor]),
+          `insert into public.refresh_tokens (token_hash, family_id, generation) values (${lit('0'.repeat(64))}, ${lit(crypto.randomUUID())}, 1);`,
+          `update public.session_families set revoked_at = null where user_id = ${lit(UID[actor])};`,
+          'delete from public.refresh_tokens;',
+        ]) {
+          fails(as(actor, sql), '42501', `${actor}: ${sql}`);
+        }
+      }
+      fails(as(null, 'select count(*) from public.session_families;', { role: 'anon' }), '42501', 'anon');
+      fails(su(family(UID.jamie).replace(lit(thumb), lit('short')), false), '23514', 'thumbprint shape');
+      fails(su(family(UID.jamie, `, now(), 'because'`), false), '23514', 'known revocation reasons');
+      fails(su(family(UID.jamie, `, now(), null`), false), '23514', 'revoked_at and reason together');
+      fails(su(`insert into public.refresh_tokens (token_hash, family_id, generation) values ('not-a-hash', ${lit(crypto.randomUUID())}, 1);`, false), '23514', 'token hash shape');
+
+      // Housekeeping: an expired family and its tokens go; a live one stays.
+      const live = ok(su(family(UID.jamie)));
+      const expired = ok(su(`insert into public.session_families (user_id, created_at, last_used_at, idle_expires_at, absolute_expires_at, persistent, device_key_thumbprint) values (${lit(UID.jamie)}, now() - interval '40 days', now() - interval '20 days', now() - interval '6 days', now() - interval '2 days', true, ${lit(thumb)}) returning id;`));
+      ok(su(`insert into public.refresh_tokens (token_hash, family_id, generation) values (${lit('a'.repeat(64))}, ${lit(expired)}, 1), (${lit('b'.repeat(64))}, ${lit(live)}, 1);`));
+      assert.equal(json<{ families: number }>(su('select public.sl_maintenance();')).families, 1);
+      assert.equal(ok(su(`select string_agg(token_hash, ',') from public.refresh_tokens;`)), 'b'.repeat(64), 'tokens cascade with their family');
+      ok(su(`delete from public.session_families where id = ${lit(live)};`));
+      assert.equal(ok(su('select count(*) from public.refresh_tokens;')), '0');
+    });
+  });
+
   describe('revocation stops future access', () => {
     test('a removed partner and a leaver lose access immediately; the remaining partner keeps it', () => {
+      // ADR-020: their session families are revoked too; the remaining partner's are not.
+      const seedFamily = (user: string) =>
+        ok(su(`insert into public.session_families (user_id, idle_expires_at, absolute_expires_at, persistent, device_key_thumbprint) values (${lit(user)}, now() + interval '14 days', now() + interval '30 days', true, ${lit('B'.repeat(43))}) returning id;`));
+      const families = { jamie: seedFamily(UID.jamie), sam: seedFamily(UID.sam), ava: seedFamily(UID.ava), samOld: seedFamily(UID.sam) };
+      ok(su(`update public.session_families set revoked_at = now() - interval '1 hour', revoked_reason = 'signed_out' where id = ${lit(families.samOld)};`));
       ok(as('jamie', 'select public.remove_partner();', { commit: true }));
       assert.equal(ok(as('sam', 'select count(*) from public.events;')), '0');
       assert.equal(ok(as('sam', 'select count(*) from public.calendars;')), '0');
@@ -498,6 +694,12 @@ describe('PostgreSQL migrations and RLS (throwaway local cluster)', { skip: bin 
       fails(as('jamie', 'select public.create_invite();'), 'SL401', 'no replacement member');
       ok(as('ava', 'select public.leave_household();', { commit: true }));
       assert.equal(ok(as('ava', 'select count(*) from public.events;')), '0');
+      const state = (id: string) => ok(su(`select coalesce(revoked_reason, 'live') from public.session_families where id = ${lit(id)};`));
+      assert.deepEqual(
+        [state(families.jamie), state(families.sam), state(families.ava), state(families.samOld)],
+        ['live', 'membership_revoked', 'membership_revoked', 'signed_out'],
+        'removed partner and leaver lose their sessions; an earlier reason is kept',
+      );
     });
   });
 });

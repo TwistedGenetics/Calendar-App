@@ -5,8 +5,8 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { CalendarEvent, EventDraft } from '@synclife/contracts';
-import { createMemoryKeyValueStore, createMemorySecureStorage, createRemoteConnection } from '@synclife/sync';
-import type { Connection, MemoryKeyValueStore } from '@synclife/sync';
+import { createMemoryDeviceKeyStore, createMemoryKeyValueStore, createMemorySecureStorage, createRemoteConnection } from '@synclife/sync';
+import type { Connection, DeviceKeyStore, MemoryKeyValueStore } from '@synclife/sync';
 import { startTestServer, uuid, waitFor } from './server-helpers';
 import type { TestServer } from './server-helpers';
 
@@ -16,12 +16,14 @@ const WINDOW = { start: '2026-01-01T00:00:00Z', end: '2027-12-31T00:00:00Z' };
 interface Device {
   connection: Connection;
   secure: ReturnType<typeof createMemorySecureStorage>;
+  keys: DeviceKeyStore;
   store: MemoryKeyValueStore;
   setNetwork(up: boolean): void;
 }
 
-function device(t: TestServer, reuse?: { secure: Device['secure']; store: MemoryKeyValueStore }): Device {
-  const secure = reuse?.secure ?? createMemorySecureStorage();
+function device(t: TestServer, reuse?: { secure: Device['secure']; store: MemoryKeyValueStore; keys: DeviceKeyStore }): Device {
+  const secure = reuse?.secure ?? createMemorySecureStorage({ protection: 'os' });
+  const keys = reuse?.keys ?? createMemoryDeviceKeyStore({ persistent: true });
   const store = reuse?.store ?? createMemoryKeyValueStore();
   let up = true;
   const open = new Set<AbortController>();
@@ -32,10 +34,11 @@ function device(t: TestServer, reuse?: { secure: Device['secure']; store: Memory
     open.add(c);
     return fetch(input, { ...init, signal: c.signal });
   };
-  const connection = createRemoteConnection({ baseUrl: t.url, secureStorage: secure, fetch: net, store, syncIntervalMs: 0, streamRetryMs: { min: 30, max: 200 }, probeMs: { min: 30, max: 200 } });
+  const connection = createRemoteConnection({ baseUrl: t.url, secureStorage: secure, deviceKeys: keys, fetch: net, store, syncIntervalMs: 0, streamRetryMs: { min: 30, max: 200 }, probeMs: { min: 30, max: 200 } });
   return {
     connection,
     secure,
+    keys,
     store,
     setNetwork(value) {
       up = value;
@@ -72,7 +75,7 @@ describe('offline restore over HTTP (sync-004)', () => {
     jamie = device(t);
     sam = device(t);
     devices.push(jamie, sam);
-    assert.ok((await jamie.connection.auth.signUp({ email: 'jamie@example.test', password: PASSWORD, displayName: 'Jamie' })).ok);
+    assert.ok((await jamie.connection.auth.signUp({ email: 'jamie@example.test', password: PASSWORD, displayName: 'Jamie', persist: true })).ok);
     assert.ok((await jamie.connection.pairing.createHousehold({ name: 'Home', workCalendar: { name: 'Jamie Work', color: '#4389EE' } })).ok);
     const invite = await jamie.connection.pairing.createInvite({ ttlMinutes: 60 });
     assert.ok(invite.ok);
@@ -103,7 +106,7 @@ describe('offline restore over HTTP (sync-004)', () => {
 
     // The app is closed and opened again (same secure storage and cache), with the network back.
     jamie.connection.close();
-    jamie = device(t, { secure: jamie.secure, store: jamie.store });
+    jamie = device(t, { secure: jamie.secure, store: jamie.store, keys: jamie.keys });
     devices.push(jamie);
     await waitFor(() => t.server.core.inspect.event(created.value.id)?.deletedAt === undefined, 'replayed after the restart');
     const server = t.server.core.inspect.event(created.value.id)!;

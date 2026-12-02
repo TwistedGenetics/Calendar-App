@@ -133,6 +133,10 @@ describe('command line: exit status 2 and a clear message', () => {
       [['--db', db, '--trust-proxy'], /replaced by --trusted-proxy/],
       [['--db', db, '--hsts'], /always sends HSTS/],
       [['--db', db, '--no-such-flag'], /Unknown option/],
+      [['--db', db, '--retention-days', '6'], /retention must be a whole number of days from 7 to 365/],
+      [['--db', db, '--retention-days', 'ten'], /--retention-days must be a whole number/],
+      [['--db', db, '--access-minutes', '120'], /accessTtlMinutes must be a whole number from 1 to 60/],
+      [['--db', db, '--persistent-idle-days', '60', '--persistent-absolute-days', '30'], /persistentIdleDays may not exceed persistentAbsoluteDays/],
     ];
     for (const [args, message] of cases) {
       const r = await run(args);
@@ -146,9 +150,19 @@ describe('command line: exit status 2 and a clear message', () => {
   test('a valid production configuration starts (TLS on loopback)', async () => {
     const db = path.join(dir, 'cli-ok.db');
     const r = await run(['--db', db, '--port', '0', '--mode', 'production', '--tls-cert', good.cert, '--tls-key', good.key]);
-    const line = JSON.parse(r.stdout.split('\n').find((l) => l.includes('"listening"'))!) as { url: string; mode: string; edge: string; requireHttps: boolean; hsts: boolean };
+    const line = JSON.parse(r.stdout.split('\n').find((l) => l.includes('"listening"'))!) as { url: string; mode: string; edge: string; requireHttps: boolean; hsts: boolean; sessions: { accessTtlMinutes: number; persistentAbsoluteDays: number }; deletedEventRetentionDays: number };
     assert.match(line.url, /^https:\/\/127\.0\.0\.1:\d+$/);
     assert.deepEqual([line.mode, line.edge, line.requireHttps, line.hsts], ['production', 'tls', true, true]);
+    assert.deepEqual([line.sessions.accessTtlMinutes, line.sessions.persistentAbsoluteDays, line.deletedEventRetentionDays], [15, 30, 30], 'the effective defaults are logged');
+  });
+
+  test('the owner can set the sign-in lifetimes and the retention period (ADR-020, ADR-021)', async () => {
+    const r = await run(['--db', path.join(dir, 'cli-policy.db'), '--port', '0', '--access-minutes', '10', '--persistent-idle-days', '7', '--persistent-absolute-days', '60', '--retention-days', '90']);
+    const line = JSON.parse(r.stdout.split('\n').find((l) => l.includes('"listening"'))!) as { sessions: { accessTtlMinutes: number; persistentIdleDays: number; persistentAbsoluteDays: number; sessionIdleHours: number }; deletedEventRetentionDays: number };
+    assert.deepEqual(
+      [line.sessions.accessTtlMinutes, line.sessions.persistentIdleDays, line.sessions.persistentAbsoluteDays, line.sessions.sessionIdleHours, line.deletedEventRetentionDays],
+      [10, 7, 60, 12, 90],
+    );
   });
 });
 

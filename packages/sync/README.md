@@ -27,9 +27,10 @@ import { createRemoteConnection } from '@synclife/sync';
 
 const { auth, pairing, repository, backup, close } = createRemoteConnection({
   baseUrl: 'https://synclife.home.example',      // http:// only for this machine, private addresses and *.local
-  secureStorage: platform.secureStorage,          // the session token lives only here
+  secureStorage: platform.secureStorage,          // session tokens live only here (namespaced per server)
 });
-await auth.signUp({ email, password, displayName });   // or auth.signIn({ email, password })
+const resumed = await auth.resumeSession();      // at start-up: a "stay signed in" session, or null
+await auth.signUp({ email, password, displayName, persist: true });   // or auth.signIn({ email, password, persist })
 await pairing.createHousehold({ name: 'Jamie & Sam', workCalendar: { name: 'Jamie Work', color: '#4389EE' } });
 const { code } = (await pairing.createInvite()).value; // partner: pairing.acceptInvite({ code, workCalendar })
 repository.onSyncState((s) => render(s.status, s.pendingOperations, s.conflicts, s.rejected, s.authProblem));
@@ -41,9 +42,12 @@ Demo mode (no server), same shape: `createLocalConnection(createMemoryBackend(),
 
 | Export | Purpose |
 | --- | --- |
-| `createRemoteConnection({ baseUrl, secureStorage, fetch?, now?, store?, syncIntervalMs?, allowInsecureHttp? })` | `{ auth, pairing, repository, backup, close }` over HTTP. Realtime through Server-Sent Events read with `fetch` (the token goes in the `Authorization` header, never in a URL), reconnect with backoff and `Last-Event-ID` resume; connectivity probe while offline; background retry every 60 s. Default cache store: IndexedDB where available, otherwise memory. |
-| `createLocalConnection(backend, { secureStorage, store?, now? })` | The same connection over the in-process backend. |
-| `createMemorySecureStorage()` | In-memory `SecureStorage` for tests and the web demo. |
+| `createRemoteConnection({ baseUrl, secureStorage, deviceKeys?, fetch?, now?, store?, syncIntervalMs?, allowInsecureHttp?, onContractMismatch? })` | `{ auth, pairing, repository, backup, close }` over HTTP. Realtime through Server-Sent Events read with `fetch` (the token goes in the `Authorization` header, never in a URL), reconnect with backoff and `Last-Event-ID` resume; connectivity probe while offline; background retry every 60 s. Default cache store: IndexedDB where available, otherwise memory. |
+| `createLocalConnection(backend, { secureStorage, store?, now?, deviceKeys? })` | The same connection over the in-process backend. |
+| `createMemorySecureStorage({ protection? })` | In-memory `SecureStorage` for tests and the web demo (`protection` lets tests act as a durable store). |
+| `createIndexedDbDeviceKeyStore()`, `createMemoryDeviceKeyStore({ persistent? })`, `DeviceKeyStore` | Where a persistent session's non-extractable device key is kept (ADR-020). |
+| `serverNamespace(url)`, `namespacedKey`, `cacheDatabaseName`, `SESSION_KEY`, `DEVICE_KEY_ID` | Per-server storage names (ui-008). |
+| `DEFAULT_SESSION_POLICY`, `checkSessionPolicy`, `createRefreshProof`, `verifyRefreshProof`, `jwkThumbprint` | The session protocol, shared by client and server ([docs/sync/SESSIONS.md](../../docs/sync/SESSIONS.md)). |
 | `createSyncClient({ transport, store, clock?, ... })` | `SyncClient`: `RepositoryAdapterV2` plus `start`, `sync`, `whenIdle`, `getRejectedOperations`, `getLastError`, `signOut`, `dispose`. |
 | `createMemoryBackend({ seed?, clock?, newId?, passwordHasher?, pageSize? })` | The core over a memory store (`BackendApi` with `auth.registerUser`, `auth.issueToken`, `onChange`, `inspect`). |
 | `createSyncCore({ store, ... })`, `createMemoryStore()`, `SyncStore` | The shared core and its storage interface (synchronous, transactional). |
@@ -63,6 +67,15 @@ Demo mode (no server), same shape: `createLocalConnection(createMemoryBackend(),
 - Errors carry `ContractError.reason` (`invalid_token`, `membership_revoked`, `household_not_paired`, `not_a_member`, `invalid_credentials`, `signup_refused`, `invite_*`, `event_deleted`, `not_deleted`, `revision_mismatch`, `id_in_use`, `operation_id_reused`, `invalid_cursor`, `rate_limited`, `forbidden`, `body_too_large`, `origin_not_allowed`, ...). The v0.1 `issues: [{ path: 'auth' | 'invite' }]` form is still sent.
 - `pullChanges` returns pages (default 500 rows) with `hasMore`; `sync()` follows them to the end.
 - Invite codes are `XXXXX-XXXXX-XXXXX-XXXXX` (Crockford base32, 100 random bits; case, spaces and hyphens are ignored when typed).
+
+**Changed for v0.3 (sprint 4):**
+- `restoreEvent` works offline (sync-004). It is checked and authorised against the cache, applied optimistically, queued durably under its operation ID, and returns the optimistic event. A replay that meets a newer revision becomes a `ConflictRecord` with `local: { kind: 'restore' }`; it never overwrites. `resolveConflict(id, { choose: 'local' })` restores at the current revision, or writes nothing if the event is already back; `'remote'` keeps the server's version. An event that is already live gives `conflict` with `not_deleted` and `current`, and nothing is queued. `applyBatch` stays online-only.
+- Transport failures carry `reason` (`device_offline`, `network`, `timeout`, `server_error`, `bad_response`) and, for a response that arrived, `status` (ui-008). The codes are unchanged.
+- One session and one cache per server. `createRemoteConnection` derives `synclife.session.v1:<ns>` and the IndexedDB name `synclife-sync-<ns>` from the normalised `baseUrl` (`<ns>` = 32 hex characters of SHA-256). The session stored under the old un-namespaced key is moved once (`migrateLegacySession`).
+- Persistent sign-in (ADR-020). `signIn`/`signUp` take `persist`, which is honoured only when `secureStorage.protection` is not `'memory'` and the device-key store is durable. `resumeSession()` exists, and `AuthSession` has `persistent` and `renewableUntil`. Renewal is silent. **Without "stay signed in", recreating the connection or restarting the app needs a new sign-in.** `signOut` ends this device's session family on the server.
+- Retention (ADR-021). `Session.retention` gives the period. Cached tombstones older than it are dropped. Restoring one gives `not_found` / `restore_expired`. An expired cursor triggers a full re-pull, and cached events the server no longer mentions are dropped, so a purged event never comes back.
+- The v0.3 event fields (`leaveCoversWork`, source `ics-import`) are stored, cleared with `null` and synced like the other optional fields.
+- `onContractMismatch` is called (default: `console.warn`) when the server's `contractVersion` (from `/v1/health`) has a different major version.
 
 ## Behaviour
 

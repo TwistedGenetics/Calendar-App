@@ -27,9 +27,10 @@ export const HEALTH_PATH = '/v1/health';
 export const STREAM_PATH = '/v1/stream';
 
 export const ROUTES: Record<TransportMethod, RouteSpec> = {
-  signUp: { verb: 'POST', path: '/v1/auth/sign-up', body: ['email', 'password', 'displayName'], maxBody: 4 * KB },
-  signIn: { verb: 'POST', path: '/v1/auth/sign-in', body: ['email', 'password'], maxBody: 4 * KB },
-  signOut: { verb: 'POST', path: '/v1/auth/sign-out', body: [], maxBody: KB },
+  signUp: { verb: 'POST', path: '/v1/auth/sign-up', body: ['email', 'password', 'displayName', 'persist', 'deviceKey'], maxBody: 4 * KB },
+  signIn: { verb: 'POST', path: '/v1/auth/sign-in', body: ['email', 'password', 'persist', 'deviceKey'], maxBody: 4 * KB },
+  signOut: { verb: 'POST', path: '/v1/auth/sign-out', body: ['refreshToken'], maxBody: KB },
+  refreshSession: { verb: 'POST', path: '/v1/auth/refresh', body: ['refreshToken', 'proof'], maxBody: 4 * KB },
   getAccount: { verb: 'GET', path: '/v1/account', body: null, maxBody: 0 },
   createHousehold: { verb: 'POST', path: '/v1/household', body: ['name', 'workCalendar', 'familyCalendar'], maxBody: 4 * KB },
   leaveHousehold: { verb: 'POST', path: '/v1/household/leave', body: [], maxBody: KB },
@@ -81,6 +82,8 @@ export function encodeRequest(method: TransportMethod, args: unknown[]): Encoded
       return { verb: route.verb, path: route.path, body: { backup: args[0], meta: args[1] } };
     case 'signUp':
     case 'signIn':
+    case 'signOut':
+    case 'refreshSession':
     case 'createHousehold':
     case 'createInvite':
     case 'acceptInvite':
@@ -92,7 +95,7 @@ export function encodeRequest(method: TransportMethod, args: unknown[]): Encoded
 }
 
 /** Turns a validated request body back into transport-call arguments (server side). */
-export function decodeArgs(method: TransportMethod, params: { id?: string; cursor: string | null }, body: Record<string, unknown>): unknown[] {
+export function decodeArgs(method: TransportMethod, params: { id?: string; cursor: string | null; path?: string }, body: Record<string, unknown>): unknown[] {
   switch (method) {
     case 'pullChanges':
       return [params.cursor];
@@ -110,8 +113,11 @@ export function decodeArgs(method: TransportMethod, params: { id?: string; curso
       return [body.batch, body.meta];
     case 'restoreHousehold':
       return [body.backup, body.meta];
+    case 'refreshSession':
+      return [body, { path: params.path }];
     case 'signUp':
     case 'signIn':
+    case 'signOut':
     case 'createHousehold':
     case 'createInvite':
     case 'acceptInvite':
@@ -122,13 +128,16 @@ export function decodeArgs(method: TransportMethod, params: { id?: string; curso
   }
 }
 
+const AUTHENTICATION_REASONS = new Set(['invalid_token', 'invalid_credentials', 'session_expired', 'device_key_mismatch', 'proof_stale', 'proof_replayed']);
+
 /** HTTP status for a contract error. */
 export function statusFor(error: ContractError): number {
   switch (error.code) {
     case 'invalid':
       return error.reason === 'body_too_large' ? 413 : error.reason === 'unsupported_media_type' ? 415 : 400;
     case 'unauthorized':
-      return error.reason === 'invalid_token' || error.reason === 'invalid_credentials' ? 401 : 403;
+      // Authentication failures (sign in or renew again) are 401; permission and membership answers are 403.
+      return AUTHENTICATION_REASONS.has(error.reason ?? '') ? 401 : 403;
     case 'not_found':
       return 404;
     case 'conflict':

@@ -65,13 +65,25 @@ import type {
   SyncCore,
   SyncCoreOptions,
 } from '../backend/types';
-import { createPbkdf2Hasher, newInviteCode, newSessionToken, normalizeInviteCode, sha256Hex } from './crypto';
-import type { HouseholdRow, MemberRow, UserRow } from './store';
+import { base64Url, createPbkdf2Hasher, newInviteCode, newSessionToken, normalizeInviteCode, randomBytes, sha256Hex } from './crypto';
+import { DEFAULT_SESSION_POLICY, checkSessionPolicy, createProofReplayCache, jwkThumbprint, parsePublicJwk, verifyRefreshProof } from './sessions';
+import type { PublicJwk, SessionPolicy } from './sessions';
+import type { HouseholdRow, MemberRow, SessionFamilyRow, UserRow } from './store';
 
 const DEFAULT_INVITE_TTL_MINUTES = 24 * 60;
 const MIN_INVITE_TTL_MINUTES = 5;
 const MAX_INVITE_TTL_MINUTES = 7 * 24 * 60;
+/** Lifetime of tokens made by auth.issueToken (seeds, tests, the demo backdoor) and of access tokens when sessionTtlMinutes is set. */
 const DEFAULT_SESSION_TTL_MINUTES = 30 * 24 * 60;
+/** ADR-021: deleted events stay restorable this long by default; configurable within the bounds. */
+export const DEFAULT_DELETED_EVENT_RETENTION_DAYS = 30;
+export const DELETED_EVENT_RETENTION_BOUNDS = [7, 365] as const;
+/** ADR-020: the refresh endpoint's path (proofs are bound to it). */
+export const REFRESH_PATH = '/v1/auth/refresh';
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+const newRefreshToken = (): string => `slr_${base64Url(randomBytes(32))}`;
+const REFRESH_TOKEN = /^slr_[A-Za-z0-9_-]{43}$/;
 const DEFAULT_PAGE_SIZE = 500;
 const MAX_PASSWORD_LENGTH = 256;
 const DEFAULT_FAMILY: CalendarSetup = { name: 'Family', color: '#32B99B' };
@@ -127,6 +139,17 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
   const sha256 = options.sha256 ?? sha256Hex;
   const hasher = options.passwordHasher ?? createPbkdf2Hasher();
   const sessionTtlMs = (options.sessionTtlMinutes ?? DEFAULT_SESSION_TTL_MINUTES) * 60_000;
+  // ADR-020: session policy (lifetimes are an owner decision; refused if out of bounds).
+  const policy: SessionPolicy = { ...DEFAULT_SESSION_POLICY, ...options.sessions };
+  const policyErrors = checkSessionPolicy(policy);
+  if (policyErrors.length > 0) throw new Error(`Session policy: ${policyErrors.join('; ')}`);
+  const accessTtlMs = options.sessionTtlMinutes !== undefined ? sessionTtlMs : policy.accessTtlMinutes * 60_000;
+  const proofReplay = createProofReplayCache();
+  // ADR-021: deleted-event retention.
+  const retentionDays = options.deletedEventRetentionDays ?? DEFAULT_DELETED_EVENT_RETENTION_DAYS;
+  if (!Number.isInteger(retentionDays) || retentionDays < DELETED_EVENT_RETENTION_BOUNDS[0] || retentionDays > DELETED_EVENT_RETENTION_BOUNDS[1]) {
+    throw new Error(`Deleted-event retention must be a whole number of days from ${DELETED_EVENT_RETENTION_BOUNDS[0]} to ${DELETED_EVENT_RETENTION_BOUNDS[1]}`);
+  }
   const pageSize = Math.max(1, options.pageSize ?? DEFAULT_PAGE_SIZE);
   const maxBackupEvents = options.maxBackupEvents ?? 20_000;
   const opRetentionMs = (options.operationLogRetentionDays ?? 30) * 86_400_000;
@@ -240,16 +263,84 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
       const u = store.getUser(m.userId);
       return { userId: m.userId, householdId: actor.household.id, displayName: u?.displayName ?? 'Partner', initials: u?.initials ?? '?' };
     });
-    return { userId: actor.user.id, householdId: actor.household.id, members: [members[0]!, members[1]!] };
+    return { userId: actor.user.id, householdId: actor.household.id, members: [members[0]!, members[1]!], retention: { deletedEventDays: retentionDays } };
   }
 
+  /** A bearer token without refresh (auth.issueToken: seeds, tests, the demo). */
   function issueSession(userId: UserId): AuthGrant {
     const token = newSessionToken();
     const now = clock();
     const expiresAt = later(sessionTtlMs);
-    store.insertSession({ tokenHash: sha256(token), userId, createdAt: now, expiresAt, revokedAt: null });
+    store.insertSession({ tokenHash: sha256(token), userId, createdAt: now, expiresAt, revokedAt: null, familyId: null });
     const session: AuthSession = { userId, expiresAt };
     return { token, session };
+  }
+
+  const minInstant = (a: Instant, b: Instant): Instant => (Date.parse(a) <= Date.parse(b) ? a : b);
+
+  /** A short-lived access token, in a family when there is one; never outlives the family. */
+  function issueAccess(userId: UserId, family: SessionFamilyRow | null): { token: string; expiresAt: Instant } {
+    const token = newSessionToken();
+    const expiresAt = family ? minInstant(later(accessTtlMs), family.absoluteExpiresAt) : later(accessTtlMs);
+    store.insertSession({ tokenHash: sha256(token), userId, createdAt: clock(), expiresAt, revokedAt: null, familyId: family?.id ?? null });
+    return { token, expiresAt };
+  }
+
+  /**
+   * ADR-020 sign-in grant. With a device key: a session family bound to it, a short
+   * access token and a single-use refresh token. Without one: an access token only.
+   * Runs inside a transaction.
+   */
+  function grantSession(userId: UserId, persistRequested: boolean, thumbprint: string | null): AuthGrant {
+    const now = clock();
+    if (thumbprint === null) {
+      const access = issueAccess(userId, null);
+      return { token: access.token, session: { userId, expiresAt: access.expiresAt, persistent: false }, serverTime: now };
+    }
+    const persistent = persistRequested;
+    const absolute = later(persistent ? policy.persistentAbsoluteDays * DAY_MS : policy.sessionAbsoluteHours * HOUR_MS);
+    const idle = minInstant(later(persistent ? policy.persistentIdleDays * DAY_MS : policy.sessionIdleHours * HOUR_MS), absolute);
+    const family: SessionFamilyRow = {
+      id: newId(),
+      userId,
+      createdAt: now,
+      lastUsedAt: now,
+      idleExpiresAt: idle,
+      absoluteExpiresAt: absolute,
+      persistent,
+      deviceKeyThumbprint: thumbprint,
+      revokedAt: null,
+      revokedReason: null,
+    };
+    store.insertFamily(family);
+    const refresh = newRefreshToken();
+    store.insertRefreshToken({ tokenHash: sha256(refresh), familyId: family.id, generation: 1, createdAt: now, usedAt: null });
+    const access = issueAccess(userId, family);
+    return {
+      token: access.token,
+      session: { userId, expiresAt: access.expiresAt, persistent, renewableUntil: idle },
+      refresh: { token: refresh, renewableUntil: idle, persistent },
+      serverTime: now,
+    };
+  }
+
+  /** Ends a family: its refresh tokens stop working; its access tokens too, unless the membership change itself must still be reported. */
+  function revokeFamily(family: SessionFamilyRow, reason: string, now: Instant): void {
+    if (family.revokedAt !== null) return;
+    store.updateFamily({ ...family, revokedAt: now, revokedReason: reason });
+    if (reason !== 'membership_revoked') store.revokeFamilySessions(family.id, now);
+  }
+
+  /** Sign-in input: e-mail and password plus the v0.3 options. */
+  async function sessionOptions(input: Record<string, unknown>): Promise<Result<{ persist: boolean; thumbprint: string | null }>> {
+    if (input.persist !== undefined && typeof input.persist !== 'boolean') return invalid('persist must be true or false', [{ path: 'persist', message: 'Expected boolean' }]);
+    let thumbprint: string | null = null;
+    if (input.deviceKey !== undefined) {
+      const jwk: PublicJwk | null = parsePublicJwk(input.deviceKey);
+      if (!jwk) return invalid('deviceKey must be a public P-256 key (JWK)', [{ path: 'deviceKey', message: 'Expected a public EC P-256 JWK' }]);
+      thumbprint = await jwkThumbprint(jwk);
+    }
+    return ok({ persist: input.persist === true, thumbprint });
   }
 
   // ---- event operations (run inside a transaction) ----------------------------------
@@ -278,12 +369,14 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
     if (!row) return err('not_found', 'Calendar not found');
     if (!canWriteCalendar(actor, row.calendar)) return forbidden();
     const existing = readEvent(draft.id);
+    // ADR-021: never resurrect a purged event (for example a create replayed after its log entry expired).
+    if (!existing && store.getPurgedEvent(draft.id)) return invalid('Event ID is already in use', [{ path: 'id', message: 'In use' }], 'id_in_use');
     if (existing) {
       // Same household: the caller may see it, so report a conflict with the current state.
       // Another household: never disclose anything about it.
       return existing.householdId === actor.household.id
         ? conflict('An event with this ID already exists', existing, 'id_in_use')
-        : invalid('Event ID is already in use', [{ path: 'id', message: 'In use' }]);
+        : invalid('Event ID is already in use', [{ path: 'id', message: 'In use' }], 'id_in_use');
     }
     const series = checkSeries(draft.recurrenceOf, draft.calendarId, draft.id);
     if (!series.ok) return series;
@@ -293,9 +386,16 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
     return ok(created.value);
   }
 
+  /** ADR-021: a purged event's tombstone is gone; say so instead of "not found". */
+  function purgedFail(actor: Actor, id: EventId): Result<never> | null {
+    const p = store.getPurgedEvent(id);
+    if (!p || p.householdId !== actor.household.id) return null;
+    return err('not_found', `This event was deleted more than ${retentionDays} days ago and can no longer be restored`, { reason: 'restore_expired' });
+  }
+
   function writableEvent(actor: Actor, id: EventId): Result<CalendarEvent> {
     const current = readEvent(id);
-    if (!current) return err('not_found', 'Event not found');
+    if (!current) return purgedFail(actor, id) ?? err('not_found', 'Event not found');
     if (current.householdId !== actor.household.id) return forbidden('You do not have permission to change this event');
     const row = store.getCalendar(current.calendarId);
     if (!row || !canWriteCalendar(actor, row.calendar)) return forbidden('You do not have permission to change this event');
@@ -374,6 +474,8 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
     if (cursor !== null) {
       const parsed = parseCursor(cursor, h.id, h.seq);
       if (parsed === null) return invalid('Cursor is not valid for this household; pull from the beginning', [{ path: 'cursor', message: 'invalid_cursor' }], 'invalid_cursor');
+      // ADR-021: tombstones after this cursor may have been purged; only a full pull is safe.
+      if (parsed < (h.purgedSeq ?? 0)) return invalid('Changes this old are no longer kept; pull from the beginning', [{ path: 'cursor', message: 'cursor_expired' }], 'cursor_expired');
       since = parsed;
     }
     // Both lists share the household sequence: merge them and cut at `limit` rows.
@@ -435,7 +537,7 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
     });
   }
 
-  const CONTENT_KEYS = ['title', 'kind', 'location', 'notes', 'breakMinutes', 'shiftCode', 'recurrence', 'recurrenceOf', 'source', 'zone', 'timing', 'start', 'end', 'startDate', 'endDate'];
+  const CONTENT_KEYS = ['title', 'kind', 'location', 'notes', 'breakMinutes', 'shiftCode', 'recurrence', 'recurrenceOf', 'source', 'leaveCoversWork', 'zone', 'timing', 'start', 'end', 'startDate', 'endDate'];
   const content = (e: CalendarEvent): string => {
     const r = e as unknown as Record<string, unknown>;
     return stableStringify(Object.fromEntries(CONTENT_KEYS.filter((k) => r[k] !== undefined).map((k) => [k, r[k]])));
@@ -542,18 +644,34 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
 
     maintenance() {
       const now = clock();
-      return store.transaction(() => ({
-        sessions: store.purgeSessions(new Date(Date.parse(now) - 86_400_000).toISOString()),
-        operations: store.purgeOperations(new Date(Date.parse(now) - opRetentionMs).toISOString()),
-      }));
+      const dayAgo = new Date(Date.parse(now) - DAY_MS).toISOString();
+      return store.transaction(() => {
+        const sessions = store.purgeSessions(dayAgo);
+        const families = store.purgeFamilies(dayAgo);
+        const operations = store.purgeOperations(new Date(Date.parse(now) - opRetentionMs).toISOString());
+        // ADR-021: tombstones older than the retention period are purged; an ID-only marker remains.
+        const purged = store.purgeTombstones(new Date(Date.parse(now) - retentionDays * DAY_MS).toISOString());
+        const highest = new Map<HouseholdId, number>();
+        for (const p of purged) {
+          store.insertPurgedEvent({ id: p.id, householdId: p.householdId, purgedAt: now });
+          highest.set(p.householdId, Math.max(highest.get(p.householdId) ?? 0, p.seq));
+        }
+        for (const [hid, seq] of highest) {
+          const h = store.getHousehold(hid);
+          if (h && seq > (h.purgedSeq ?? 0)) store.updateHousehold({ ...h, purgedSeq: seq });
+        }
+        return { sessions, families, operations, tombstones: purged.length };
+      });
     },
 
     // ---- accounts --------------------------------------------------------------
 
     async signUp(input) {
       if (!isPlainObject(input)) return invalid('Account details are required');
-      const extra = Object.keys(input).filter((k) => !['email', 'password', 'displayName'].includes(k));
+      const extra = Object.keys(input).filter((k) => !['email', 'password', 'displayName', 'persist', 'deviceKey'].includes(k));
       if (extra.length > 0) return invalid('Account details contain unrecognized keys', extra.map((k) => ({ path: k, message: 'Unrecognized key' })));
+      const options = await sessionOptions(input);
+      if (!options.ok) return options;
       const issues: { path: string; message: string }[] = [];
       const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
       if (email.length > 254 || !EMAIL.test(email)) issues.push({ path: 'email', message: 'Enter a valid e-mail address' });
@@ -575,7 +693,7 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
           store.transaction(() => {
             const id = newId();
             store.insertUser({ id, email, displayName, initials: initialsOf(displayName), passwordHash, createdAt: clock() });
-            return issueSession(id);
+            return grantSession(id, options.value.persist, options.value.thumbprint);
           }),
         );
       } catch {
@@ -585,8 +703,10 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
 
     async signIn(input) {
       const fail = authFail('invalid_credentials', 'E-mail or password is incorrect');
-      if (!isPlainObject(input) || Object.keys(input).some((k) => k !== 'email' && k !== 'password')) return invalid('Sign-in details must be e-mail and password');
+      if (!isPlainObject(input) || Object.keys(input).some((k) => !['email', 'password', 'persist', 'deviceKey'].includes(k))) return invalid('Sign-in details must be e-mail and password');
       if (typeof input.email !== 'string' || typeof input.password !== 'string') return invalid('Sign-in details must be e-mail and password');
+      const options = await sessionOptions(input);
+      if (!options.ok) return options;
       // SL-SEC-003: over-long input is refused before normalising or hashing it.
       if (input.email.length > 254 * 4 || input.password.length > MAX_PASSWORD_LENGTH * 4) return fail;
       const email = input.email.trim().toLowerCase();
@@ -611,18 +731,109 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
         store.transaction(() => {
           const fresh = store.getUser(user.id);
           if (fresh && rehash) store.updateUser({ ...fresh, passwordHash: rehash });
-          return issueSession(user.id);
+          return grantSession(user.id, options.value.persist, options.value.thumbprint);
         }),
       );
     },
 
-    signOut(token) {
-      if (typeof token !== 'string' || token.length > 200) return authFail('invalid_token', 'Sign in again');
-      const hash = sha256(token);
-      const s = store.getSession(hash);
-      if (!s || s.revokedAt !== null || Date.parse(s.expiresAt) <= Date.parse(clock())) return authFail('invalid_token', 'Sign in again');
-      store.transaction(() => store.updateSession({ ...s, revokedAt: clock() }));
+    signOut(token, input) {
+      // ADR-020: sign-out ends this device's session family (every access and refresh token in it).
+      // The refresh token may be sent too, so a device whose access token expired can still sign out.
+      const now = clock();
+      const nowMs = Date.parse(now);
+      const refreshToken = isPlainObject(input) && typeof input.refreshToken === 'string' && REFRESH_TOKEN.test(input.refreshToken) ? input.refreshToken : null;
+      const s = typeof token === 'string' && token.length <= 200 ? store.getSession(sha256(token)) : undefined;
+      const accessOk = !!s && s.revokedAt === null && Date.parse(s.expiresAt) > nowMs;
+      const viaRefresh = refreshToken ? store.getRefreshToken(sha256(refreshToken)) : undefined;
+      const family = accessOk && s!.familyId ? store.getFamily(s!.familyId) : viaRefresh ? store.getFamily(viaRefresh.familyId) : undefined;
+      if (!accessOk && (!family || family.revokedAt !== null)) return authFail('invalid_token', 'Sign in again');
+      store.transaction(() => {
+        if (accessOk) store.updateSession({ ...s!, revokedAt: now });
+        if (family) revokeFamily(family, 'signed_out', now);
+      });
       return ok(null);
+    },
+
+    async refreshSession(input, context) {
+      const expired = (message = 'Sign in again'): Result<never> => err('unauthorized', message, { reason: 'session_expired' });
+      if (!isPlainObject(input) || Object.keys(input).some((k) => k !== 'refreshToken' && k !== 'proof')) return invalid('A refresh needs refreshToken and proof');
+      if (typeof input.refreshToken !== 'string' || !REFRESH_TOKEN.test(input.refreshToken) || typeof input.proof !== 'string') return invalid('A refresh needs refreshToken and proof');
+      const refreshToken = input.refreshToken;
+      const hash = sha256(refreshToken);
+      const known = store.getRefreshToken(hash);
+      const family = known ? store.getFamily(known.familyId) : undefined;
+      if (!known || !family) return expired();
+      const now = clock();
+      const nowMs = Date.parse(now);
+      if (family.revokedAt !== null) {
+        return family.revokedReason === 'membership_revoked' ? authFail('membership_revoked', 'Your access to this household has been removed') : expired();
+      }
+      if (nowMs >= Date.parse(family.idleExpiresAt) || nowMs >= Date.parse(family.absoluteExpiresAt)) return expired();
+      const maxAgeMs = policy.proofMaxAgeSeconds * 1000;
+      const maxFutureMs = policy.proofMaxFutureSeconds * 1000;
+      const check = await verifyRefreshProof(input.proof, {
+        thumbprint: family.deviceKeyThumbprint,
+        refreshToken,
+        path: typeof context?.path === 'string' ? context.path : REFRESH_PATH,
+        nowMs,
+        maxAgeMs,
+        maxFutureMs,
+      });
+      if (!check.ok && check.why === 'stale') {
+        // Clock skew, not theft: tell the device the server's time so it can correct and retry.
+        return err('unauthorized', 'This device’s clock is off; try again', { reason: 'proof_stale', current: { serverTime: now } });
+      }
+      if (!check.ok) {
+        // A refresh token presented without its device key (or with a forged or misbound proof): treat as stolen.
+        store.transaction(() => {
+          const f = store.getFamily(family.id);
+          if (f) revokeFamily(f, 'device_key_mismatch', now);
+        });
+        return err('unauthorized', 'Sign in again on this device', { reason: 'device_key_mismatch' });
+      }
+      if (proofReplay.seen(`${check.thumbprint}:${check.jti}`, check.iatMs + maxAgeMs + maxFutureMs, nowMs)) {
+        return err('unauthorized', 'This request was already used', { reason: 'proof_replayed' });
+      }
+      type Outcome = { kind: 'grant'; grant: AuthGrant } | { kind: 'rotated' } | { kind: 'reused' } | { kind: 'expired' } | { kind: 'membership_revoked' };
+      const outcome = store.transaction((): Outcome => {
+        const cur = store.getRefreshToken(hash);
+        const f = cur ? store.getFamily(cur.familyId) : undefined;
+        if (!cur || !f) return { kind: 'expired' };
+        if (f.revokedAt !== null) return f.revokedReason === 'membership_revoked' ? { kind: 'membership_revoked' } : { kind: 'expired' };
+        if (cur.usedAt !== null) {
+          // Already exchanged. With this device's key and moments ago: two tabs raced. Otherwise: reuse, end the family.
+          if (nowMs - Date.parse(cur.usedAt) <= policy.refreshGraceSeconds * 1000) return { kind: 'rotated' };
+          revokeFamily(f, 'refresh_reuse', now);
+          return { kind: 'reused' };
+        }
+        store.updateRefreshToken({ ...cur, usedAt: now });
+        const next = newRefreshToken();
+        store.insertRefreshToken({ tokenHash: sha256(next), familyId: f.id, generation: cur.generation + 1, createdAt: now, usedAt: null });
+        const idle = minInstant(later(f.persistent ? policy.persistentIdleDays * DAY_MS : policy.sessionIdleHours * HOUR_MS), f.absoluteExpiresAt);
+        const updated = { ...f, lastUsedAt: now, idleExpiresAt: idle };
+        store.updateFamily(updated);
+        const access = issueAccess(f.userId, updated);
+        return {
+          kind: 'grant',
+          grant: {
+            token: access.token,
+            session: { userId: f.userId, expiresAt: access.expiresAt, persistent: f.persistent, renewableUntil: idle },
+            refresh: { token: next, renewableUntil: idle, persistent: f.persistent },
+            serverTime: now,
+          },
+        };
+      });
+      switch (outcome.kind) {
+        case 'grant':
+          return ok(outcome.grant);
+        case 'rotated':
+          return err('conflict', 'This sign-in was just renewed elsewhere on this device; use the new one', { reason: 'refresh_rotated' });
+        case 'membership_revoked':
+          return authFail('membership_revoked', 'Your access to this household has been removed');
+        case 'reused':
+        case 'expired':
+          return expired();
+      }
     },
 
     getAccount(token) {
@@ -887,6 +1098,8 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
         const now = clock();
         const me = store.listMembers(household.id).find((m) => m.userId === who.value.user.id)!;
         store.updateMember({ ...me, revokedAt: now });
+        // ADR-020: leaving ends the leaver's session families (access tokens run out shortly and report the change).
+        for (const f of store.listFamiliesOfUser(me.userId)) revokeFamily(f, 'membership_revoked', now);
         for (const inv of store.listInvites(household.id)) if (!inv.usedAt && !inv.revokedAt) store.updateInvite({ ...inv, revokedAt: now });
         changed.add(household.id);
         return ok(null);
@@ -899,7 +1112,10 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
       const partner = actor.value.members.find((m) => m.userId !== actor.value.user.id && m.revokedAt === null);
       if (!partner) return err('not_found', 'There is no partner to remove');
       return atomic(() => {
-        store.updateMember({ ...partner, revokedAt: clock() });
+        const now = clock();
+        store.updateMember({ ...partner, revokedAt: now });
+        // ADR-020: removal ends every session family of the removed partner.
+        for (const f of store.listFamiliesOfUser(partner.userId)) revokeFamily(f, 'membership_revoked', now);
         changed.add(actor.value.household.id);
         return ok(null);
       });
