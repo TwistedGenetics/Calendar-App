@@ -348,6 +348,7 @@ function buildBatch(doc: OcrDocument, pageKind: PageKind, fingerprint: string, t
         const date: FieldEvidence<LocalDate> = { value: col.date, confidence: col.date ? Math.round(col.confidence * 1000) / 1000 : 0 };
         if (col.evidence) date.evidence = col.evidence;
         if (col.note) date.note = col.note;
+        if (col.date) date.source = col.source ?? 'printed';
         if (r.kind === 'unknown' && !r.suspicious) {
           if (r.unknownCode) unknownCodes.add(r.unknownCode);
           else unknownUnquoted++;
@@ -411,6 +412,7 @@ function buildBatch(doc: OcrDocument, pageKind: PageKind, fingerprint: string, t
         confidence: Math.round(first.score * Math.min(...first.row.labelWords.map((w) => w.conf)) * 1000) / 1000,
         evidence: { bbox: evidenceBox(first.row.labelWords), text: evidenceText(first.row.label) },
         note: HOW_NOTE[first.how],
+        source: 'printed',
       }
     : { value: null, confidence: 0, note: 'Your row was not found.' };
 

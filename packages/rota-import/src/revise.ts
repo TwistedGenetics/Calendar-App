@@ -20,6 +20,7 @@ const BY_USER = 'Entered by you.';
 function userField<T>(old: FieldEvidence<T>, value: T | null): FieldEvidence<T> {
   const f: FieldEvidence<T> = { value, confidence: value === null ? 0 : 1, note: BY_USER };
   if (old.evidence) f.evidence = old.evidence;
+  if (value !== null) f.source = 'user';
   return f;
 }
 
@@ -50,11 +51,11 @@ export function reviseDraft(batch: DraftBatch, template: RotaTemplate, draftId: 
       s.kind = def.kind;
       if (def.kind === 'shift') {
         const fromTemplate = (v: LocalTime | undefined): FieldEvidence<LocalTime> =>
-          v ? { value: v, confidence: 1, note: `From your template for ${def.code}.` } : { value: null, confidence: 0, note: `No time in your template for ${def.code}.` };
+          v ? { value: v, confidence: 1, note: `From your template for ${def.code}.`, source: 'template' } : { value: null, confidence: 0, note: `No time in your template for ${def.code}.` };
         if (!('start' in changes) && s.start.value === null) s.start = fromTemplate(def.start);
         if (!('end' in changes) && s.end.value === null) s.end = fromTemplate(def.end);
         if (!('breakMinutes' in changes) && s.breakMinutes.value === null && def.breakMinutes !== undefined) {
-          s.breakMinutes = { value: def.breakMinutes, confidence: 1, note: 'From your template.' };
+          s.breakMinutes = { value: def.breakMinutes, confidence: 1, note: 'From your template.', source: 'template' };
         }
       } else {
         s.start = { value: null, confidence: 0 };

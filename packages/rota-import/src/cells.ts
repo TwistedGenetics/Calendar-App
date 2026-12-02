@@ -31,10 +31,14 @@ export interface CellReading {
 
 const round = (n: number) => Math.round(Math.max(0, Math.min(1, n)) * 1000) / 1000;
 
-export function evidence<T>(value: T | null, confidence: number, words?: Word[], note?: string): FieldEvidence<T> {
+export type ValueSource = NonNullable<FieldEvidence<unknown>['source']>;
+
+/** A field reading. `source` (v0.3) says where a non-null value came from; null values have none. */
+export function evidence<T>(value: T | null, confidence: number, words?: Word[], note?: string, source?: ValueSource): FieldEvidence<T> {
   const f: FieldEvidence<T> = { value, confidence: value === null && !words?.length ? 0 : round(confidence) };
   if (words && words.length) f.evidence = { bbox: evidenceBox(words), text: evidenceText(words.map((w) => w.text).join(' ')) };
   if (note) f.note = note.slice(0, 300);
+  if (value !== null && source) f.source = source;
   return f;
 }
 
@@ -294,12 +298,12 @@ export function interpretCell(words: Word[], template: RotaTemplate, thresholds:
     if (conf < thresholds.unreadable) return evidence<LocalTime>(null, conf, range.piece.words, 'Too unclear to read. Enter the time.');
     const notes = ['Printed on the rota.'];
     if (conf < thresholds.low) notes.push('Low recognition confidence; check against the source.');
-    return evidence(fmt(minutes), conf, range.piece.words, notes.join(' '));
+    return evidence(fmt(minutes), conf, range.piece.words, notes.join(' '), 'printed');
   };
 
   const breakField = (def: ShiftCodeDef | null): FieldEvidence<number> => {
-    if (brk) return evidence(brk.minutes, minConf(brk.piece.words), brk.piece.words, 'Printed on the rota.');
-    if (def?.breakMinutes !== undefined) return evidence(def.breakMinutes, 1, undefined, 'From your template.');
+    if (brk) return evidence(brk.minutes, minConf(brk.piece.words), brk.piece.words, 'Printed on the rota.', 'printed');
+    if (def?.breakMinutes !== undefined) return evidence(def.breakMinutes, 1, undefined, 'From your template.', 'template');
     return evidence<number>(null, 0, undefined, 'No break on the rota or in your template.');
   };
 
@@ -310,7 +314,7 @@ export function interpretCell(words: Word[], template: RotaTemplate, thresholds:
     else if (hit && codeConf < thresholds.unreadable) code = evidence<string>(null, codeConf, hit.piece.words, 'Too unclear to read. Choose the code from the source.');
     else if (hit) {
       const notes = [hit.note, codeConf < thresholds.low ? 'Low recognition confidence; check against the source.' : undefined, ...extraNotes].filter(Boolean);
-      code = evidence(hit.def.code, codeConf, hit.piece.words, notes.join(' ') || undefined);
+      code = evidence(hit.def.code, codeConf, hit.piece.words, notes.join(' ') || undefined, 'printed');
     } else code = evidence<string>(null, 0, unknown.flatMap((p) => p.words), 'Shift code missing.');
     // An unreadable code says nothing about what kind of day it is; a times-only cell is a shift.
     const effectiveKind: ReadingKind = code.value === null && (hit !== null || kind !== 'shift') ? 'unknown' : kind;
@@ -332,8 +336,8 @@ export function interpretCell(words: Word[], template: RotaTemplate, thresholds:
         end = start;
       } else if (hit && hit.def.kind === 'shift') {
         const tconf = code.value === null ? 0 : code.confidence;
-        start = hit.def.start ? evidence(hit.def.start, tconf, undefined, `From your template for ${hit.def.code}.`) : evidence<LocalTime>(null, 0, undefined, `No start time on the rota or in your template for ${hit.def.code}.`);
-        end = hit.def.end ? evidence(hit.def.end, tconf, undefined, `From your template for ${hit.def.code}.`) : evidence<LocalTime>(null, 0, undefined, `No end time on the rota or in your template for ${hit.def.code}.`);
+        start = hit.def.start ? evidence(hit.def.start, tconf, undefined, `From your template for ${hit.def.code}.`, 'template') : evidence<LocalTime>(null, 0, undefined, `No start time on the rota or in your template for ${hit.def.code}.`);
+        end = hit.def.end ? evidence(hit.def.end, tconf, undefined, `From your template for ${hit.def.code}.`, 'template') : evidence<LocalTime>(null, 0, undefined, `No end time on the rota or in your template for ${hit.def.code}.`);
         if (code.value === null) {
           start = nullTime;
           end = nullTime;
@@ -390,7 +394,7 @@ export function interpretCell(words: Word[], template: RotaTemplate, thresholds:
       const matches = template.codes.filter((c) => c.kind === 'shift' && r.start !== null && r.end !== null && c.start === fmt(r.start) && c.end === fmt(r.end));
       if (matches.length === 1) {
         const def = matches[0]!;
-        const reading = build('shift', null, r, evidence(def.code, 0.7 * minConf(r.piece.words), r.piece.words, `No code printed; times match ${def.code} in your template.`));
+        const reading = build('shift', null, r, evidence(def.code, 0.7 * minConf(r.piece.words), r.piece.words, `No code printed; times match ${def.code} in your template.`, 'inferred'));
         reading.breakMinutes = breakField(def);
         return reading;
       }

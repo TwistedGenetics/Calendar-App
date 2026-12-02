@@ -16,6 +16,8 @@ export interface Column {
   evidence?: { bbox: BoundingBox; text: string };
   note?: string;
   placeholder: boolean;
+  /** Where a known date came from (v0.3 FieldEvidence.source). */
+  source?: 'printed' | 'inferred';
 }
 
 export interface TableRow {
@@ -161,6 +163,7 @@ export function analyseLayout(allWords: Word[], opts: LayoutOptions): Layout {
         placeholder: false,
       };
       if (r.note) col.note = r.note;
+      if (r.date) col.source = r.source ?? 'printed';
       if (!r.date && !r.note) col.note = 'Header date unreadable';
       return col;
     });
@@ -289,7 +292,7 @@ export function analyseLayout(allWords: Word[], opts: LayoutOptions): Layout {
           const wd = weekdayAt(c.cx);
           if (!ok || wd === null) return { cx: c.cx, date: null, confidence: 0, note: 'Date unclear for this week. Enter the date from the source.', placeholder: c.placeholder };
           const date = addDays(start!, (wd - weekdayOf(start!) + 7) % 7);
-          const col: Column = { cx: c.cx, date, confidence: a.y !== undefined || context?.year !== undefined ? 0.95 : 0.8, evidence: { bbox: evidenceBox(r.labelWords), text: evidenceText(r.label) }, placeholder: false };
+          const col: Column = { cx: c.cx, date, confidence: a.y !== undefined || context?.year !== undefined ? 0.95 : 0.8, evidence: { bbox: evidenceBox(r.labelWords), text: evidenceText(r.label) }, placeholder: false, source: 'inferred' };
           if (a.y === undefined && context?.year === undefined) col.note = 'Year not printed; taken as the nearest matching year';
           return col;
         });

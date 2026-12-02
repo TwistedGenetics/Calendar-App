@@ -10,6 +10,8 @@ import { cleanText, looksSuspicious, normaliseKey } from './text';
 
 const keyOf = (s: string) => normaliseKey(s).replace(/ /g, '');
 const BY_USER = 'Entered by you.';
+/** v0.3: FieldEvidence.source; the note is kept for batches revised before v0.3. */
+const byUser = (f: { source?: string; note?: string }) => f.source === 'user' || f.note === BY_USER;
 
 export interface LearnInput {
   template: RotaTemplate;
@@ -49,7 +51,7 @@ export function learnFromConfirmedImport(input: LearnInput): TemplateSuggestion[
   const mapped = new Map<string, Set<string>>();
   const firstEvidence = new Map<string, DraftShift['code']['evidence']>();
   for (const s of confirmed.shifts) {
-    if (excluded.has(s.draftId) || s.code.note !== BY_USER || s.code.value === null) continue;
+    if (excluded.has(s.draftId) || !byUser(s.code) || s.code.value === null) continue;
     const old = before.get(s.draftId);
     const printed = old?.code.value === null ? old.code.evidence?.text : undefined;
     if (!printed || !/^[A-Za-z0-9/]{1,8}$/.test(printed)) continue;
@@ -71,7 +73,7 @@ export function learnFromConfirmedImport(input: LearnInput): TemplateSuggestion[
   const times = new Map<string, Map<string, number>>();
   for (const s of confirmed.shifts) {
     if (excluded.has(s.draftId) || s.kind !== 'shift' || !s.code.value || !s.start.value || !s.end.value) continue;
-    if (s.start.note !== BY_USER || s.end.note !== BY_USER) continue;
+    if (!byUser(s.start) || !byUser(s.end)) continue;
     const k = `${s.start.value}-${s.end.value}`;
     const m = times.get(s.code.value) ?? new Map<string, number>();
     m.set(k, (m.get(k) ?? 0) + 1);

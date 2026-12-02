@@ -254,6 +254,12 @@ export interface ResolvedColumnDate {
   /** 0..1, before OCR confidence is applied. */
   confidence: number;
   note?: string;
+  /**
+   * v0.3 FieldEvidence.source for a resolved date: 'printed' when the day and month are printed in
+   * the header (or its title) and nothing was assumed; 'inferred' when a year, month or order was
+   * assumed, or the date was worked out from a week-commencing line and weekdays.
+   */
+  source?: 'printed' | 'inferred';
 }
 
 export interface ResolvedHeader {
@@ -371,13 +377,13 @@ export function resolveHeaderDates(cells: HeaderCell[], context: DateContext | n
       if (date) {
         const shift = (norm[0]!.weekday! - weekdayOf(date) + 7) % 7;
         date = addDays(date, shift);
-        out[0] = { date, confidence: a.y !== undefined ? 0.9 * base : 0.7 * base, note: 'Date from the week-commencing line' };
+        out[0] = { date, confidence: a.y !== undefined ? 0.9 * base : 0.7 * base, note: 'Date from the week-commencing line', source: 'inferred' };
         for (let i = 1; i < n; i++) {
           const wd = norm[i]!.weekday;
           const prev = out[i - 1]!.date;
           if (wd === null || prev === null) continue;
           const step = (wd - weekdayOf(prev) + 7) % 7 || 7;
-          out[i] = { date: addDays(prev, step), confidence: out[0]!.confidence, note: 'Date from the week-commencing line' };
+          out[i] = { date: addDays(prev, step), confidence: out[0]!.confidence, note: 'Date from the week-commencing line', source: 'inferred' };
         }
         return { columns: out, warnings: withRollover(out, warnings) };
       }
@@ -483,7 +489,8 @@ export function resolveHeaderDates(cells: HeaderCell[], context: DateContext | n
   }
 
   // 4. Walk forwards and backwards from the starting column.
-  out[first.i] = { date: start, confidence: conf * base, ...(note ? { note } : {}) };
+  const source = note || base < 1 ? 'inferred' : 'printed';
+  out[first.i] = { date: start, confidence: conf * base, ...(note ? { note } : {}), source };
   let last = start;
   let lastIdx = first.i;
   for (let i = first.i + 1; i < n; i++) {
@@ -491,7 +498,7 @@ export function resolveHeaderDates(cells: HeaderCell[], context: DateContext | n
     if (c.day === null) continue;
     const next = stepTo(last, c.day, c.month, 1, maxDaysBetween(norm[lastIdx]!, c));
     if (next) {
-      out[i] = { date: next, confidence: conf * base, ...(note ? { note } : {}) };
+      out[i] = { date: next, confidence: conf * base, ...(note ? { note } : {}), source };
       last = next;
       lastIdx = i;
     } else {
@@ -505,7 +512,7 @@ export function resolveHeaderDates(cells: HeaderCell[], context: DateContext | n
     if (c.day === null) continue;
     const prev = stepTo(last, c.day, c.month, -1, maxDaysBetween(c, norm[lastIdx]!));
     if (prev) {
-      out[i] = { date: prev, confidence: conf * base };
+      out[i] = { date: prev, confidence: conf * base, source };
       last = prev;
       lastIdx = i;
     }
