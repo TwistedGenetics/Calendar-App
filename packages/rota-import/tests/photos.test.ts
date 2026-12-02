@@ -1,10 +1,10 @@
 // Synthetic photographed rotas end to end: Chrome renders the rota on a desk (rotation,
-// perspective, blur, lighting, shadow, noise, JPEG), the adapter decodes, preprocesses
-// and reads it with Tesseract. Never real photos. Skips without Chrome or tesseract.
+// perspective, blur, lighting, shadow, noise), the adapter decodes, preprocesses and
+// reads it with the Tesseract CLI. Never real photos. Chrome and tesseract are mandatory
+// tools (see helpers/tools.ts). Photos are PNG here so no optional JPEG decoder is needed;
+// JPEG goes through the real browser decoder in browser.test.ts.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import type { Browser } from 'playwright';
 import { FIXTURE_NOW, IDS } from '@synclife/contracts/fixtures';
 import { PHOTO_PRESETS } from '../fixtures/photo';
 import { PROMPT_INJECTION, SAM_TEMPLATE } from '../fixtures/rotas';
@@ -12,31 +12,24 @@ import { createRotaAdapter } from '../src/index';
 import { createNodeImageDecoder, TesseractCliOcrEngine } from '../src/node/index';
 import { BENCH_FORMATS } from '../bench/formats';
 import { score } from '../bench/metrics';
-import { launchBrowser, renderPhoto } from '../bench/render';
+import { renderPhoto } from '../bench/render';
+import { TESSERACT_BINARY } from '../bench/environment';
 import { encodePng } from '../src/image/index';
+import { chrome, closeChrome, needTools } from './helpers/tools';
 
-const hasTesseract = spawnSync('tesseract', ['--version'], { stdio: 'ignore' }).status === 0;
-let browser: Browser | null | undefined;
-const chrome = async () => (browser === undefined ? (browser = await launchBrowser()) : browser);
-after(async () => {
-  if (browser) await browser.close();
-});
+after(closeChrome);
 
 const ctx = { calendarId: IDS.samWork, now: FIXTURE_NOW };
-const photoAdapter = () => createRotaAdapter({ ocrEngine: new TesseractCliOcrEngine(), imageDecoder: createNodeImageDecoder() });
+const photoAdapter = () => createRotaAdapter({ ocrEngine: new TesseractCliOcrEngine({ binary: TESSERACT_BINARY }), imageDecoder: createNodeImageDecoder() });
 const COLLEAGUES = /ALEX|PRIYA|JORDAN|CASEY|RILEY/;
 
-test('a photographed rota (rotated, tilted, shadowed, noisy JPEG) is straightened and read with no wrong values', async (t) => {
-  const b = await chrome();
-  if (!b || !hasTesseract) return t.skip('Chrome or tesseract not available');
+test('a photographed rota (rotated, tilted, shadowed, noisy) is straightened and read with no wrong values', async (t) => {
+  if (!(await needTools(t, 'chrome', 'tesseract'))) return;
+  const b = (await chrome())!;
   const format = BENCH_FORMATS.find((f) => f.name === 'B-weekly-blocks-rollover')!;
-  const photo = await renderPhoto(b, format.spec, format.style, PHOTO_PRESETS.moderate, 1.5, 80);
-  const r = await photoAdapter().extractDetailed({ kind: 'image', name: 'photo.jpg', mimeType: 'image/jpeg', bytes: photo.bytes }, SAM_TEMPLATE, ctx);
-  if (!r.ok) {
-    // JPEG decoding in Node needs sharp; without it the error is typed.
-    assert.equal(r.error.code, 'invalid');
-    return t.skip('sharp not available for JPEG decoding');
-  }
+  const photo = await renderPhoto(b, format.spec, format.style, PHOTO_PRESETS.moderate, 1.5);
+  const r = await photoAdapter().extractDetailed({ kind: 'image', name: 'photo.png', mimeType: 'image/png', bytes: photo.bytes }, SAM_TEMPLATE, ctx);
+  assert.ok(r.ok, JSON.stringify(!r.ok && r.error));
   const s = score(r.value.batch, format.truth);
   assert.equal(s.wrongValues, 0, JSON.stringify(s.wrong));
   assert.ok(s.exactEntries >= 18, `exact ${s.exactEntries}/21`);
@@ -47,8 +40,8 @@ test('a photographed rota (rotated, tilted, shadowed, noisy JPEG) is straightene
 });
 
 test('instruction-like text photographed in the rota is data only: flagged, blocking, never acted on', async (t) => {
-  const b = await chrome();
-  if (!b || !hasTesseract) return t.skip('Chrome or tesseract not available');
+  if (!(await needTools(t, 'chrome', 'tesseract'))) return;
+  const b = (await chrome())!;
   const photo = await renderPhoto(b, PROMPT_INJECTION.spec, { fontSize: 15 }, PHOTO_PRESETS.mild, 1.5);
   const a = photoAdapter();
   const r = await a.extract({ kind: 'image', name: 'photo.png', mimeType: 'image/png', bytes: photo.bytes }, SAM_TEMPLATE, ctx);
@@ -63,8 +56,8 @@ test('instruction-like text photographed in the rota is data only: flagged, bloc
 });
 
 test('an obscured cell (a coffee blot over one of the user\'s cells) is never filled in', async (t) => {
-  const b = await chrome();
-  if (!b || !hasTesseract) return t.skip('Chrome or tesseract not available');
+  if (!(await needTools(t, 'chrome', 'tesseract'))) return;
+  const b = (await chrome())!;
   const format = BENCH_FORMATS.find((f) => f.name === 'A-grid-two-week')!;
   // Sam's row is the third body row; cover Thursday 10 Dec (5th cell incl. the label).
   const blot = '#sheet table tr:nth-of-type(5) td:nth-of-type(5){background:radial-gradient(circle,#4a3320 0 70%,#7a5a3a 71%,transparent 85%);color:#4a3320}';
@@ -78,7 +71,7 @@ test('an obscured cell (a coffee blot over one of the user\'s cells) is never fi
   assert.ok(s.exactEntries >= 11, `the other cells are still read (${s.exactEntries}/14)`);
 });
 
-test('malformed and hostile images through the photo pipeline are typed errors', async () => {
+test('malformed and hostile images through the photo pipeline are typed errors', async (t) => {
   const a = photoAdapter();
   const run = (bytes: Uint8Array, mimeType: string) => a.extract({ kind: 'image', name: 'x', mimeType, bytes }, SAM_TEMPLATE, ctx);
   // A PNG whose header claims 60000 x 60000 pixels is refused before decoding.
@@ -94,12 +87,11 @@ test('malformed and hostile images through the photo pipeline are typed errors',
   // Declared type does not match the bytes.
   const r3 = await run(small, 'image/jpeg');
   assert.ok(!r3.ok && /does not match/.test(r3.error.message));
-  // A blank (valid) image reads as nothing, not as shifts.
   const blank = encodePng({ width: 400, height: 300, data: new Uint8Array(400 * 300).fill(250) });
+  // A blank (valid) image reads as nothing, not as shifts (needs the OCR engine).
+  if (!(await needTools(t, 'tesseract'))) return;
   const r4 = await run(blank, 'image/png');
-  if (hasTesseract) {
-    assert.ok(r4.ok);
-    assert.deepEqual(r4.value.shifts, []);
-    assert.equal(r4.value.dateRange, null);
-  }
+  assert.ok(r4.ok);
+  assert.deepEqual(r4.value.shifts, []);
+  assert.equal(r4.value.dateRange, null);
 });

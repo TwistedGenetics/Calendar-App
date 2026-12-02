@@ -1,14 +1,13 @@
 // OCR engines: the vendored WebAssembly Tesseract (integrity checks, in-thread engine,
 // worker protocol with a simulated worker), the shared TSV parser, and the photo path
-// through preprocessing. Tests that need Chrome (to render synthetic images) skip when
-// it is not installed.
+// through preprocessing. Tests that need Chrome or the vendored engine use needTools():
+// they fail in required mode (SYNCLIFE_REQUIRE_OCR_TOOLS=1) and skip with a reason otherwise.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import type { Browser } from 'playwright';
 import { FIXTURE_NOW, IDS } from '@synclife/contracts/fixtures';
 import {
   createRotaAdapter,
@@ -28,22 +27,17 @@ import type { FromWorker, ToWorker } from '../src/engines/worker-protocol';
 import { SAM_TEMPLATE } from '../fixtures/rotas';
 import { BENCH_FORMATS } from '../bench/formats';
 import { score } from '../bench/metrics';
-import { launchBrowser, renderScreen } from '../bench/render';
+import { renderScreen } from '../bench/render';
+import { chrome, closeChrome, needTools } from './helpers/tools';
 
 const require = createRequire(import.meta.url);
 const vendor = (name: string) => new Uint8Array(readFileSync(join(VENDOR_DIR, name)));
 const factory = () => require(join(VENDOR_DIR, 'tesseract-core-simd-lstm.js')) as TesseractCoreFactory;
 
-let browser: Browser | null | undefined;
-async function chrome(): Promise<Browser | null> {
-  if (browser === undefined) browser = await launchBrowser();
-  return browser;
-}
-after(async () => {
-  if (browser) await browser.close();
-});
+after(closeChrome);
 
-test('vendored files match the pinned SHA-256 manifest', () => {
+test('vendored files match the pinned SHA-256 manifest', async (t) => {
+  if (!(await needTools(t, 'wasm'))) return;
   for (const [name, sha] of Object.entries(VENDORED_TESSERACT.files)) {
     assert.equal(createHash('sha256').update(vendor(name)).digest('hex'), sha, name);
   }
@@ -52,7 +46,8 @@ test('vendored files match the pinned SHA-256 manifest', () => {
   assert.match(readFileSync(join(VENDOR_DIR, 'eng.traineddata.COPYRIGHT'), 'utf8'), /License: Apache-2\.0/);
 });
 
-test('the WebAssembly session refuses tampered engine or language files', async () => {
+test('the WebAssembly session refuses tampered engine or language files', async (t) => {
+  if (!(await needTools(t, 'wasm'))) return;
   const wasm = vendor('tesseract-core-simd-lstm.wasm');
   const lang = vendor('eng.traineddata');
   const badWasm = wasm.slice();
@@ -130,7 +125,8 @@ function simulatedWorker(onImport?: (url: string) => void): WorkerLike & { termi
   return w;
 }
 
-test('worker protocol: a CDN core URL is refused before anything is loaded', async () => {
+test('worker protocol: a CDN core URL is refused before anything is loaded', async (t) => {
+  if (!(await needTools(t, 'wasm'))) return;
   const imported: string[] = [];
   const engine = createTesseractWorkerEngine({
     createWorker: () => simulatedWorker((u) => imported.push(u)),
@@ -149,8 +145,8 @@ async function extractWith(engine: OcrEngine, png: Uint8Array, preprocess: boole
 }
 
 test('WebAssembly engine through the worker protocol reads a synthetic rota end to end (preprocessed)', async (t) => {
-  const b = await chrome();
-  if (!b) return t.skip('Chrome not available');
+  if (!(await needTools(t, 'chrome', 'wasm'))) return;
+  const b = (await chrome())!;
   const format = BENCH_FORMATS.find((f) => f.name === 'A-grid-two-week')!;
   const shot = await renderScreen(b, format.spec, format.style, 1);
   const worker = simulatedWorker();
@@ -172,8 +168,8 @@ test('WebAssembly engine through the worker protocol reads a synthetic rota end 
 });
 
 test('in-thread WebAssembly engine: raw image bytes and preprocessed pixels', async (t) => {
-  const b = await chrome();
-  if (!b) return t.skip('Chrome not available');
+  if (!(await needTools(t, 'chrome', 'wasm'))) return;
+  const b = (await chrome())!;
   const format = BENCH_FORMATS.find((f) => f.name === 'C-dense-compact-times')!;
   const shot = await renderScreen(b, format.spec, format.style, 1);
   const engine = createNodeTesseractWasmEngine();

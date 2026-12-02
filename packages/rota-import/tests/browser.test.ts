@@ -1,14 +1,13 @@
 // The in-app OCR path in Chrome: canvas decoder -> preprocessing -> WebAssembly Tesseract
 // in a Web Worker -> extract, on a page served under a strict Content-Security-Policy
 // (no 'unsafe-eval'; only 'wasm-unsafe-eval'), with every request answered from local
-// files and any other request refused. Skips when Chrome is not installed.
+// files and any other request refused. Chrome and the vendored engine are mandatory tools.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import type { Browser } from 'playwright';
 import { FIXTURE_NOW, IDS } from '@synclife/contracts/fixtures';
 import type { DraftBatch } from '@synclife/contracts';
 import { PHOTO_PRESETS } from '../fixtures/photo';
@@ -16,20 +15,18 @@ import { SAM_TEMPLATE } from '../fixtures/rotas';
 import { VENDORED_TESSERACT } from '../src/index';
 import { BENCH_FORMATS } from '../bench/formats';
 import { score } from '../bench/metrics';
-import { launchBrowser, renderPhoto } from '../bench/render';
+import { renderPhoto } from '../bench/render';
+import { chrome, closeChrome, needTools } from './helpers/tools';
 import { bundleWorker, VENDOR } from '../scripts/bundle-worker';
 
 const here = dirname(fileURLToPath(import.meta.url));
-let browser: Browser | null | undefined;
-after(async () => {
-  if (browser) await browser.close();
-});
+after(closeChrome);
 
 const CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' blob: data:";
 
 test('Chrome: photo -> canvas decode -> preprocessing -> WebAssembly OCR in a worker -> DraftBatch, under a strict CSP', async (t) => {
-  browser ??= await launchBrowser();
-  if (!browser) return t.skip('Chrome not available');
+  if (!(await needTools(t, 'chrome', 'wasm'))) return;
+  const browser = (await chrome())!;
   const harness = (
     await build({ entryPoints: [join(here, 'browser', 'harness.ts')], bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent', tsconfig: join(here, '..', '..', '..', 'tsconfig.json') })
   ).outputFiles[0]!.text;
