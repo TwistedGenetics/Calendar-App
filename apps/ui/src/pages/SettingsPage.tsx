@@ -75,7 +75,7 @@ export function SettingsPage({ mobile }: { mobile?: boolean }) {
       <div className="page-header">
         <div>
           <h1 className="page-title">Settings</h1>
-          <p className="page-sub">Preferences on this device. Nothing here is synced in the prototype.</p>
+          <p className="page-sub">Preferences on this device. They aren’t synced to your partner.</p>
         </div>
       </div>
       <div className="page-pad">
@@ -134,7 +134,7 @@ export function SettingsPage({ mobile }: { mobile?: boolean }) {
             <Row label="Time format">
               <span className="badge">24-hour</span>
             </Row>
-            <Row label="Time zone" desc="Daylight-saving changes are handled in Phase 2.">
+            <Row label="Time zone" desc="Times follow daylight-saving changes automatically.">
               <span className="badge">Europe/London</span>
             </Row>
           </Group>

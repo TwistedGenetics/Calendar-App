@@ -66,7 +66,7 @@
       "platform": "desktop",
       "theme": "night",
       "pixels": "1440x900",
-      "sha256": "4715858c4a873b15e12060bffcf462de54dd557b311a7abab072847babf8cfb4"
+      "sha256": "cfed6ca139bfedecd48f9a6d4bd47192183c490d125d0cbbc431839eed780754"
     },
     {
       "file": "desktop-dark-10-rota-review.png",
@@ -80,14 +80,14 @@
       "platform": "desktop",
       "theme": "night",
       "pixels": "1440x900",
-      "sha256": "e6d534e44f2664d6eef6e93f7ba96a222de8d8ec092b3c9b509410f476663937"
+      "sha256": "109568c218f5b1ef167b853faf8ed3579795e864179900ae0b412a7e75ce7429"
     },
     {
       "file": "desktop-dark-12-calendars.png",
       "platform": "desktop",
       "theme": "night",
       "pixels": "1440x900",
-      "sha256": "040700a416949f824b147822d6a69810e999597e2be3da491c5c2840afbe63dc"
+      "sha256": "f33f2a74d68f60ec31114c0087525d0117175b711f8caea187fada703f6e61d3"
     },
     {
       "file": "desktop-dark-13-search.png",
@@ -101,7 +101,7 @@
       "platform": "desktop",
       "theme": "night",
       "pixels": "1440x900",
-      "sha256": "82abee4e58c33aca95b840cfcdf19a445784b48d73c56a93270b2163aa5bdda2"
+      "sha256": "33254de939b0b7e64db3f375c39ac0eba480f30d9e9d1935fdc681095664e1ff"
     },
     {
       "file": "desktop-dark-15-sync-offline.png",
@@ -115,7 +115,21 @@
       "platform": "desktop",
       "theme": "night",
       "pixels": "1440x900",
-      "sha256": "c6c9021e632bdca10b8260165cfb60e8d4138cb9d89bcb1be071098a63b079a7"
+      "sha256": "88db4d42f84ff373149ba2f98b65f0c7bf53de34f583e287aee1d06c8998e394"
+    },
+    {
+      "file": "desktop-dark-17-sign-in.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "4ace56362ca023bb246e3d100b6a78d950a0d883510b0bfbd67f4300a69b42a9"
+    },
+    {
+      "file": "desktop-dark-18-household.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "ac4a68655eadd3d1447e48d677ae0fa896b225df7ddd08976d91c178ec4a85ee"
     },
     {
       "file": "desktop-light-01-month.png",
@@ -178,7 +192,7 @@
       "platform": "desktop",
       "theme": "day",
       "pixels": "1440x900",
-      "sha256": "ca163f16bcc6c72ffb40c3b215b7a438b15caea3d61596264eb649dc70fe8f32"
+      "sha256": "3b0781baba3c559a1afcb9392af4dcd6236972ddcae403715b4757c194e6c2f5"
     },
     {
       "file": "desktop-light-10-rota-review.png",
@@ -192,14 +206,14 @@
       "platform": "desktop",
       "theme": "day",
       "pixels": "1440x900",
-      "sha256": "0e7559844137b6bbda9301715c17ab5d06bff9f1c5835b62cd8dfb64b6908566"
+      "sha256": "9193f02ef8ef4710a5d536be2020b50b507f40472c84d04e937eee90c3347300"
     },
     {
       "file": "desktop-light-12-calendars.png",
       "platform": "desktop",
       "theme": "day",
       "pixels": "1440x900",
-      "sha256": "d5fe358a9cdd064e651841dcc3ad2e3f72712c11afe5fe3cf8b176cd4196d81e"
+      "sha256": "feca56587ded9e1fcec9e9919507ed22edeea13c2dab949646a4d566ac18894c"
     },
     {
       "file": "desktop-light-13-search.png",
@@ -213,7 +227,14 @@
       "platform": "desktop",
       "theme": "day",
       "pixels": "1440x900",
-      "sha256": "57a000dbf0f323966ea1f66bf34b70fca28e8732df6489d05979d450367491fb"
+      "sha256": "fe6d06445e36bd39d8e28639524a948dd795a1157a5385a74c01d02be8df8c22"
+    },
+    {
+      "file": "desktop-light-17-sign-in.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "7cab0624adb3f9e3a79451c9b3c6e39f3159121c30bce9f73b27e608e7a7ce73"
     },
     {
       "file": "mobile-dark-01-welcome.png",
@@ -290,7 +311,14 @@
       "platform": "mobile",
       "theme": "night",
       "pixels": "780x1688",
-      "sha256": "096b12202d160fc2c735945671a4cce8c19bdab4f568bc4593c15bfd2a4c574c"
+      "sha256": "26676cde1ebc7bab2a5997bac46a63efcd9a0287208967feb0784dd0682d5005"
+    },
+    {
+      "file": "mobile-dark-12-sign-in.png",
+      "platform": "mobile",
+      "theme": "night",
+      "pixels": "780x1688",
+      "sha256": "d2fbb40c1853d8fa1451485d9787fd4c8dd7ff131f7916e1101ccb821062963d"
     },
     {
       "file": "mobile-light-01-welcome.png",
@@ -367,7 +395,14 @@
       "platform": "mobile",
       "theme": "day",
       "pixels": "780x1688",
-      "sha256": "1e3c6612f4412af8c46fd1e7cabee20f009f1706697d8a332cf9082f91f64bcd"
+      "sha256": "5302cad85ad83f1244fa744fb4cfc582016e39fdd869e8adee1f2f427ab4bf3f"
+    },
+    {
+      "file": "mobile-light-12-sign-in.png",
+      "platform": "mobile",
+      "theme": "day",
+      "pixels": "780x1688",
+      "sha256": "f9e2853e7254e919f05fdda5f6c52515080f38fa02f7b1b51cd1aba746598bc4"
     },
     {
       "file": "tablet-light-01-month.png",
@@ -375,6 +410,48 @@
       "theme": "day",
       "pixels": "1024x768",
       "sha256": "88dc3ebbaf4d4edee825d53e463c9062559e58a66ad32434c77754a690795392"
+    }
+  ],
+  "revisions": [
+    {
+      "at": "2026-12-02",
+      "by": "Lead developer (Claude), under the owner instruction of 2 Dec 00:36 (no further visual approval unless a significant design change)",
+      "sourceCommit": "feature/ui 0f7a005 (integration 98f894e)",
+      "reason": "Copy updated now that sync, sign-in and rota reading are real; new sign-in and household screens in the approved visual language. No layout, colour, type or component change.",
+      "replaced": [
+        "desktop-dark-09-rota-upload.png",
+        "desktop-dark-11-rota-review-blocked.png",
+        "desktop-dark-14-settings.png",
+        "desktop-dark-16-conflict.png",
+        "desktop-light-09-rota-upload.png",
+        "desktop-light-11-rota-review-blocked.png",
+        "desktop-light-12-calendars.png",
+        "desktop-light-14-settings.png",
+        "mobile-dark-11-settings.png",
+        "mobile-light-11-settings.png"
+      ],
+      "added": [
+        "desktop-dark-17-sign-in.png",
+        "desktop-dark-18-household.png",
+        "desktop-light-17-sign-in.png",
+        "mobile-dark-12-sign-in.png",
+        "mobile-light-12-sign-in.png"
+      ]
+    },
+    {
+      "at": "2026-12-02",
+      "by": "Lead developer (Claude), same owner instruction",
+      "sourceCommit": "integration (sprint 2 lead integration)",
+      "reason": "Copy only: Settings subtitle and time-zone line no longer describe a prototype; Calendars cards show the now-working \"Export calendar (.ics)\" control (existing outline button style) below the fold, reflowing the cards by about 1 px. No layout, colour, type or component change.",
+      "replaced": [
+        "desktop-dark-12-calendars.png",
+        "desktop-light-12-calendars.png",
+        "desktop-dark-14-settings.png",
+        "desktop-light-14-settings.png",
+        "mobile-dark-11-settings.png",
+        "mobile-light-11-settings.png"
+      ],
+      "added": []
     }
   ]
 }

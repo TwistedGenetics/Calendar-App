@@ -133,10 +133,10 @@ function EventDetails({ event: e, onClose }: { event: CalEvent; onClose: () => v
   const access = accessFor(cal, state.currentUser);
   const owner = cal.ownerId ? state.household.members[cal.ownerId] : null;
   const minutes = diffMinutes(e.start, e.end);
-  // Editing a whole repeating series is not offered in the prototype; single occurrences open read-only.
+  // Editing a whole repeating series is not offered yet; single occurrences open read-only.
   const writable = access !== 'viewer' && !e.recurring;
   const readOnlyReason = e.recurring
-    ? 'This is one occurrence of a repeating event. Repeating events can’t be changed in the prototype yet.'
+    ? 'This is one occurrence of a repeating event. Repeating events can’t be changed in this version yet.'
     : owner
       ? `${cal.name} belongs to ${owner.name}. Only ${owner.name} can change it.`
       : '';
@@ -392,7 +392,11 @@ function EventEditor({ draft, onClose }: { draft: EditorDraft; onClose: () => vo
           <span>Notes</span>
           <textarea className="textarea" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" />
         </label>
-        <p className="hint">Prototype: saved to an in-memory mock of the shared calendar for this browser session only, no account or server.</p>
+        <p className="hint">
+          {state.connection.mode === 'server'
+            ? 'Saved to your household’s shared calendar. Changes made offline sync when you reconnect.'
+            : 'Demo: saved to the synthetic household on this device. Nothing leaves this device.'}
+        </p>
       </div>
       <div className="sheet-foot">
         <button type="button" className="btn" onClick={onClose}>

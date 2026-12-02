@@ -248,7 +248,7 @@ function HouseholdCard() {
         <div className="notice" role="note">
           <LuShieldCheck aria-hidden="true" />
           <span>
-            A household is exactly two people. Pairing uses a single-use, expiring invite, and access is enforced on the server, not just in this screen. Sign-in, invites and revoking access arrive in Phase 3; this prototype has no accounts.
+            A household is exactly two people. Pairing uses a single-use, expiring invite, and access is enforced on the server, not just in this screen. Manage invites and access in Settings › Account and household.
           </span>
         </div>
       </div>
