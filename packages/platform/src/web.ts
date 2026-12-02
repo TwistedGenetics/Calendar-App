@@ -100,6 +100,8 @@ function createWebNotifications(env: WebEnvironment): NotificationService {
     return 'prompt';
   };
   return {
+    // Web reminders are in-page timers: they fire only while the page is open.
+    deliversWhenClosed: false,
     async permission() {
       return current();
     },

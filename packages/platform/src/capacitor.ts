@@ -165,6 +165,8 @@ function mapDisplayPermission(state: string): 'granted' | 'denied' | 'prompt' {
 function createNativeNotifications(plugin: CapacitorLocalNotificationsPlugin, now: () => number): NotificationService {
   const permission = async () => mapDisplayPermission((await plugin.checkPermissions()).display);
   return {
+    // Scheduled with the OS (UNUserNotificationCenter / AlarmManager): delivered while the app is closed.
+    deliversWhenClosed: true,
     permission,
     async requestPermission() {
       const current = await permission();
