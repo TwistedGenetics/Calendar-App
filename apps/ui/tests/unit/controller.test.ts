@@ -237,17 +237,25 @@ test('Simulate conflict (Settings > Prototype) opens the dialog with both revisi
   assert.ok(stored.notes === undefined && stored.revision === 2, 'my queued edit was never written');
 });
 
-test('calendar rename goes through RepositoryAdapterV2.updateCalendar; until sync provides it, nothing changes and the user is told', async () => {
+test('calendar rename goes through RepositoryAdapterV2.updateCalendar: owners only, online only, and it syncs to the partner', async () => {
   const h = await createHarness();
   const repo = h.controller.repo()!;
-  assert.equal(repo.supports.calendarUpdates, false, 'today’s @synclife/sync client has no updateCalendar (Stream C is adding it)');
-  assert.equal(await h.commands.renameCalendar('jamie-work', '  Jamie Office  '), false);
-  assert.equal(h.state.calendars['jamie-work'].name, 'Jamie Work');
+  assert.equal(repo.supports.calendarUpdates, true, '@synclife/sync provides updateCalendar');
+  assert.equal(await h.commands.renameCalendar('jamie-work', '  Jamie Office  '), true);
+  assert.equal(h.state.calendars['jamie-work'].name, 'Jamie Office', 'trimmed and stored');
+  assert.equal(await h.commands.renameCalendar('sam-work', 'Not mine'), false, 'Jamie cannot rename Sam’s calendar');
+  assert.equal(h.state.calendars['sam-work'].name, 'Sam Work');
   assert.equal(h.state.toast?.tone, 'error');
-  assert.match(h.state.toast!.message, /isn’t available with this connection yet/);
+  await h.commands.setOnline(false);
+  assert.equal(await h.commands.renameCalendar('family', 'Home'), false, 'renaming needs the server');
+  assert.equal(h.state.calendars.family.name, 'Family');
+  await h.commands.setOnline(true);
+  await h.commands.viewAs('sam');
+  assert.equal(h.state.calendars['jamie-work'].name, 'Jamie Office', 'Sam’s device sees the new name');
   h.dispatch({ type: 'setCalendarColour', id: 'family', colour: '#e2a336' });
   await h.commands.resetDemo();
   assert.equal(h.state.calendars.family.colour, '#32B99B', 'reset restores default colours');
+  assert.equal(h.state.calendars['jamie-work'].name, 'Jamie Work', 'reset restores the seeded names');
   assert.equal(h.state.account.status, 'ready', 'reset signs in to a fresh demo household');
 });
 

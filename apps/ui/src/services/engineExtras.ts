@@ -1,15 +1,16 @@
-// Optional calendar-engine functions Stream B is adding (sprint 2). The UI feature-
-// detects them so it compiles and works against today's @synclife/calendar-engine;
-// when they appear, Together Time and calendar export switch over automatically.
+// Together Time ranking and calendar export, from @synclife/calendar-engine (sprint 2).
 //
-// INTEGRATION SEAM (lead): the shapes below are what the UI calls (proposal ui-005).
-// If Stream B lands different signatures, adapt them here; nothing else changes.
-//   findNextTogetherWindow(input: AvailabilityInput, after: Instant): FreeWindow | null
-//   rankTogetherWindows(input: AvailabilityInput, options?: { limit?: number }): FreeWindow[]
-//   exportIcs(input: { calendar: Calendar; events: CalendarEvent[]; generatedAt: Instant }): string
-// Every result is checked before use; anything unexpected falls back to the UI's
-// current behaviour (windows from calculateAvailability), so a mismatch cannot break a screen.
-import * as calendarEngine from '@synclife/calendar-engine';
+// The UI calls the small shapes below (proposal ui-005). The engine's own API is
+// richer, so engineExtras() adapts it here and nothing else in the UI needs to know:
+//   findNextTogetherWindow(input, after, options?) -> { status: 'found' | 'unknown' | 'none', ... }
+//     'found' -> its window; 'unknown' and 'none' -> null (an unknown rota is never free).
+//   rankTogetherWindows(days, preferences?) -> RankedWindow[] (best first)
+//     the days come from calculateAvailability(input); the zone and minimum from the input.
+//   exportCalendarIcs(calendar, events, options?) -> { text, eventCount, skipped }
+// Every result is still checked before use (isWindow, the iCalendar envelope), and any
+// throw falls back to the windows from calculateAvailability, so a bad result cannot
+// break a screen. Tests can supply their own implementations with setEngineExtras().
+import { calculateAvailability, exportCalendarIcs, findNextTogetherWindow, rankTogetherWindows } from '@synclife/calendar-engine';
 import type { AvailabilityInput, Calendar, CalendarEvent, FreeWindow, Instant } from '@synclife/contracts';
 
 export interface EngineExtras {
@@ -18,20 +19,32 @@ export interface EngineExtras {
   exportIcs?: (input: { calendar: Calendar; events: CalendarEvent[]; generatedAt: Instant }) => string;
 }
 
-const NAMES: (keyof EngineExtras)[] = ['findNextTogetherWindow', 'rankTogetherWindows', 'exportIcs'];
+/** The engine's functions in the shapes the UI calls. */
+export const ENGINE_EXTRAS: Required<EngineExtras> = {
+  findNextTogetherWindow(input, after) {
+    const result = findNextTogetherWindow(input, after);
+    return result.status === 'found' ? result.window : null;
+  },
+  rankTogetherWindows(input, options) {
+    const days = calculateAvailability(input);
+    const ranked = rankTogetherWindows(days, { zone: input.zone, minMinutes: input.rules?.minWindowMinutes });
+    return options?.limit === undefined ? ranked : ranked.slice(0, Math.max(0, options.limit));
+  },
+  exportIcs({ calendar, events }) {
+    // The engine stamps DTSTAMP itself; generatedAt is part of the UI's call shape only.
+    return exportCalendarIcs(calendar, events).text;
+  },
+};
+
 let override: EngineExtras | null = null;
 
-/** Tests (or the lead, temporarily) can supply implementations explicitly. */
+/** Tests can supply implementations explicitly (null restores the engine's). */
 export function setEngineExtras(extras: EngineExtras | null): void {
   override = extras;
 }
 
 export function engineExtras(): EngineExtras {
-  if (override) return override;
-  const exports = calendarEngine as unknown as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const name of NAMES) if (typeof exports[name] === 'function') out[name] = exports[name];
-  return out as EngineExtras;
+  return override ?? ENGINE_EXTRAS;
 }
 
 /** A well-formed engine window (instants parse, end after start). */
@@ -43,7 +56,7 @@ export function isWindow(w: unknown): w is FreeWindow {
   return Number.isFinite(s) && Number.isFinite(e) && e > s && typeof x.minutes === 'number' && !!x.startReason && !!x.endReason;
 }
 
-/** Calls an optional engine function; any throw counts as "not available". */
+/** Calls an engine function; any throw counts as "not available". */
 export function tryEngine<T>(fn: () => T): T | undefined {
   try {
     return fn();

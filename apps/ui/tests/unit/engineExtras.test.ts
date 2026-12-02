@@ -1,6 +1,7 @@
-// Feature-detected calendar-engine functions (services/engineExtras.ts): Together Time
-// uses findNextTogetherWindow / rankTogetherWindows when the engine provides them and
-// falls back to calculateAvailability otherwise; ICS export only appears with exportIcs.
+// Calendar-engine Together Time and ICS export, adapted in services/engineExtras.ts:
+// Together Time uses findNextTogetherWindow / rankTogetherWindows and falls back to
+// calculateAvailability's windows when a result is malformed or throws; ICS export
+// uses exportCalendarIcs. Injected implementations test the fallbacks.
 import { NOW } from './setup';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,9 +22,10 @@ const range = computeRange(NOW, DAYS, source, DEFAULT_TOGETHER, demoCoverage(NOW
 const input = availabilityInput(NOW, DAYS, source, DEFAULT_TOGETHER, demoCoverage(NOW));
 const label = (w: { start: Date; end: Date } | null) => (w ? `${w.start.toDateString()} ${formatTime(w.start)}-${formatTime(w.end)}` : 'none');
 
-test('today’s engine has none of the optional functions, so the UI keeps its own behaviour', () => {
-  assert.deepEqual(Object.keys(engineExtras()), []);
-  assert.equal(icsAvailable(), false);
+test('with no engine functions the UI keeps its own behaviour (calculateAvailability windows)', () => {
+  assert.deepEqual(Object.keys(engineExtras()).sort(), ['exportIcs', 'findNextTogetherWindow', 'rankTogetherWindows'], 'the real engine provides all three');
+  assert.equal(icsAvailable(), true);
+  assert.equal(icsAvailable({}), false);
   assert.equal(label(nextWindow(input, range, source, NOW, NOW, {})), 'Tue Dec 01 2026 16:30-22:30');
   const second = nextWindow(input, range, source, NOW, new Date('2026-12-01T22:30:00Z'), {});
   assert.equal(label(second), 'Wed Dec 02 2026 08:00-22:30', 'Find Next moves past the current window');
@@ -84,4 +86,25 @@ test('calendar export (.ics) uses the engine’s exportIcs with only that calend
   assert.ok(seen.length > 0 && seen.every((e) => e.calendarId === IDS.family && !e.deletedAt));
   assert.ok(!calendarIcs(family, events, NOW, { exportIcs: () => '<html>' }).ok, 'anything that is not iCalendar is refused');
   assert.equal(icsFileName('Jamie’s Work / Rota'), 'jamies-work-rota.ics');
+});
+
+test('the real engine agrees with the UI on the next window and ranks windows from the same days', () => {
+  const real = engineExtras();
+  const own = nextWindow(input, range, source, NOW, NOW, {});
+  const viaEngine = nextWindow(input, range, source, NOW, NOW, real);
+  assert.equal(label(viaEngine), label(own), 'findNextTogetherWindow finds the same window as calculateAvailability');
+  const later = nextWindow(input, range, source, NOW, new Date('2026-12-01T22:30:00Z'), real);
+  assert.ok(later && later.start >= new Date('2026-12-01T22:30:00Z'), 'Find Next moves past the current window');
+  const best = bestWindows(input, range, source, NOW, 3, real);
+  assert.equal(best.length, 3);
+  assert.ok(best.every((w, i) => i === 0 || best[i - 1]!.start <= w.start), 'shown in time order');
+  assert.ok(best.every((w) => w.minutes >= 60 && w.end > NOW), 'only qualifying, upcoming windows');
+  const family = CALENDARS.find((c) => c.id === IDS.family)!;
+  const exported = calendarIcs(family, events, NOW, real);
+  assert.ok(exported.ok);
+  if (!exported.ok) return;
+  assert.equal(exported.value.fileName, 'family.ics');
+  assert.match(exported.value.text, /^BEGIN:VCALENDAR\r\n/);
+  const live = events.filter((e) => e.calendarId === family.id && !e.deletedAt && !e.recurrenceOf).length;
+  assert.ok((exported.value.text.match(/BEGIN:VEVENT/g) ?? []).length >= live, 'every live family event is exported');
 });

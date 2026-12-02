@@ -12,6 +12,7 @@ import { accountStatus, parseServerUrl } from '../../src/services/connection';
 import { createDemoConnection, DEMO_EMAILS, DEMO_PASSWORD } from '../../src/services/demoConnection';
 import { upgradeRepository, reasonOf } from '../../src/services/repositoryV2';
 import { createServerConnection, remoteConnectionAvailable, setRemoteConnectionFactory } from '../../src/services/remoteConnection';
+import { createRemoteConnection } from '@synclife/sync';
 import { createHarness } from './harness';
 
 const newDemo = () => createDemoConnection({ now: () => NOW, newId: sequentialUuids('a100') });
@@ -140,14 +141,29 @@ test('controller account flow: sign out, create account and household, then sign
   assert.equal(h.state.events.length, 82);
 });
 
-test('household server mode: until @synclife/sync exports createRemoteConnection the UI says so and stays on the demo', async () => {
-  assert.equal(remoteConnectionAvailable(), false);
+test('household server mode: server addresses are validated; @synclife/sync provides the connection', async () => {
+  assert.equal(remoteConnectionAvailable(), true);
   assert.ok(!parseServerUrl('http://example.com').ok, 'https required');
   assert.ok(parseServerUrl('http://localhost:8787').ok, 'plain http only for this computer');
   assert.ok(!parseServerUrl('https://user:pw@example.com').ok);
   assert.deepEqual(parseServerUrl(' https://home.example.org/sync/?x=1#y '), ok('https://home.example.org/sync'));
-  const r = createServerConnection('https://home.example.org', { get: async () => null, set: async () => {}, delete: async () => {}, clear: async () => {} });
-  assert.ok(!r.ok && r.error.reason === 'unsupported');
+  // The real factory builds an HTTP + SSE connection lazily: nothing is fetched until the repository opens.
+  const fetched: string[] = [];
+  const fakeFetch = (async (url: string | URL | Request) => {
+    fetched.push(String(url));
+    return new Response('{}', { status: 503 });
+  }) as typeof fetch;
+  setRemoteConnectionFactory((o) => createRemoteConnection({ ...o, fetch: fakeFetch, syncIntervalMs: 0 }));
+  try {
+    const r = createServerConnection('https://home.example.org', { get: async () => null, set: async () => {}, delete: async () => {}, clear: async () => {} });
+    assert.ok(r.ok);
+    if (!r.ok) return;
+    assert.deepEqual([r.value.mode, r.value.label], ['server', 'home.example.org']);
+    assert.deepEqual(fetched, [], 'creating the connection does not contact the server');
+    r.value.close();
+  } finally {
+    setRemoteConnectionFactory(null);
+  }
 });
 
 test('household server mode with a factory: the UI uses the contract adapters it returns', async () => {
