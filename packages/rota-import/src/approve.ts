@@ -2,8 +2,9 @@
 // decisions into ONE atomic WriteBatch on the user's own work calendar, and returns
 // a receipt with a revision-aware inverse batch. undo() applies that inverse only if
 // none of the touched events changed since; otherwise it reports the conflicts.
-// Contract v0.2 (rota-002): removed shifts come back with `restore` (same ID), and
-// fields an update added are cleared on undo with `null`, so undo is exact.
+// Contract v0.2 (rota-002): removed shifts come back with `restore` (same ID) followed by an
+// update that puts back every field, and fields an update added are cleared on undo with
+// `null`, so undo is exact (SL-DATA-001).
 import { CLEARABLE_EVENT_FIELDS, err, instantSchema, ok, parseEventDraft, uuidSchema } from '@synclife/contracts';
 import type {
   ApprovalDecisions,
@@ -65,6 +66,26 @@ export function inversePatch(existing: CalendarEvent, patch: EventPatch): EventP
   }
   for (const k of keys) {
     if (k in out) continue;
+    if (e[k] !== undefined) out[k] = e[k];
+    else if (CLEARABLE.has(k)) out[k] = null;
+  }
+  return out as EventPatch;
+}
+
+/** Every field a client may set (EventPatch keys), in a stable order. */
+const CONTENT_KEYS = ['title', 'kind', 'zone', 'location', 'notes', 'breakMinutes', 'shiftCode', 'recurrence', 'recurrenceOf', 'source'] as const;
+
+/**
+ * A patch that makes an event equal to `original` in every client field: title, kind, zone,
+ * timing and its fields, and every clearable field (null where `original` has none). Sent
+ * right after `restore` so undo is exact even when a repository revives a tombstone without
+ * some of its content (for example a cache that keeps tombstones without notes or location).
+ */
+export function fullContentPatch(original: CalendarEvent): EventPatch {
+  const e = original as unknown as Loose;
+  const out: Loose = {};
+  for (const k of original.timing === 'timed' ? TIMED_KEYS : ALL_DAY_KEYS) out[k] = e[k];
+  for (const k of CONTENT_KEYS) {
     if (e[k] !== undefined) out[k] = e[k];
     else if (CLEARABLE.has(k)) out[k] = null;
   }
@@ -168,8 +189,11 @@ export async function approveProposal(
     else if (o.op === 'update') {
       inverse.push({ op: 'update', id: o.id, patch: inversePatch(originals.get(o.id)!, o.patch), expectedRevision: revisionAfter(o.id, o.expectedRevision + 1) });
     } else if (o.op === 'delete') {
-      // v0.2: revive the tombstone itself, keeping the event's identity.
-      inverse.push({ op: 'restore', id: o.id, expectedRevision: revisionAfter(o.id, o.expectedRevision + 1) });
+      // v0.2: revive the tombstone itself, keeping the event's identity, then put back every
+      // field exactly as it was before the import (in the same atomic batch).
+      const tombstone = revisionAfter(o.id, o.expectedRevision + 1);
+      inverse.push({ op: 'restore', id: o.id, expectedRevision: tombstone });
+      inverse.push({ op: 'update', id: o.id, patch: fullContentPatch(originals.get(o.id)!), expectedRevision: tombstone + 1 });
     }
   }
   receipt.inverse = { batchId: inverseBatchIdFor(proposal.batchId), operations: inverse };
@@ -229,22 +253,39 @@ export async function undoReceipt(receipt: ImportReceipt, repo: RepositoryAdapte
   }
   if (!receipt.inverse.operations.length) return ok(undefined);
 
-  // Friendly pre-check: report every changed event at once. The repository still checks
+  // Friendly pre-check: report every changed event at once, walking the inverse operations
+  // in order (a restored event is then updated in the same batch). The repository still checks
   // each expected revision atomically, so anything missing from the listing is caught there.
   const listed = await repo.listEvents({ window: windowFor(receipt), calendarIds: [receipt.calendarId], includeDeleted: true });
   if (listed.ok) {
-    const current = new Map(listed.value.map((e) => [e.id, e]));
+    const state = new Map(listed.value.map((e) => [e.id, { revision: e.revision, deleted: !!e.deletedAt }]));
     const conflicts: UndoConflict[] = [];
+    const reported = new Set<string>();
     for (const o of receipt.inverse.operations) {
       if (o.op === 'create') continue;
-      const e = current.get(o.id);
-      if (!e) continue;
+      const cur = state.get(o.id);
+      if (!cur || reported.has(o.id)) continue;
       const wantDeleted = o.op === 'restore';
-      if (!!e.deletedAt !== wantDeleted || e.revision !== o.expectedRevision) {
-        conflicts.push({ eventId: o.id, expectedRevision: o.expectedRevision, actualRevision: e.deletedAt && !wantDeleted ? null : e.revision, deleted: !!e.deletedAt });
+      if (cur.deleted !== wantDeleted || cur.revision !== o.expectedRevision) {
+        conflicts.push({ eventId: o.id, expectedRevision: o.expectedRevision, actualRevision: cur.deleted && !wantDeleted ? null : cur.revision, deleted: cur.deleted });
+        reported.add(o.id);
+        continue;
       }
+      state.set(o.id, { revision: cur.revision + 1, deleted: o.op === 'delete' });
     }
-    if (conflicts.length) {
+    // A retry of an undo that already went through (its reply was lost) finds every event in
+    // its after-undo state: hand it to the repository, which replays the same operation ID.
+    const finalState = new Map<string, { revision: number; deleted: boolean }>();
+    for (const o of receipt.inverse.operations) {
+      if (o.op === 'create') continue;
+      finalState.set(o.id, { revision: o.expectedRevision + 1, deleted: o.op === 'delete' });
+    }
+    const listedById = new Map(listed.value.map((e) => [e.id, e]));
+    const alreadyApplied = [...finalState].every(([id, f]) => {
+      const e = listedById.get(id);
+      return !e || (e.revision === f.revision && !!e.deletedAt === f.deleted);
+    });
+    if (conflicts.length && !alreadyApplied) {
       return err('conflict', `${conflicts.length} imported shift${conflicts.length > 1 ? 's have' : ' has'} changed since the import, so nothing was undone. Review ${conflicts.length > 1 ? 'them' : 'it'} first.`, {
         current: { conflicts },
       });

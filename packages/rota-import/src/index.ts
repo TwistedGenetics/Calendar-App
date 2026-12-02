@@ -9,7 +9,7 @@ export type { RotaAdapterOptions, RotaImportAdapter, RotaImportDetails } from '.
 export { reviseDraft } from './revise';
 export type { DraftChanges } from './revise';
 export { compareBatch, eventIdFor, isDayMarker } from './compare';
-export { approveProposal, undoReceipt, diffPatch, inversePatch } from './approve';
+export { approveProposal, undoReceipt, diffPatch, inversePatch, fullContentPatch } from './approve';
 export type { UndoConflict } from './approve';
 export { extractDraftBatch, extractDetailed, DEFAULT_PASSES, BINARY_PASS, MAX_PDF_BYTES } from './extract';
 export type { ExtractDetails, PageInfo, PreprocessPass } from './extract';

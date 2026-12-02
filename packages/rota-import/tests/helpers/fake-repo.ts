@@ -27,6 +27,8 @@ import { CALENDARS, IDS, MEMBERS } from '@synclife/contracts/fixtures';
 
 export interface FakeRepo extends RepositoryAdapterV2 {
   events: Map<string, CalendarEvent>;
+  /** While true, applyBatch returns `offline` (repository rule 2); reads still work from the cache. */
+  offline: boolean;
   batches: WriteBatch[];
   /** Number of applyBatch calls that reached the store (including rejected ones). */
   applyCalls: number;
@@ -37,7 +39,11 @@ export interface FakeRepo extends RepositoryAdapterV2 {
 
 const NOW = '2026-12-01T10:30:00Z';
 
-export function createFakeRepo(options: { userId?: UserId; events?: CalendarEvent[]; calendars?: Calendar[] } = {}): FakeRepo {
+/**
+ * `redactTombstones`: a deleted event is stored without notes and location, and `restore`
+ * brings back only what was stored (the behaviour of a cache that keeps slim tombstones).
+ */
+export function createFakeRepo(options: { userId?: UserId; events?: CalendarEvent[]; calendars?: Calendar[]; redactTombstones?: boolean } = {}): FakeRepo {
   let userId: UserId = options.userId ?? IDS.sam;
   const calendars = options.calendars ?? CALENDARS;
   const events = new Map<string, CalendarEvent>((options.events ?? []).map((e) => [e.id, structuredClone(e)]));
@@ -55,6 +61,7 @@ export function createFakeRepo(options: { userId?: UserId; events?: CalendarEven
 
   const repo: FakeRepo = {
     events,
+    offline: false,
     batches,
     applyCalls: 0,
     setUser(id) {
@@ -98,6 +105,7 @@ export function createFakeRepo(options: { userId?: UserId; events?: CalendarEven
     },
     async applyBatch(batch: WriteBatch, meta: WriteMeta) {
       repo.applyCalls++;
+      if (repo.offline) return err('offline', 'Offline');
       const replay = replays.get(meta.operationId);
       if (replay) return structuredClone(replay);
       // Validate everything first against a scratch copy: all or nothing.
@@ -132,7 +140,12 @@ export function createFakeRepo(options: { userId?: UserId; events?: CalendarEven
             if (!parsed.ok) return parsed;
             next = parsed.value;
           } else if (op.op === 'delete') {
-            next = { ...current, deletedAt: NOW, revision: current.revision + 1, updatedBy: userId, updatedAt: NOW } as CalendarEvent;
+            const tomb: Record<string, unknown> = { ...current, deletedAt: NOW, revision: current.revision + 1, updatedBy: userId, updatedAt: NOW };
+            if (options.redactTombstones) {
+              delete tomb.notes;
+              delete tomb.location;
+            }
+            next = tomb as unknown as CalendarEvent;
           } else {
             const revived: Record<string, unknown> = { ...current, revision: current.revision + 1, updatedBy: userId, updatedAt: NOW };
             delete revived.deletedAt;
