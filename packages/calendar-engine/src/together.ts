@@ -15,7 +15,7 @@ import {
   type Weekday,
 } from '@synclife/contracts';
 import { calculateAvailability } from './availability';
-import { MS_MINUTE, WEEKDAY_CODES, dayOfWall, formatInstant, formatLocalDate, parseInstant, parseLocalDate, parseLocalTime, wallAtDay, weekdayOf } from './civil';
+import { MS_DAY, MS_MINUTE, WEEKDAY_CODES, dayOfWall, formatInstant, formatLocalDate, parseInstant, parseLocalDate, parseLocalTime, wallAtDay, weekdayOf } from './civil';
 import { isKnownZone, toWall, wallToInstantCompatible } from './tz';
 
 /** Preferences for ranking windows. Every field is optional. */
@@ -294,9 +294,16 @@ export function findNextTogetherWindow(input: AvailabilityInput, after: Instant,
   const skippedUnknown: LocalDate[] = [];
   let firstUnknown: DayAvailability | null = null;
 
+  // Each chunk only needs occurrences whose busy block (with buffers) can reach it.
+  const bufferMs = (Math.max(0, input.rules.travelMinutes) * 2 + Math.max(0, input.rules.restAfterNightMinutes)) * MS_MINUTE;
+  const marginMs = 3 * MS_DAY + bufferMs;
+  const timedOcc = (input.occurrences ?? []).map((o) => ({ o, s: Date.parse(o.start), e: Date.parse(o.end) }));
   for (let chunk = from; chunk < until; chunk += SEARCH_CHUNK_DAYS) {
     const chunkEnd = Math.min(until, chunk + SEARCH_CHUNK_DAYS);
-    const days = calculateAvailability({ ...input, range: { startDate: formatLocalDate(chunk), endDate: formatLocalDate(chunkEnd) } });
+    const lo = wallAtDay(chunk) - marginMs;
+    const hi = wallAtDay(chunkEnd) + marginMs;
+    const occurrences = timedOcc.filter((x) => !(x.e < lo || x.s > hi) || !Number.isFinite(x.s) || !Number.isFinite(x.e)).map((x) => x.o);
+    const days = calculateAvailability({ ...input, occurrences, range: { startDate: formatLocalDate(chunk), endDate: formatLocalDate(chunkEnd) } });
     for (const d of days) {
       const day = parseLocalDate(d.date)!;
       if (isUnknownDay(d)) {
