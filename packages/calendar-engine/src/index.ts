@@ -39,3 +39,6 @@ export type { IcsExportOptions, IcsExportResult } from './ics/export';
 export { importIcs, MAX_ICS_LENGTH } from './ics/import';
 export type { IcsImportOptions, IcsImportResult, IcsIssue, IcsIssueCode } from './ics/import';
 export { stableUuid } from './ids';
+
+export { detectShiftPattern, projectPattern } from './pattern';
+export type { DetectOptions, PatternDay, PatternDetection, PatternShift, PredictedShift, ProjectOptions, Projection, ShiftPattern } from './pattern';
