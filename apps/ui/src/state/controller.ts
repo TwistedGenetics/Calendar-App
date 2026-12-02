@@ -614,7 +614,8 @@ export function createController(deps: ControllerDeps): Controller {
       // One operation ID per undo, kept while it waits: a retry after a lost response can't apply it twice.
       const operationId = batch.undoOperationId ?? newId();
       dispatch({ type: 'dismissToast' });
-      const r = await rota.undo(batch.receipt, repo, { operationId });
+      // The retention check (ADR-021) runs on this controller's clock, not the device's.
+      const r = await rota.undo(batch.receipt, repo, { operationId, now: toInstant(now()) });
       if (r.ok) return finishUndo(batch, await freshRecords(repo));
       if (r.error.code === 'offline') {
         // Contract v0.2 rule 2: batches need a connection. The undo waits as pending (shown with the
