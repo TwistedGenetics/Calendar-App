@@ -16,8 +16,14 @@ const NOTHING: Record<ErrorContext, string> = {
   load: '',
 };
 
-export function describeError(error: ContractError, context: ErrorContext, index?: HouseholdIndex): string {
+/**
+ * `connection`: when a household server could not be used, the plain reason (for example
+ * "Can’t reach calendar.example.org. Check the address or try again later."), so an
+ * unreachable server is never reported as "You’re offline" (ISS-032).
+ */
+export function describeError(error: ContractError, context: ErrorContext, index?: HouseholdIndex, connection?: string | null): string {
   const tail = NOTHING[context] ? ` ${NOTHING[context]}` : '';
+  if (connection && (error.code === 'offline' || error.code === 'unknown')) return `${connection}${tail}`;
   switch (error.code) {
     case 'unauthorized':
       return `You don’t have permission to do that.${tail}`;

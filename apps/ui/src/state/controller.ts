@@ -29,14 +29,16 @@ import type {
 } from '@synclife/contracts';
 import { randomUuid } from '../domain/ids';
 import { markerOperations, type ImportCounts, type MarkerPlan } from '../domain/rota';
-import type { RotaImportAdapter } from '@synclife/rota-import';
-import { createUiRotaAdapter } from '../services/rota';
+import type { ImageDecoder, RotaImportAdapter } from '@synclife/rota-import';
+import { createUiRotaAdapter, platformImageDecoder } from '../services/rota';
+import { createRotaReader, type RotaReader } from '../services/rotaReader';
 import type { CalendarId, UserId } from '../domain/types';
 import { deviceZone, toInstant } from '../domain/zoned';
-import { describeError } from '../model/errors';
+import { describeError, type ErrorContext } from '../model/errors';
+import { undoConflicts, undoConflictText, undoDifferences, undoDifferenceText, undoWaitingText } from '../model/importUndo';
 import { copyAsDraft, draftFromEditor, patchFromEditor, type EditorValues } from '../model/mapping';
 import { engine } from '../services/engine';
-import { accountStatus, parseServerUrl, type AppConnection, type ConnectionConfig } from '../services/connection';
+import { accountStatus, connectionProblemText, parseServerUrl, type AppConnection, type ConnectionConfig } from '../services/connection';
 import { createDemoConnection } from '../services/demoConnection';
 import { createServerConnection } from '../services/remoteConnection';
 import type { UiRepository } from '../services/repositoryV2';
@@ -57,8 +59,12 @@ export interface ImportRequest {
   coverageUntil: LocalDate | null;
 }
 
-/** Outcome of an account form: field messages for the form, or nothing on success. */
-export type FormOutcome = { ok: true } | { ok: false; message: string; fieldErrors: Record<string, string> };
+/**
+ * Outcome of an account form: field messages for the form, or nothing on success.
+ * `switched`: choosing the connection already signed in (this device still had a session
+ * for that server), so there is no sign-in form to show.
+ */
+export type FormOutcome = { ok: true; switched?: boolean } | { ok: false; message: string; fieldErrors: Record<string, string> };
 
 export interface Commands {
   /** Create, update, or move (atomic delete + create) an event from the editor. */
@@ -80,7 +86,14 @@ export interface Commands {
   /** Demo "Viewing as": sign this device in as the other seeded member. */
   viewAs(user: UserId): Promise<void>;
   // Accounts and pairing (contract AuthAdapter / PairingAdapter).
+  /**
+   * Chooses where to sign in. A different connection is only PENDING: the current
+   * connection, its household, session and offline queue stay active until a sign-in or
+   * new account on the pending one succeeds (ISS-030).
+   */
   useConnection(config: ConnectionConfig): Promise<FormOutcome>;
+  /** Backs out of "Connect to": forgets the pending connection; the current one was never touched. */
+  cancelConnection(): void;
   signIn(email: string, password: string): Promise<FormOutcome>;
   signUp(displayName: string, email: string, password: string): Promise<FormOutcome>;
   signOut(): Promise<void>;
@@ -89,6 +102,8 @@ export interface Commands {
   acceptInvite(code: string, workCalendarName: string): Promise<FormOutcome>;
   /** Re-reads the account (e.g. to see whether the partner has joined). */
   refreshAccount(): Promise<void>;
+  /** Accessible wording for a failed operation, including why a household server can't be used (ISS-032). */
+  explain(error: ContractError, context: ErrorContext): string;
 }
 
 export interface ControllerDeps {
@@ -100,6 +115,8 @@ export interface ControllerDeps {
   platform?: PlatformServices;
   /** Builds the connection for a configuration (tests inject a deterministic demo). */
   createConnection?: (config: ConnectionConfig) => Result<AppConnection>;
+  /** Decodes photos for preprocessing; default: the platform's (none in Node). */
+  imageDecoder?: ImageDecoder | null;
 }
 
 export interface Controller {
@@ -107,9 +124,14 @@ export interface Controller {
   start(config?: ConnectionConfig, demoUser?: UserId): Promise<void>;
   /** (Re)loads the signed-in account and, once paired, its household data. */
   connect(): Promise<void>;
+  /** The active connection. */
   connection(): AppConnection;
+  /** The connection sign-in and create-account act on: the pending one, else the active one. */
+  authConnection(): AppConnection;
   repo(): UiRepository | null;
   rota: RotaImportAdapter;
+  /** Reads a rota on this device: cancel, time-out, typed failures, phases. */
+  reader: RotaReader;
   ocrEngine: string | null;
   commands: Commands;
   dispose(): void;
@@ -197,9 +219,14 @@ export function createController(deps: ControllerDeps): Controller {
     if (!r.ok) throw new Error('The demo connection could not be created');
     return r.value;
   })();
+  let activeConfig: ConnectionConfig = { mode: 'demo' };
+  /** Chosen on "Connect to" but not signed in yet; becomes `conn` only when a sign-in on it succeeds. */
+  let candidate: { conn: AppConnection; config: ConnectionConfig } | null = null;
   let current: UiRepository | null = null;
   let unsubs: Unsubscribe[] = [];
-  const { adapter: rota, engine: ocrEngine } = createUiRotaAdapter(deps.platform);
+  const imageDecoder = deps.imageDecoder === undefined ? platformImageDecoder() : deps.imageDecoder;
+  const { adapter: rota, engine: ocrEngine } = createUiRotaAdapter(deps.platform, imageDecoder);
+  const reader = createRotaReader(ocrEngine, rota, { imageDecoder });
   let generation = 0;
 
   const detach = () => {
@@ -207,17 +234,39 @@ export function createController(deps: ControllerDeps): Controller {
     unsubs = [];
   };
 
-  const publishConnection = (config: ConnectionConfig) =>
-    dispatch({ type: 'connection', connection: { mode: conn.mode, label: conn.label, serverUrl: config.mode === 'server' ? (config.serverUrl ?? null) : null } });
+  const viewOf = (c: AppConnection, config: ConnectionConfig) => ({ mode: c.mode, label: c.label, serverUrl: config.mode === 'server' ? (config.serverUrl ?? null) : null });
+  const publishConnection = (config: ConnectionConfig) => {
+    activeConfig = config;
+    dispatch({ type: 'connection', connection: viewOf(conn, config) });
+  };
+
+  /** A connection problem (device offline, server unreachable, server error) worded for `c`, or null. */
+  const problemText = (c: AppConnection, error: ContractError): string | null => {
+    const problem = c.diagnose?.(error) ?? null;
+    return problem ? connectionProblemText(problem, c.label) : null;
+  };
+
+  /** Form message for a failed account call on `c`: connection problems first, then the server's own answer. */
+  const formErrorOn = (c: AppConnection, error: ContractError, fields: Record<string, string> = {}): FormOutcome => {
+    const text = problemText(c, error);
+    return text ? { ok: false, message: text, fieldErrors: {} } : formError(error, fields);
+  };
+
+  const explain = (error: ContractError, context: ErrorContext): string => describeError(error, context, getState().household, problemText(conn, error));
 
   async function readAccount(): Promise<AccountInfo | null> {
     const r = await conn.auth.currentAccount();
     if (!r.ok) {
-      if (r.error.code !== 'offline') dispatch({ type: 'toast', message: `Couldn’t check your account. ${messageOf(r.error)}`, tone: 'error' });
+      const text = problemText(conn, r.error);
+      if (text && conn.diagnose?.(r.error) !== 'device-offline') dispatch({ type: 'toast', message: `Couldn’t check your account. ${text}`, tone: 'error' });
+      else if (!text && r.error.code !== 'offline') dispatch({ type: 'toast', message: `Couldn’t check your account. ${messageOf(r.error)}`, tone: 'error' });
       return null;
     }
     return r.value;
   }
+
+  /** Household server mode: why sync is offline, for the status badge (null in the demo and when online). */
+  const syncProblem = (status: string) => (status === 'offline' && conn.diagnose ? conn.diagnose({ code: 'offline', message: '' }) : null);
 
   async function connect(): Promise<void> {
     detach();
@@ -235,27 +284,36 @@ export function createController(deps: ControllerDeps): Controller {
     if (gen !== generation) return;
     if (!opened.ok) {
       dispatch({ type: 'loadFailed' });
-      dispatch({ type: 'toast', message: `Couldn’t load your calendars. ${describeError(opened.error, 'load')}`, tone: 'error' });
+      dispatch({ type: 'toast', message: `Couldn’t load your calendars. ${explain(opened.error, 'load')}`, tone: 'error' });
       return;
     }
     const repo = opened.value;
     current = repo;
     unsubs.push(repo.subscribe((changes) => dispatch({ type: 'changes', events: changes.events, calendars: changes.calendars })));
-    unsubs.push(repo.onSyncState((sync) => dispatch({ type: 'syncState', sync })));
+    unsubs.push(
+      repo.onSyncState((sync) => {
+        dispatch({ type: 'syncState', sync });
+        dispatch({ type: 'connectionProblem', problem: syncProblem(sync.status) });
+        if (sync.status !== 'offline') void retryPendingUndos();
+      }),
+    );
     const window = { start: toInstant(now().getTime() - 3 * YEAR_MS), end: toInstant(now().getTime() + 3 * YEAR_MS) };
     const [session, calendars, events] = await Promise.all([repo.getSession(), repo.listCalendars(), repo.listEvents({ window, includeDeleted: true })]);
     if (gen !== generation) return;
     const failure = [session, calendars, events].find((r) => !r.ok);
     if (failure && !failure.ok) {
       dispatch({ type: 'loadFailed' });
-      dispatch({ type: 'toast', message: `Couldn’t load your calendars. ${describeError(failure.error, 'load')}`, tone: 'error' });
+      dispatch({ type: 'toast', message: `Couldn’t load your calendars. ${explain(failure.error, 'load')}`, tone: 'error' });
       return;
     }
     if (!session.ok || !calendars.ok || !events.ok) return;
     dispatch({ type: 'loaded', session: session.value, calendars: calendars.value, events: events.value, sync: repo.getSyncState() });
+    dispatch({ type: 'connectionProblem', problem: syncProblem(repo.getSyncState().status) });
   }
 
-  async function start(config: ConnectionConfig = { mode: 'demo' }, demoUser: UserId = 'jamie'): Promise<void> {
+  async function start(given: ConnectionConfig = { mode: 'demo' }, demoUser: UserId = 'jamie'): Promise<void> {
+    const normalised = normaliseConfig(given);
+    const config = normalised.ok ? normalised.value : ({ mode: 'demo' } as const);
     if (config.mode === 'server') {
       const r = makeConnection(config);
       if (r.ok) {
@@ -283,8 +341,7 @@ export function createController(deps: ControllerDeps): Controller {
   const openConflict = (conflict: ConflictRecord, base?: CalendarEvent) =>
     dispatch({ type: 'openDialog', dialog: base ? { kind: 'conflict', conflict, base } : { kind: 'conflict', conflict } });
 
-  const toastError = (error: ContractError, context: Parameters<typeof describeError>[1]) =>
-    dispatch({ type: 'toast', message: describeError(error, context, getState().household), tone: 'error' });
+  const toastError = (error: ContractError, context: ErrorContext) => dispatch({ type: 'toast', message: explain(error, context), tone: 'error' });
 
   const calendarName = (calendarUuid: string): string => {
     const s = getState();
@@ -439,6 +496,14 @@ export function createController(deps: ControllerDeps): Controller {
         inverse: { ...receipt.inverse, operations: [...undoMarkers, ...receipt.inverse.operations] },
       };
     }
+    // What each touched event was before the import, so undo can be checked, not assumed (ISS-031).
+    const before: Record<string, CalendarEvent | null> = {};
+    for (const op of receipt.applied.operations) {
+      const id = op.op === 'create' ? op.draft.id : op.id;
+      if (id in before) continue;
+      if (op.op === 'create') before[id] = null;
+      else if (s.records[id]) before[id] = structuredClone(s.records[id]);
+    }
     const batch: ImportBatch = {
       id: proposal.batchId,
       calendarId: request.calendarId,
@@ -448,22 +513,93 @@ export function createController(deps: ControllerDeps): Controller {
       at: now(),
       undone: false,
       previousCoverage: s.coverage,
+      before,
     };
     if (result) dispatch({ type: 'writeResult', events: result.events });
     dispatch({ type: 'importApplied', batch, coverageUntil: request.coverageUntil });
     return ok(batch);
   }
 
+  /** Undo of an import in progress (one at a time per import). */
+  const undoing = new Set<string>();
+
+  /**
+   * Re-reads the calendar (tombstones included) so the store and the checks below see what is
+   * really there now. The checks use the listing itself: in React, getState() only reflects a
+   * dispatch after the next render.
+   */
+  async function freshRecords(repo: UiRepository): Promise<Record<string, CalendarEvent>> {
+    const window = { start: toInstant(now().getTime() - 3 * YEAR_MS), end: toInstant(now().getTime() + 3 * YEAR_MS) };
+    const listed = await repo.listEvents({ window, includeDeleted: true });
+    const records = { ...getState().records };
+    if (listed.ok) {
+      dispatch({ type: 'changes', events: listed.value, calendars: [] });
+      for (const e of listed.value) records[e.id] = e;
+    }
+    return records;
+  }
+
+  /** Undone: the toast says "back as it was" only when every touched event really is (ISS-031). */
+  function finishUndo(batch: ImportBatch, records: Record<string, CalendarEvent>): void {
+    const differences = undoDifferences(batch.before, records);
+    dispatch({
+      type: 'importUndone',
+      id: batch.id,
+      exact: differences.length === 0,
+      message: differences.length === 0 ? 'Import undone. Your calendar is back as it was.' : undoDifferenceText(differences, getState().household),
+    });
+  }
+
   async function undoImport(id: string): Promise<void> {
     const repo = requireRepo();
     const batch = getState().imports.find((b) => b.id === id);
-    if (!repo || !batch || batch.undone) return;
-    const r = await rota.undo(batch.receipt, repo, { operationId: newId() });
-    if (!r.ok) return toastError(r.error, 'undo');
-    const window = { start: toInstant(now().getTime() - 3 * YEAR_MS), end: toInstant(now().getTime() + 3 * YEAR_MS) };
-    const listed = await repo.listEvents({ window, includeDeleted: true });
-    if (listed.ok) dispatch({ type: 'changes', events: listed.value, calendars: [] });
-    dispatch({ type: 'importUndone', id });
+    if (!repo || !batch || batch.undone || undoing.has(id)) return;
+    undoing.add(id);
+    try {
+      // One operation ID per undo, kept while it waits: a retry after a lost response can't apply it twice.
+      const operationId = batch.undoOperationId ?? newId();
+      dispatch({ type: 'dismissToast' });
+      const r = await rota.undo(batch.receipt, repo, { operationId });
+      if (r.ok) return finishUndo(batch, await freshRecords(repo));
+      if (r.error.code === 'offline') {
+        // Contract v0.2 rule 2: batches need a connection. The undo waits as pending (shown with the
+        // waiting changes) and runs when this device is back online; nothing is applied half-way.
+        dispatch({ type: 'importUndoPending', id, operationId });
+        dispatch({ type: 'toast', message: undoWaitingText(conn.diagnose?.(r.error) === 'unreachable' ? conn.label : null) });
+        return;
+      }
+      if (r.error.code === 'conflict') {
+        const records = await freshRecords(repo);
+        // A retry of an undo whose first response was lost finds the calendar already undone.
+        if (undoDifferences(batch.before, records).length === 0) return finishUndo(batch, records);
+        dispatch({ type: 'importUndoCleared', id });
+        const conflicts = undoConflicts(batch.receipt, records, r.error);
+        dispatch({ type: 'toast', message: undoConflictText(conflicts, batch, records, getState().household), tone: 'error' });
+        return;
+      }
+      dispatch({ type: 'importUndoCleared', id });
+      toastError(r.error, 'undo');
+    } finally {
+      undoing.delete(id);
+    }
+  }
+
+  let undoRetry: Promise<void> | null = null;
+  /** Runs undos that waited for a connection, after this device's queued changes have replayed. */
+  function retryPendingUndos(): Promise<void> {
+    const waiting = () => getState().imports.filter((b) => b.undoPending && !b.undone);
+    if (!waiting().length) return Promise.resolve();
+    return (undoRetry ??= (async () => {
+      try {
+        const repo = requireRepo();
+        if (!repo) return;
+        await repo.whenIdle();
+        if (repo.getSyncState().status === 'offline') return;
+        for (const b of waiting()) await undoImport(b.id);
+      } finally {
+        undoRetry = null;
+      }
+    })());
   }
 
   async function renameCalendar(id: CalendarId, name: string): Promise<boolean> {
@@ -526,6 +662,7 @@ export function createController(deps: ControllerDeps): Controller {
     await conn.demo.setOnline(online);
     await repo.whenIdle();
     dispatch({ type: 'syncState', sync: repo.getSyncState() });
+    if (online) await retryPendingUndos();
     if (online) {
       const first = repo.getSyncState().conflicts[0];
       if (first) openConflict(first);
@@ -572,6 +709,7 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   async function resetDemo(): Promise<void> {
+    dropCandidate();
     detach();
     current = null;
     conn.close();
@@ -597,31 +735,87 @@ export function createController(deps: ControllerDeps): Controller {
 
   // ---------------------------------------------------------------- accounts and pairing
 
-  async function useConnection(config: ConnectionConfig): Promise<FormOutcome> {
-    if (config.mode === conn.mode && (config.mode === 'demo' || config.serverUrl === getState().connection.serverUrl)) return done;
-    const r = makeConnection(config);
-    if (!r.ok) return formError(r.error, { serverUrl: 'serverUrl' });
+  const sameConfig = (a: ConnectionConfig, b: ConnectionConfig) => a.mode === b.mode && (a.mode === 'demo' || a.serverUrl === b.serverUrl);
+
+  function dropCandidate(): void {
+    if (!candidate) return;
+    const old = candidate;
+    candidate = null;
+    old.conn.close();
+    dispatch({ type: 'pendingConnection', connection: null });
+  }
+
+  /** The pending connection signed in: it replaces the active one (whose server session and queue stay in their own namespace). */
+  async function commit(target: { conn: AppConnection; config: ConnectionConfig }): Promise<void> {
+    if (candidate !== target) return;
+    candidate = null;
     detach();
     current = null;
     conn.close();
-    conn = r.value;
-    publishConnection(config);
+    conn = target.conn;
+    dispatch({ type: 'pendingConnection', connection: null });
+    dispatch({ type: 'signedOutData' });
+    publishConnection(target.config);
+    await connect();
+  }
+
+  async function useConnection(given: ConnectionConfig): Promise<FormOutcome> {
+    const normalised = normaliseConfig(given);
+    if (!normalised.ok) return formError(normalised.error, { serverUrl: 'serverUrl' });
+    const config = normalised.value;
+    if (sameConfig(config, activeConfig)) {
+      dropCandidate();
+      return done;
+    }
+    if (candidate && sameConfig(config, candidate.config)) return done;
+    const r = makeConnection(config);
+    if (!r.ok) return formError(r.error, { serverUrl: 'serverUrl' });
+    dropCandidate();
+    const target = { conn: r.value, config };
+    candidate = target;
+    dispatch({ type: 'pendingConnection', connection: viewOf(target.conn, config) });
+    // This device may still hold its own session for that server (kept when switching away):
+    // then it is already signed in, and switching needs no new sign-in.
+    const account = await target.conn.auth.currentAccount();
+    if (candidate === target && account.ok && account.value) {
+      await commit(target);
+      return { ok: true, switched: true };
+    }
+    return done;
+  }
+
+  function cancelConnection(): void {
+    dropCandidate();
+  }
+
+  async function afterAuth(r: Result<unknown>, fields: Record<string, string>): Promise<FormOutcome> {
+    if (!r.ok) return formErrorOn(conn, r.error, fields);
     await connect();
     return done;
   }
 
-  async function afterAuth(r: Result<unknown>, fields: Record<string, string>): Promise<FormOutcome> {
-    if (!r.ok) return formError(r.error, fields);
+  /** Sign-in or sign-up on the pending connection (if any): only success switches to it; failure changes nothing. */
+  async function authenticate(call: (c: AppConnection) => Promise<Result<unknown>>, fields: Record<string, string>): Promise<FormOutcome> {
+    const target = candidate;
+    const c = target?.conn ?? conn;
+    const r = await call(c);
+    if (!r.ok) return formErrorOn(c, r.error, fields);
+    if (target) {
+      // Abandoned while the request was in flight: the active connection was never touched.
+      if (candidate !== target) return done;
+      await commit(target);
+      return done;
+    }
     await connect();
     return done;
   }
 
   async function signIn(email: string, password: string): Promise<FormOutcome> {
-    return afterAuth(await conn.auth.signIn({ email, password }), { email: 'email', password: 'password' });
+    return authenticate((c) => c.auth.signIn({ email, password }), { email: 'email', password: 'password' });
   }
 
   async function signUp(displayName: string, email: string, password: string): Promise<FormOutcome> {
-    return afterAuth(await conn.auth.signUp({ displayName, email, password }), { displayName: 'displayName', email: 'email', password: 'password' });
+    return authenticate((c) => c.auth.signUp({ displayName, email, password }), { displayName: 'displayName', email: 'email', password: 'password' });
   }
 
   async function signOut(): Promise<void> {
@@ -642,7 +836,7 @@ export function createController(deps: ControllerDeps): Controller {
 
   async function createInvite(): Promise<FormOutcome> {
     const r = await conn.pairing.createInvite({ ttlMinutes: 24 * 60 });
-    if (!r.ok) return formError(r.error);
+    if (!r.ok) return formErrorOn(conn, r.error);
     dispatch({ type: 'invite', invite: r.value });
     return done;
   }
@@ -661,12 +855,16 @@ export function createController(deps: ControllerDeps): Controller {
     start,
     connect,
     connection: () => conn,
+    authConnection: () => candidate?.conn ?? conn,
     repo: () => current,
     rota,
+    reader,
     ocrEngine: ocrEngine?.name ?? null,
     dispose: () => {
       generation++;
       detach();
+      candidate?.conn.close();
+      candidate = null;
       conn.close();
     },
     commands: {
@@ -683,6 +881,7 @@ export function createController(deps: ControllerDeps): Controller {
       resetDemo,
       viewAs,
       useConnection,
+      cancelConnection,
       signIn,
       signUp,
       signOut,
@@ -690,6 +889,14 @@ export function createController(deps: ControllerDeps): Controller {
       createInvite,
       acceptInvite,
       refreshAccount,
+      explain,
     },
   };
+}
+
+/** Server addresses are compared and stored in one normal form (parseServerUrl). */
+function normaliseConfig(config: ConnectionConfig): Result<ConnectionConfig> {
+  if (config.mode !== 'server') return ok({ mode: 'demo' });
+  const url = parseServerUrl(config.serverUrl ?? '');
+  return url.ok ? ok({ mode: 'server', serverUrl: url.value }) : url;
 }

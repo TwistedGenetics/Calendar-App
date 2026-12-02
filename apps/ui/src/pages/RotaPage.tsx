@@ -29,7 +29,6 @@ import type { DraftChanges } from '@synclife/rota-import';
 import { useStore } from '../state/store';
 import { formatShortDate, minutesToHHMM, parseDateKey, parseHHMM } from '../domain/dates';
 import { toInstant } from '../domain/zoned';
-import { describeError } from '../model/errors';
 import {
   approvalDecisions,
   emptyChoices,
@@ -49,6 +48,7 @@ import type { CalendarId } from '../domain/types';
 import { SHIFT_TEMPLATE, shiftDef } from '../data/demo';
 import { sampleRota, type SampleRota } from '../data/sampleRota';
 import { templateFor } from '../services/rota';
+import { READ_TIMEOUT_MS, readProblemText, type ReadPhase } from '../services/rotaReader';
 import { randomUuid } from '../domain/ids';
 import { calVars, OwnerDot } from '../components/ui';
 import { MobileTopBar } from '../components/MobileBar';
@@ -89,10 +89,15 @@ function plural(n: number, one: string, many = `${one}s`) {
 }
 
 export function RotaPage({ mobile }: { mobile?: boolean }) {
-  const { state, dispatch, commands, platform, rota, ocrEngine } = useStore();
+  const { state, dispatch, commands, platform, rota, reader } = useStore();
   const [stage, setStage] = useState<Stage>('upload');
   const [source, setSource] = useState<Source | null>(null);
   const [step, setStep] = useState(0);
+  /** Real progress of the read (ISS-028): the first step stays active until the text has been read. */
+  const [phase, setPhase] = useState<ReadPhase | 'done'>('checking');
+  const [elapsed, setElapsed] = useState(0);
+  const [notice, setNotice] = useState<string | null>(null);
+  const cancelRef = useRef<AbortController | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [readFailure, setReadFailure] = useState<string | null>(null);
   const [choices, setChoices] = useState<RowChoices>(emptyChoices);
@@ -114,65 +119,123 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
   const preview = useMemo(() => sampleRota(state.now, member, me.name), [state.now, member, me.name]);
   const template = useMemo(() => templateFor(state.household.actingUserId, me.name, 'Europe/London'), [state.household.actingUserId, me.name]);
 
-  // Release any local image when leaving the flow (privacy default: originals are not kept).
+  // The photo shown beside the review exists only as ONE object URL on this device, owned here:
+  // created once when the file has been read, revoked exactly once (after review by default,
+  // on Discard / Start again / Cancel / a failed read, and when leaving the page).
+  const imageUrl = useRef<string | null>(null);
+  const releaseImage = () => {
+    if (imageUrl.current) URL.revokeObjectURL(imageUrl.current);
+    imageUrl.current = null;
+    setSource((src) => (src?.url ? { ...src, url: undefined } : src));
+  };
   useEffect(
     () => () => {
-      if (source?.url) URL.revokeObjectURL(source.url);
+      if (imageUrl.current) URL.revokeObjectURL(imageUrl.current);
+      imageUrl.current = null;
     },
-    [source],
+    [],
   );
 
   // Switching account restarts the flow so the destination is always the user's own calendar.
   useEffect(() => {
     run.current++;
+    cancelRef.current?.abort();
     setStage('upload');
     setReview(null);
     setResult(null);
   }, [state.household.actingUserId]);
 
+  // Leaving the page stops a read that is still running (the engine gets the abort).
+  useEffect(() => () => cancelRef.current?.abort(), []);
+
   // Processing: the pipeline runs while the steps are shown; review opens when both are done.
+  // A failed read returns to the upload screen at once with its message.
   useEffect(() => {
     if (stage !== 'processing') return;
-    if (step >= STEPS.length && (review || readFailure)) {
-      setEditing(false);
-      setStage(review ? 'review' : 'upload');
-      if (readFailure) setError(readFailure);
+    if (readFailure) {
+      setStage('upload');
+      setError(readFailure);
       return;
     }
-    if (step >= STEPS.length) return;
+    if (step >= STEPS.length && review) {
+      setEditing(false);
+      setStage('review');
+      return;
+    }
+    // "Read the text on the rota" stays active until the engine has actually read it.
+    const ceiling = phase === 'checking' || phase === 'recognising' ? 0 : STEPS.length;
+    if (step >= Math.min(STEPS.length, ceiling)) return;
     const t = setTimeout(() => setStep((x) => x + 1), 380);
     return () => clearTimeout(t);
-  }, [stage, step, review, readFailure]);
+  }, [stage, step, review, readFailure, phase]);
 
-  const begin = (src: Source, input: () => Promise<RotaInput | null>, sample: SampleRota | null) => {
+  // Long reads (the first one also loads recognition data) show how long they have taken.
+  useEffect(() => {
+    setElapsed(0);
+    if (stage !== 'processing' || phase !== 'recognising') return;
+    const t = setInterval(() => setElapsed((x) => x + 1), 1000);
+    return () => clearInterval(t);
+  }, [stage, phase]);
+
+  /** `input` reads the file; `preview` is the photo to show beside the review (images only). */
+  const begin = (src: Source, input: () => Promise<{ doc: RotaInput; preview?: Blob } | null>, sample: SampleRota | null) => {
     const id = ++run.current;
+    releaseImage();
+    cancelRef.current?.abort();
+    const cancel = new AbortController();
+    cancelRef.current = cancel;
     setError(null);
+    setNotice(null);
     setReadFailure(null);
     setReview(null);
     setChoices(emptyChoices());
     setImportError(null);
     setSource(src);
     setStep(0);
+    setPhase('checking');
     setStage('processing');
     void (async () => {
-      const doc = await input().catch(() => null);
+      const got = await input().catch(() => null);
       if (id !== run.current) return;
-      if (!doc) {
+      if (!got) {
+        setSource(null);
         setReadFailure('That file couldn’t be opened. Try another photo or screenshot.');
         return;
       }
-      const r = await rota.extract(doc, template, { calendarId: destination.contractId, now: toInstant(state.now) });
+      const doc = got.doc;
+      if (got.preview) {
+        // Shown beside the review on this device only (never uploaded).
+        imageUrl.current = URL.createObjectURL(got.preview);
+        const url = imageUrl.current;
+        setSource((current) => (current ? { ...current, url } : current));
+      }
+      const r = await reader.read(doc, template, { calendarId: destination.contractId, now: toInstant(state.now) }, { signal: cancel.signal, timeoutMs: READ_TIMEOUT_MS, onPhase: (p) => id === run.current && setPhase(p) });
       if (id !== run.current) return;
       if (!r.ok) {
-        setReadFailure(readMessage(r.error.message, doc.kind, !!ocrEngine));
+        // Nothing to review: the photo is released straight away (privacy default).
+        releaseImage();
+        setSource(null);
+        setReadFailure(readProblemText(r.problem, src.name, READ_TIMEOUT_MS, r.message));
         return;
       }
-      setReview({ batch: r.value, template, sample });
+      setPhase('done');
+      setReview({ batch: r.batch, template, sample });
     })();
   };
 
+  /** Cancel: the engine is told to stop, the photo is released, and nothing is saved. */
+  const cancelReading = () => {
+    run.current++;
+    cancelRef.current?.abort();
+    cancelRef.current = null;
+    releaseImage();
+    setSource(null);
+    setStage('upload');
+    setNotice(readProblemText('cancelled', ''));
+  };
+
   const trySample = () =>
-    begin({ name: 'Synthetic sample rota', kind: 'sample' }, async () => ({ kind: 'ocr', name: 'Synthetic sample rota', document: preview.document }), preview);
+    begin({ name: 'Synthetic sample rota', kind: 'sample' }, async () => ({ doc: { kind: 'ocr', name: 'Synthetic sample rota', document: preview.document } }), preview);
 
   const acceptFile = (file: PickedFile | null) => {
     if (!file) return;
@@ -190,9 +253,8 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
       { name: file.name, kind: isPdf ? 'pdf' : 'image' },
       async () => {
         const bytes = await file.bytes();
-        // Shown beside the review on this device only (never uploaded); released after review by default.
-        if (isImage) setSource((src) => (src ? { ...src, url: URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: file.mimeType })) } : src));
-        return isPdf ? { kind: 'pdf', name: file.name, bytes } : { kind: 'image', name: file.name, mimeType: file.mimeType, bytes };
+        if (isPdf) return { doc: { kind: 'pdf', name: file.name, bytes } };
+        return { doc: { kind: 'image', name: file.name, mimeType: file.mimeType, bytes }, preview: new Blob([new Uint8Array(bytes)], { type: file.mimeType }) };
       },
       null,
     );
@@ -238,7 +300,8 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
 
   const reset = () => {
     run.current++;
-    if (source?.url) URL.revokeObjectURL(source.url);
+    cancelRef.current?.abort();
+    releaseImage();
     setSource(null);
     setReview(null);
     setResult(null);
@@ -310,14 +373,11 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
     });
     setImporting(false);
     if (!r.ok) {
-      setImportError(describeError(r.error, 'import', state.household));
+      setImportError(commands.explain(r.error, 'import'));
       return;
     }
     setResult({ batchId: r.value.id, counts });
-    if (state.privacy.deleteRotaImages && source?.url) {
-      URL.revokeObjectURL(source.url);
-      setSource({ ...source, url: undefined });
-    }
+    if (state.privacy.deleteRotaImages) releaseImage();
     setStage('done');
   };
 
@@ -331,6 +391,10 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
   const errorLine = error ? (
     <p className="error-text rota-error" role="alert">
       <LuCircleAlert aria-hidden="true" /> {error}
+    </p>
+  ) : notice ? (
+    <p className="hint rota-error" role="status">
+      {notice}
     </p>
   ) : null;
 
@@ -444,6 +508,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
 
   // ---------------------------------------------------------------- Processing
   if (stage === 'processing') {
+    const photo = source?.kind === 'image';
     return shell(
       mobile ? 'Import Rota' : 'Rota Import',
       <div className={mobile ? 'm-pad' : 'rota-layout'}>
@@ -453,6 +518,10 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
               <LuScanLine aria-hidden="true" />
               Reading {source?.kind === 'sample' ? 'the sample rota' : `“${source?.name}”`}
             </h2>
+            <span className="badge">
+              <LuShieldCheck aria-hidden="true" />
+              Stays on this device
+            </span>
           </div>
           <div className="card-body proc-body">
             <ol className="steps" aria-live="polite">
@@ -463,12 +532,25 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
                 </li>
               ))}
             </ol>
+            {photo && step === 0 ? (
+              <p className="hint proc-status">
+                {phase === 'recognising' ? 'Reading the text on this device. Nothing is uploaded.' : 'Preparing the photo on this device.'}
+                {phase === 'recognising' && elapsed >= 3 ? <span aria-hidden="true"> {elapsed} s</span> : null}
+              </p>
+            ) : null}
+            {photo ? (
+              <div className="done-actions">
+                <button type="button" className="btn btn-outline" onClick={cancelReading}>
+                  Cancel
+                </button>
+              </div>
+            ) : null}
             <SourceThumb source={source} image={source?.kind === 'sample' ? sampleImage(preview, null) : null} />
           </div>
         </section>
         {mobile ? null : details}
       </div>,
-      reset,
+      photo ? cancelReading : reset,
     );
   }
 
@@ -481,7 +563,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
         <div className="card-head">
           <h2 className="card-title" id="done-title">
             <LuCheck aria-hidden="true" />
-            {batch?.undone ? 'Import undone' : `Rota imported into ${destination.name}`}
+            {batch?.undone ? 'Import undone' : batch?.undoPending ? 'Undo waiting for a connection' : `Rota imported into ${destination.name}`}
           </h2>
         </div>
         <div className="card-body done-body">
@@ -493,10 +575,12 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
           </div>
           <p className="muted">
             {state.privacy.deleteRotaImages ? 'The original image has been discarded from this device. ' : ''}
-            The whole import is one batch, so you can undo it in one step.
+            {batch?.undoPending
+              ? 'The import will be undone in one step when you’re back online. Until then its shifts stay in your calendar.'
+              : 'The whole import is one batch, so you can undo it in one step.'}
           </p>
           <div className="done-actions">
-            {!batch?.undone ? (
+            {!batch?.undone && !batch?.undoPending ? (
               <button type="button" className="btn" onClick={() => void commands.undoImport(result.batchId)}>
                 <LuUndo2 aria-hidden="true" />
                 Undo import
@@ -663,13 +747,6 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
   );
 }
 
-/** Plain-language reason a document could not be read (no document content is quoted). */
-function readMessage(message: string, kind: RotaInput['kind'], hasEngine: boolean): string {
-  if (kind === 'image' && !hasEngine) return 'This device can’t read rota photos yet: on-device text recognition isn’t available in this version. Try the sample rota to see how the review works.';
-  if (kind === 'pdf') return 'PDF rotas can’t be read yet. Take a screenshot or photo of the rota instead.';
-  return `The rota couldn’t be read. ${message}`;
-}
-
 function RotaWarnings({ warnings }: { warnings: RotaWarning[] }) {
   return (
     <ul className="rv-warnings" aria-label="Things to check">
@@ -733,9 +810,9 @@ function ImportDetails({ destinationId }: { destinationId: CalendarId }) {
               <div key={b.id} className="recent-import">
                 <span>
                   {plural(b.addedCount, 'entry', 'entries')} · {state.calendars[b.calendarId].name}
-                  {b.undone ? ' · undone' : ''}
+                  {b.undone ? ' · undone' : b.undoPending ? ' · undo waiting to sync' : ''}
                 </span>
-                {!b.undone ? (
+                {!b.undone && !b.undoPending ? (
                   <button type="button" className="btn btn-sm" onClick={() => void commands.undoImport(b.id)}>
                     <LuUndo2 aria-hidden="true" />
                     Undo

@@ -20,7 +20,7 @@ import { eventLabel } from '../model/labels';
 import { engine } from '../services/engine';
 import { createController, type Commands } from './controller';
 import { readThemePref, writeThemePref } from '../theme/preference';
-import { DEMO_LABEL, type AccountStatus, type ConnectionConfig, type ConnectionMode } from '../services/connection';
+import { DEMO_LABEL, type AccountStatus, type ConnectionConfig, type ConnectionMode, type ConnectionProblem } from '../services/connection';
 
 export interface PrivacySettings {
   deleteRotaImages: boolean;
@@ -66,6 +66,14 @@ export interface ImportBatch {
   at: Date;
   undone: boolean;
   previousCoverage: Coverage;
+  /**
+   * Every event the import touched, as it was just before (null: the import created it).
+   * Undo is checked against this before saying the calendar is "back as it was" (ISS-031).
+   */
+  before: Record<string, CalendarEvent | null>;
+  /** Undo was asked for while offline: it waits, with this operation ID, and runs on reconnect. */
+  undoPending?: boolean;
+  undoOperationId?: string;
 }
 
 export type UndoAction = { kind: 'restore'; events: CalendarEvent[] } | { kind: 'undoImport'; id: string };
@@ -103,7 +111,12 @@ export interface State {
   /** Presentation slot of the signed-in member (first member of the household -> 'jamie'). */
   currentUser: UserId;
   account: AccountView;
+  /** The connection in use: its household stays active until a sign-in elsewhere succeeds (ISS-030). */
   connection: ConnectionView;
+  /** A connection chosen on "Connect to" that is not signed in yet (sign-in and create-account use it). */
+  pendingConnection: ConnectionView | null;
+  /** Household server mode: why sync is offline (device offline or server unreachable), for the status badge. */
+  connectionProblem: ConnectionProblem | null;
   authScreen: AuthScreen | null;
   /** True until the adapter has answered for the first time. */
   loading: boolean;
@@ -165,7 +178,11 @@ export type Action =
   | { type: 'writeResult'; events: CalendarEvent[] }
   | { type: 'syncState'; sync: SyncState }
   | { type: 'importApplied'; batch: ImportBatch; coverageUntil: LocalDate | null }
-  | { type: 'importUndone'; id: string }
+  /** `message`: what the toast may truthfully say (back as it was, or what did not come back). */
+  | { type: 'importUndone'; id: string; message: string; exact: boolean }
+  | { type: 'importUndoPending'; id: string; operationId: string }
+  /** The waiting undo was refused (for example a conflict): nothing is waiting any more. */
+  | { type: 'importUndoCleared'; id: string }
   | { type: 'toast'; message: string; undo?: UndoAction; tone?: 'error' }
   | { type: 'dismissToast' }
   | { type: 'welcome' }
@@ -173,6 +190,8 @@ export type Action =
   | { type: 'seenNotifications' }
   | { type: 'resetDemo' }
   | { type: 'connection'; connection: ConnectionView }
+  | { type: 'pendingConnection'; connection: ConnectionView | null }
+  | { type: 'connectionProblem'; problem: ConnectionProblem | null }
   | { type: 'account'; status: AccountStatus; info: AccountInfo | null; demoHousehold: boolean }
   | { type: 'invite'; invite: { code: string; expiresAt: string } }
   | { type: 'showAuth'; screen: AuthScreen | null }
@@ -257,6 +276,8 @@ export function initialState(now: Date, hash = '', ignoreStored = false): State 
     currentUser,
     account: { status: 'unknown', info: null, demoHousehold: false, invite: null },
     connection: { mode: 'demo', label: DEMO_LABEL, serverUrl: null },
+    pendingConnection: null,
+    connectionProblem: null,
     authScreen: null,
     loading: true,
     household: demoHouseholdIndex(DEMO_USER_IDS[currentUser]),
@@ -418,10 +439,14 @@ export function reducer(state: State, action: Action): State {
       return {
         ...state,
         coverage: batch.previousCoverage,
-        imports: state.imports.map((b) => (b.id === action.id ? { ...b, undone: true } : b)),
-        toast: { id: ++toastSeq, message: 'Import undone. Your calendar is back as it was.' },
+        imports: state.imports.map((b) => (b.id === action.id ? { ...b, undone: true, undoPending: false } : b)),
+        toast: { id: ++toastSeq, message: action.message, ...(action.exact ? {} : { tone: 'error' as const }) },
       };
     }
+    case 'importUndoPending':
+      return { ...state, imports: state.imports.map((b) => (b.id === action.id ? { ...b, undoPending: true, undoOperationId: action.operationId } : b)) };
+    case 'importUndoCleared':
+      return { ...state, imports: state.imports.map((b) => (b.id === action.id ? { ...b, undoPending: false } : b)) };
     case 'toast':
       return { ...state, toast: { id: ++toastSeq, message: action.message, undo: action.undo, tone: action.tone } };
     case 'dismissToast':
@@ -433,7 +458,11 @@ export function reducer(state: State, action: Action): State {
     case 'seenNotifications':
       return { ...state, notificationsSeen: true };
     case 'connection':
-      return { ...state, connection: action.connection };
+      return { ...state, connection: action.connection, connectionProblem: null };
+    case 'pendingConnection':
+      return { ...state, pendingConnection: action.connection };
+    case 'connectionProblem':
+      return state.connectionProblem === action.problem ? state : { ...state, connectionProblem: action.problem };
     case 'account': {
       const sameAccount = state.account.info?.userId === action.info?.userId && state.account.info?.householdId === action.info?.householdId;
       const base = sameAccount ? state : reducer(state, { type: 'signedOutData' });
@@ -481,8 +510,12 @@ interface StoreValue {
   /** Camera, files, secure storage and notifications for this runtime (contract PlatformServices). */
   platform: PlatformServices;
   connection: () => import('../services/connection').AppConnection;
+  /** The connection sign-in and create-account use: the pending one, else the active one. */
+  authConnection: () => import('../services/connection').AppConnection;
   /** The real rota import pipeline (extract, reviseDraft, compare; approve/undo go through commands). */
   rota: RotaImportAdapter;
+  /** Reads a rota on this device with cancel, time-out and typed failures (services/rotaReader.ts). */
+  reader: import('../services/rotaReader').RotaReader;
   /** Name of the on-device OCR engine, or null when photos cannot be read here. */
   ocrEngine: string | null;
 }
@@ -542,7 +575,7 @@ export function StoreProvider({ children, platform: given }: { children: ReactNo
   }, []);
 
   const value = useMemo(
-    () => ({ state, dispatch, commands: controller.commands, platform, connection: controller.connection, rota: controller.rota, ocrEngine: controller.ocrEngine }),
+    () => ({ state, dispatch, commands: controller.commands, platform, connection: controller.connection, authConnection: controller.authConnection, rota: controller.rota, reader: controller.reader, ocrEngine: controller.ocrEngine }),
     [state, controller, platform],
   );
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

@@ -3,7 +3,7 @@
 // server" talks to a self-hosted server through @synclife/sync's createRemoteConnection
 // (see remoteConnection.ts). The UI consumes only contract interfaces from here on:
 // AuthAdapter, PairingAdapter and RepositoryAdapterV2 (as UiRepository).
-import type { AccountInfo, AuthAdapter, PairingAdapter, Result } from '@synclife/contracts';
+import type { AccountInfo, AuthAdapter, ContractError, PairingAdapter, Result } from '@synclife/contracts';
 import type { UiRepository } from './repositoryV2';
 
 export type ConnectionMode = 'demo' | 'server';
@@ -31,6 +31,16 @@ export interface DemoControls {
   asPartner<T>(fn: (repo: UiRepository) => Promise<T>): Promise<Result<T>>;
 }
 
+/**
+ * Why a household server could not be used (ISS-032):
+ *  - device-offline: this device has no network connection;
+ *  - unreachable: the device is online but the server can't be reached (DNS, TLS, refused,
+ *    timed out, or blocked by the app's connect-src);
+ *  - server-error: the server answered with an error of its own (5xx);
+ *  - not-synclife: something answered, but not a SYNC LIFE server (a web page, a 404).
+ */
+export type ConnectionProblem = 'device-offline' | 'unreachable' | 'server-error' | 'not-synclife';
+
 export interface AppConnection {
   readonly mode: ConnectionMode;
   /** Short description for Settings, e.g. "Demo (on this device)" or the server's host name. */
@@ -40,10 +50,26 @@ export interface AppConnection {
   /** Repository for the signed-in member of a paired household, started (cache loaded, first sync). */
   openRepository(): Promise<Result<UiRepository>>;
   readonly demo?: DemoControls;
+  /** Household servers: why `error` happened, when it was the connection rather than the server's answer. */
+  diagnose?(error: ContractError): ConnectionProblem | null;
   close(): void;
 }
 
 export const DEMO_LABEL = 'Demo (on this device)';
+
+/** Plain wording for a connection problem; `host` is the server's host name (never a token or path). */
+export function connectionProblemText(problem: ConnectionProblem, host: string): string {
+  switch (problem) {
+    case 'device-offline':
+      return 'You’re offline. Connect and try again.';
+    case 'unreachable':
+      return `Can’t reach ${host}. Check the address or try again later.`;
+    case 'server-error':
+      return `${host} had a problem and couldn’t finish. Try again later.`;
+    case 'not-synclife':
+      return `${host} answered, but it doesn’t look like a SYNC LIFE server. Check the address.`;
+  }
+}
 
 /** Accepts https URLs, and http only for this computer (local test servers). */
 export function parseServerUrl(input: string): Result<string> {

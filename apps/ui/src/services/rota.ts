@@ -9,7 +9,7 @@
 // one, photos are refused with an explanation and the sample rota still runs the
 // real pipeline from a synthetic OCR document.
 import type { PlatformServices, RotaTemplate, UserId } from '@synclife/contracts';
-import { createRotaAdapter, sha256Hex, type OcrEngine, type RotaImportAdapter } from '@synclife/rota-import';
+import { createCanvasImageDecoder, createRotaAdapter, sha256Hex, type ImageDecoder, type OcrEngine, type RotaImportAdapter } from '@synclife/rota-import';
 import { SHIFT_TEMPLATE } from '../data/demo';
 import { minutesToTime } from '../domain/zoned';
 
@@ -30,9 +30,19 @@ export function findOcrEngine(platform?: PlatformServices): OcrEngine | null {
   return isOcrEngine(candidate) ? candidate : null;
 }
 
-export function createUiRotaAdapter(platform?: PlatformServices): { adapter: RotaImportAdapter; engine: OcrEngine | null } {
+export function createUiRotaAdapter(platform?: PlatformServices, imageDecoder: ImageDecoder | null = platformImageDecoder()): { adapter: RotaImportAdapter; engine: OcrEngine | null } {
   const engine = findOcrEngine(platform);
-  return { adapter: createRotaAdapter(engine ? { ocrEngine: engine } : {}), engine };
+  // With an engine, photos are preprocessed first (Stream D benchmark: 210/231 exact entries with it, 11/231 without).
+  return { adapter: createRotaAdapter(engine ? { ocrEngine: engine, ...(imageDecoder ? { imageDecoder } : {}) } : {}), engine };
+}
+
+/**
+ * The browser / WebView / Electron image decoder (createImageBitmap + canvas), so photos are
+ * straightened and evened out before recognition (docs/rota-import/OCR-ENGINES.md). Null where
+ * the runtime has none (Node tests): images then go to the engine as they are.
+ */
+export function platformImageDecoder(): ImageDecoder | null {
+  return typeof (globalThis as { createImageBitmap?: unknown }).createImageBitmap === 'function' ? createCanvasImageDecoder() : null;
 }
 
 /** Stable UUID-shaped template ID per user (the template belongs to the user, not the device). */
