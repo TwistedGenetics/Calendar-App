@@ -3,10 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseDraftBatch } from '@synclife/contracts';
-import type { DraftBatch, FieldEvidence } from '@synclife/contracts';
+import type { DraftBatch, FieldEvidence, ImportReceipt } from '@synclife/contracts';
+import { FIXTURE_NOW, fixtureId, IDS } from '@synclife/contracts/fixtures';
 import { buildOcrDocument } from '../fixtures/builder';
 import { ALL_FIXTURES, doc, NIGHTS, SAM_TEMPLATE, TWO_WEEK } from '../fixtures/rotas';
-import { reviseDraft, suggestFromLegend, validateTemplate } from '../src/index';
+import { deletedEventDays, reviseDraft, suggestFromLegend, undoAvailableUntil, validateTemplate } from '../src/index';
+import { createFakeRepo, type FakeRepo } from './helpers/fake-repo';
 import { adapter, extractDoc, extractFixture } from './helpers/setup';
 
 const fieldsOf = (b: DraftBatch) => b.shifts.flatMap((s) => [s.date, s.code, s.start, s.end, s.breakMinutes] as FieldEvidence<unknown>[]);
@@ -101,4 +103,111 @@ test('v0.3 ShiftCodeDef.aliases: matching uses aliases, events keep the canonica
   // A rota key that lists an alias explains the code it belongs to (no duplicate code is suggested).
   const s = suggestFromLegend(template, [{ code: 'XT', label: 'Training', kind: 'shift', start: '09:00', end: '17:00', evidence: { bbox: { x0: 0, y0: 0, x1: 1, y1: 1 }, text: 'XT Training' }, confidence: 0.9 }]);
   assert.deepEqual(s.map((x) => [x.type, x.type === 'update-code' ? x.code : '']), [['update-code', 'TR']]);
+});
+
+// ---------- leave that replaces work (v0.3 event field, rota-004 decision) and retention (ADR-021)
+
+const op = (n: number) => fixtureId(0xe300 + n);
+const meta = (n: number) => ({ operationId: op(n), approvedBy: IDS.sam, now: FIXTURE_NOW });
+/** Live events, every field but the bookkeeping ones (revision, updatedAt, updatedBy), in a stable order. */
+const content = (repo: FakeRepo) =>
+  JSON.stringify(
+    [...repo.events.values()]
+      .filter((e) => !e.deletedAt)
+      .sort((x, y) => x.id.localeCompare(y.id))
+      .map((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !['revision', 'updatedAt', 'updatedBy'].includes(k)).sort(([a], [b]) => a.localeCompare(b)))),
+  );
+const later = (days: number) => new Date(Date.parse(FIXTURE_NOW) + days * 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+async function proposalFor(repo: FakeRepo, a = adapter()) {
+  const batch = await extractFixture(a, TWO_WEEK);
+  const listed = await repo.listEvents({ window: { start: '2026-12-01T00:00:00Z', end: '2027-01-01T00:00:00Z' } });
+  assert.ok(listed.ok);
+  return { a, batch, proposal: a.compare(batch, listed.value) };
+}
+
+test('v0.3 leaveCoversWork: set only on the user\'s explicit confirmation, never inferred', async () => {
+  // Without a confirmation, imported leave never says it replaces work.
+  const plainRepo = createFakeRepo();
+  const plain = await proposalFor(plainRepo);
+  const leaveDrafts = plain.proposal.additions.filter((x) => x.draft.kind === 'leave');
+  assert.equal(leaveDrafts.length, 2);
+  assert.ok(plain.proposal.additions.every((x) => !('leaveCoversWork' in x.draft)), 'compare() never sets it');
+  assert.ok((await plain.a.approve(plain.proposal, { excluded: [], removeCancelled: [] }, plainRepo, meta(1))).ok);
+  assert.ok([...plainRepo.events.values()].every((e) => e.leaveCoversWork === undefined));
+
+  // Confirmed for one leave day: that event only.
+  const repo = createFakeRepo();
+  const { a, proposal } = await proposalFor(repo);
+  const [first, second] = proposal.additions.filter((x) => x.draft.kind === 'leave');
+  const before = content(repo);
+  const calls = repo.applyCalls;
+  const shiftDraft = proposal.additions.find((x) => x.draft.kind === 'shift')!;
+  for (const bad of [{ leaveCoversWork: [shiftDraft.draftId] }, { leaveCoversWork: [first!.draftId], excluded: [first!.draftId] }, { leaveCoversWork: 'all' as unknown as string[] }, { leaveCoversWork: [fixtureId(0x9999)] }]) {
+    const r = await a.approve(proposal, { excluded: [], removeCancelled: [], ...bad }, repo, meta(2));
+    assert.ok(!r.ok && r.error.code === 'invalid', JSON.stringify(bad));
+  }
+  assert.equal(repo.applyCalls, calls, 'refused decisions write nothing');
+  const approved = await a.approve(proposal, { excluded: [], removeCancelled: [], leaveCoversWork: [first!.draftId] }, repo, meta(3));
+  assert.ok(approved.ok, JSON.stringify(!approved.ok && approved.error));
+  assert.equal(repo.events.get(first!.draft.id)!.leaveCoversWork, true);
+  assert.equal(repo.events.get(second!.draft.id)!.leaveCoversWork, undefined);
+  assert.ok([...repo.events.values()].filter((e) => e.kind !== 'leave').every((e) => e.leaveCoversWork === undefined));
+  // A proposal that already carries the field (tampered, or from elsewhere) is refused.
+  const tampered = structuredClone(proposal);
+  (tampered.additions.find((x) => x.draft.kind === 'leave')!.draft as { leaveCoversWork?: boolean }).leaveCoversWork = true;
+  const t = await a.approve(tampered, { excluded: [], removeCancelled: [] }, createFakeRepo(), meta(4));
+  assert.ok(!t.ok && t.error.code === 'invalid');
+  // Undo removes it with the event.
+  assert.ok((await a.undo(approved.value, repo, { operationId: op(5) })).ok);
+  assert.equal(content(repo), before);
+});
+
+test('v0.3 leaveCoversWork: confirming leave that is already in the calendar is an exact, undoable change', async () => {
+  const repo = createFakeRepo();
+  const first = await proposalFor(repo);
+  assert.ok((await first.a.approve(first.proposal, { excluded: [], removeCancelled: [] }, repo, meta(10))).ok);
+  const afterFirst = content(repo);
+  // The same rota again: everything is a duplicate; the user now confirms one leave day.
+  const again = await proposalFor(repo, adapter({ newId: () => fixtureId(0xb777) }));
+  const dup = again.proposal.duplicates.find((x) => x.existing.kind === 'leave')!;
+  assert.ok(dup);
+  const r = await again.a.approve(again.proposal, { excluded: [], removeCancelled: [], leaveCoversWork: [dup.draftId] }, repo, meta(11));
+  assert.ok(r.ok, JSON.stringify(!r.ok && r.error));
+  assert.deepEqual(r.value.applied.operations, [{ op: 'update', id: dup.existing.id, patch: { leaveCoversWork: true }, expectedRevision: dup.existing.revision }]);
+  assert.equal(repo.events.get(dup.existing.id)!.leaveCoversWork, true);
+  const inverse = r.value.inverse.operations[0]!;
+  assert.ok(inverse.op === 'update' && inverse.patch.leaveCoversWork === null);
+  assert.ok((await again.a.undo(r.value, repo, { operationId: op(12) })).ok);
+  const e = repo.events.get(dup.existing.id)!;
+  assert.ok(!('leaveCoversWork' in e) && e.revision === dup.existing.revision + 2);
+  assert.equal(content(repo), afterFirst, 'only revisions moved');
+});
+
+test('ADR-021 retention: undo of an import older than the retention period fails before any write (restore_expired)', async () => {
+  for (const [retention, days] of [[undefined, 30], [{ deletedEventDays: 7 }, 7]] as const) {
+    const repo = createFakeRepo(retention ? { retention } : {});
+    const { a, proposal } = await proposalFor(repo);
+    const cancel = proposal.possibleCancellations.map((c) => c.existing.id);
+    const approved = await a.approve(proposal, { excluded: [], removeCancelled: cancel }, repo, meta(20));
+    assert.ok(approved.ok);
+    const receipt = approved.value;
+    assert.equal(undoAvailableUntil(receipt, retention ? { retention } : null), later(days));
+    const afterImport = content(repo);
+    const calls = repo.applyCalls;
+    const expired = await a.undo(receipt, repo, { operationId: op(21), now: later(days + 0.01) });
+    assert.ok(!expired.ok && expired.error.code === 'not_found' && expired.error.reason === 'restore_expired', JSON.stringify(!expired.ok && expired.error));
+    assert.match(expired.error.message, new RegExp(`more than ${days} days old`));
+    assert.equal(repo.applyCalls, calls, 'nothing was sent to the repository');
+    assert.equal(content(repo), afterImport);
+    // The adapter's clock is used when undo() is given no time; an explicit time wins.
+    const lateAdapter = adapter({ now: () => later(days + 1) });
+    const viaClock = await lateAdapter.undo(receipt, repo, { operationId: op(22) });
+    assert.ok(!viaClock.ok && viaClock.error.reason === 'restore_expired');
+    const inTime = await lateAdapter.undo(receipt, repo, { operationId: op(23), now: later(days - 0.01) });
+    assert.ok(inTime.ok, JSON.stringify(!inTime.ok && inTime.error));
+  }
+  assert.equal(deletedEventDays({ retention: { deletedEventDays: 0 } }), 30, 'a nonsensical period falls back to the ADR-021 default');
+  const r = await adapter().undo({} as ImportReceipt, createFakeRepo(), { operationId: op(30), now: 'yesterday' });
+  assert.ok(!r.ok && r.error.code === 'invalid');
 });

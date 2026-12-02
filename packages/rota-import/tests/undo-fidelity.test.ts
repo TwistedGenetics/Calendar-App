@@ -96,9 +96,10 @@ test('the inverse of a removal is restore + a patch that sets every client field
   assert.deepEqual(update.patch, fullContentPatch(original));
   assert.deepEqual(
     Object.keys(update.patch).sort(),
-    ['breakMinutes', 'end', 'kind', 'location', 'notes', 'recurrence', 'recurrenceOf', 'shiftCode', 'source', 'start', 'timing', 'title', 'zone'].sort(),
+    ['breakMinutes', 'end', 'kind', 'leaveCoversWork', 'location', 'notes', 'recurrence', 'recurrenceOf', 'shiftCode', 'source', 'start', 'timing', 'title', 'zone'].sort(),
   );
   assert.equal(update.patch.breakMinutes, null);
+  assert.equal(update.patch.leaveCoversWork, null, 'v0.3: the confirmation is cleared where the original had none');
   assert.equal(update.patch.source, null);
 });
 

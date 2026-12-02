@@ -43,7 +43,7 @@ const NOW = '2026-12-01T10:30:00Z';
  * `redactTombstones`: a deleted event is stored without notes and location, and `restore`
  * brings back only what was stored (the behaviour of a cache that keeps slim tombstones).
  */
-export function createFakeRepo(options: { userId?: UserId; events?: CalendarEvent[]; calendars?: Calendar[]; redactTombstones?: boolean } = {}): FakeRepo {
+export function createFakeRepo(options: { userId?: UserId; events?: CalendarEvent[]; calendars?: Calendar[]; redactTombstones?: boolean; retention?: Session['retention'] } = {}): FakeRepo {
   let userId: UserId = options.userId ?? IDS.sam;
   const calendars = options.calendars ?? CALENDARS;
   const events = new Map<string, CalendarEvent>((options.events ?? []).map((e) => [e.id, structuredClone(e)]));
@@ -74,7 +74,7 @@ export function createFakeRepo(options: { userId?: UserId; events?: CalendarEven
     },
     async getSession(): Promise<Result<Session>> {
       if (userId === IDS.outsider) return ok({ userId, householdId: IDS.otherHousehold, members: MEMBERS });
-      return ok({ userId, householdId: IDS.household, members: MEMBERS });
+      return ok({ userId, householdId: IDS.household, members: MEMBERS, ...(options.retention ? { retention: options.retention } : {}) });
     },
     async listCalendars() {
       if (userId === IDS.outsider) return ok([]);

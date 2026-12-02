@@ -1,6 +1,6 @@
 // RotaAdapter implementation (contract v0.1) plus small review helpers for the UI.
-import type { CalendarEvent, CalendarId, DraftBatch, ImportProposal, Instant, Result, RotaAdapter, RotaInput, RotaTemplate } from '@synclife/contracts';
-import { approveProposal, undoReceipt } from './approve';
+import type { CalendarEvent, CalendarId, DraftBatch, ImportProposal, ImportReceipt, Instant, RepositoryAdapter, Result, RotaAdapter, RotaInput, RotaTemplate, UserId, WriteMeta } from '@synclife/contracts';
+import { approveProposal, undoReceipt, type RotaApprovalDecisions } from './approve';
 import { DEFAULT_THRESHOLDS, type Thresholds } from './cells';
 import { compareBatch } from './compare';
 import { extractDetailed, extractDraftBatch, type ExtractDetails, type PreprocessPass } from './extract';
@@ -36,6 +36,8 @@ export interface RotaAdapterOptions {
   /** Templates compare() can use for batches it did not extract itself (zone and code labels). */
   templates?: RotaTemplate[];
   thresholds?: Thresholds;
+  /** Wall clock for undo's retention check when `undo()` is not given `now` (default: the device clock). */
+  now?: () => Instant;
 }
 
 export interface ReadOptions {
@@ -56,6 +58,10 @@ export interface RotaImportAdapter extends RotaAdapter {
   registerTemplate(template: RotaTemplate): void;
   /** Applies the user's answers/corrections to one draft and re-validates the batch. */
   reviseDraft(batch: DraftBatch, draftId: string, changes: DraftChanges): Result<DraftBatch>;
+  /** approve() with the leave the user confirmed replaces work (rota-004 `leaveCoversWork`). */
+  approve(proposal: ImportProposal, decisions: RotaApprovalDecisions, repo: RepositoryAdapter, meta: WriteMeta & { approvedBy: UserId; now: Instant }): Promise<Result<ImportReceipt>>;
+  /** undo(); `now` is checked against the session's retention (ADR-021, reason 'restore_expired'). */
+  undo(receipt: ImportReceipt, repo: RepositoryAdapter, meta: WriteMeta & { now?: Instant }): Promise<Result<void>>;
 }
 
 export function createRotaAdapter(options: RotaAdapterOptions = {}): RotaImportAdapter {
@@ -94,8 +100,8 @@ export function createRotaAdapter(options: RotaAdapterOptions = {}): RotaImportA
     approve(proposal, decisions, repo, meta) {
       return approveProposal(proposal, decisions, repo, meta);
     },
-    undo(receipt, repo, meta) {
-      return undoReceipt(receipt, repo, meta);
+    undo(receipt, repo, meta: WriteMeta & { now?: Instant }) {
+      return undoReceipt(receipt, repo, meta && meta.now === undefined && options.now ? { ...meta, now: options.now() } : meta);
     },
     registerTemplate(template) {
       templates.set(template.id, template);

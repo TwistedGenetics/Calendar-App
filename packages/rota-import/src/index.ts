@@ -9,8 +9,8 @@ export type { RotaAdapterOptions, RotaImportAdapter, RotaImportDetails, ReadOpti
 export { reviseDraft } from './revise';
 export type { DraftChanges } from './revise';
 export { compareBatch, eventIdFor, isDayMarker } from './compare';
-export { approveProposal, undoReceipt, diffPatch, inversePatch, fullContentPatch } from './approve';
-export type { UndoConflict } from './approve';
+export { approveProposal, undoReceipt, diffPatch, inversePatch, fullContentPatch, deletedEventDays, undoAvailableUntil, DEFAULT_DELETED_EVENT_DAYS } from './approve';
+export type { UndoConflict, RotaApprovalDecisions } from './approve';
 export { extractDraftBatch, extractDetailed, autoImageDecoder, DEFAULT_PASSES, BINARY_PASS, MAX_PDF_BYTES } from './extract';
 export type { ExtractDetails, PageInfo, PreprocessPass } from './extract';
 export { DEFAULT_THRESHOLDS } from './cells';
