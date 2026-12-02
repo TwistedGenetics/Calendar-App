@@ -274,7 +274,7 @@ function TimedEvent({ seg, z }: { seg: Segment; z: number }) {
       type="button"
       className={`tg-event ${short ? 'short' : ''}`}
       style={style}
-      aria-label={eventAriaLabel(e, cal)}
+      aria-label={eventAriaLabel(e, cal, state.household.members)}
       onClick={(ev) => {
         ev.stopPropagation();
         dispatch({ type: 'openDialog', dialog: { kind: 'event', id: e.id } });

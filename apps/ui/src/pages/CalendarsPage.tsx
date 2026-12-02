@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { LuCalendar, LuCheck, LuEye, LuLock, LuPalette, LuRotateCcw, LuShieldCheck, LuUserX, LuUsers } from 'react-icons/lu';
+import { LuCalendar, LuCheck, LuDownload, LuEye, LuLock, LuPalette, LuRotateCcw, LuShieldCheck, LuUserX, LuUsers } from 'react-icons/lu';
+import { calendarIcs, downloadText, icsAvailable } from '../services/calendarExport';
 import { useStore } from '../state/store';
 import type { CalendarDef, UserId } from '../domain/types';
 import { accessFor, accessLabel, canManageCalendar } from '../domain/permissions';
@@ -196,6 +197,23 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
           {pass ? ' (meets WCAG AA).' : '. Below AA 4.5:1, choose another shade.'}
           <span className="sr-only"> Event fill {palette.fill}. Calendar name colour {palette.text}, {fgContrast.toFixed(1)}:1.</span>
         </span>
+        {icsAvailable() ? (
+          <button
+            type="button"
+            className="btn btn-sm cal-export"
+            onClick={() => {
+              const contract = state.contractCalendars.find((c) => c.id === cal.contractId);
+              const r = contract ? calendarIcs(contract, Object.values(state.records), state.now) : null;
+              if (r?.ok) {
+                downloadText(r.value.fileName, r.value.text);
+                dispatch({ type: 'toast', message: `Exported ${cal.name} as ${r.value.fileName}` });
+              } else dispatch({ type: 'toast', message: r && !r.ok ? r.error.message : 'The calendar couldn’t be exported.', tone: 'error' });
+            }}
+          >
+            <LuDownload aria-hidden="true" />
+            Export calendar (.ics)
+          </button>
+        ) : null}
       </div>
     </section>
   );

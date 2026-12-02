@@ -7,11 +7,12 @@
 import type { AvailabilityInput, Calendar, CalendarEvent, DayAvailability as EngineDay, FreeWindow as EngineWindow, LocalDate, WindowReason } from '@synclife/contracts';
 import { dateKey, diffMinutes, formatTime, parseDateKey, startOfDay } from './dates';
 import type { UserId } from './types';
-import { addLocalDays, deviceZone, startOfLocalDay } from './zoned';
+import { addLocalDays, deviceZone, startOfLocalDay, toInstant } from './zoned';
 import { engine as defaultEngine, type UiEngine } from '../services/engine';
 import { coverageToContract, rulesFromSettings } from '../model/mapping';
 import type { HouseholdIndex } from '../model/household';
 import type { TogetherSettings } from './types';
+import { engineExtras, isWindow, tryEngine, type EngineExtras } from '../services/engineExtras';
 
 export interface BusyBlock {
   start: Date;
@@ -150,4 +151,68 @@ export function upcomingWindows(range: DayAvailability[], now: Date, limit: numb
     .map((w) => (w.start < now ? { ...w, start: now, minutes: diffMinutes(now, w.end), startReason: 'Free from now', startCode: null } : w))
     .filter((w) => w.minutes >= 30)
     .slice(0, limit);
+}
+
+/** Converts one engine window to the view model (same wording as a day's windows). */
+export function toViewWindow(w: EngineWindow, source: TogetherSource): FreeWindow {
+  return {
+    start: new Date(w.start),
+    end: new Date(w.end),
+    minutes: w.minutes,
+    startReason: describeReason(w.startReason, w, source),
+    endReason: describeReason(w.endReason, w, source),
+    startCode: w.startReason,
+    endCode: w.endReason,
+  };
+}
+
+/** Clips a window that has already started to "now" (as upcomingWindows does). */
+function fromNow(w: FreeWindow, now: Date): FreeWindow | null {
+  if (w.end <= now) return null;
+  const clipped = w.start < now ? { ...w, start: now, minutes: diffMinutes(now, w.end), startReason: 'Free from now', startCode: null } : w;
+  return clipped.minutes >= 30 ? clipped : null;
+}
+
+/**
+ * The next Together Time window starting at or after `after` (or still running then).
+ * Uses the engine's findNextTogetherWindow when it exists (services/engineExtras.ts);
+ * otherwise the windows of calculateAvailability over the same range.
+ */
+export function nextWindow(
+  input: AvailabilityInput,
+  range: DayAvailability[],
+  source: TogetherSource,
+  now: Date,
+  after: Date,
+  extras: EngineExtras = engineExtras(),
+): FreeWindow | null {
+  if (extras.findNextTogetherWindow) {
+    const found = tryEngine(() => extras.findNextTogetherWindow!(input, toInstant(after)));
+    if (found === null) return null;
+    if (isWindow(found)) {
+      const view = fromNow(toViewWindow(found, source), now);
+      if (view && view.end > after) return view;
+    }
+  }
+  const windows = upcomingWindows(range, now, 500);
+  return windows.find((w) => w.end > after && w.start >= after) ?? windows.find((w) => w.end > after) ?? null;
+}
+
+/** The longest windows in the range, in time order (engine rankTogetherWindows when present). */
+export function bestWindows(input: AvailabilityInput, range: DayAvailability[], source: TogetherSource, now: Date, limit: number, extras: EngineExtras = engineExtras()): FreeWindow[] {
+  if (extras.rankTogetherWindows) {
+    const ranked = tryEngine(() => extras.rankTogetherWindows!(input, { limit: limit + 2 }));
+    if (Array.isArray(ranked) && ranked.every(isWindow)) {
+      return ranked
+        .map((w) => fromNow(toViewWindow(w, source), now))
+        .filter((w): w is FreeWindow => w !== null)
+        .slice(0, limit)
+        .sort((a, b) => a.start.getTime() - b.start.getTime());
+    }
+  }
+  return upcomingWindows(range, now, 20)
+    .slice()
+    .sort((a, b) => b.minutes - a.minutes || a.start.getTime() - b.start.getTime())
+    .slice(0, limit)
+    .sort((a, b) => a.start.getTime() - b.start.getTime());
 }

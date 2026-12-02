@@ -2,7 +2,7 @@ import { useEffect, useId, useState, type CSSProperties, type ReactNode } from '
 import { LuHouse } from 'react-icons/lu';
 import type { CalendarDef, CalendarId, CalEvent, Member, UserId } from '../domain/types';
 import { formatFullDate, formatTimeRange } from '../domain/dates';
-import { MEMBERS } from '../data/demo';
+import { useStore } from '../state/store';
 import { eventLabel } from '../model/labels';
 
 /** CSS custom properties that bind a component to a calendar's live colour. */
@@ -17,13 +17,18 @@ export function calVars(id: CalendarId): CSSProperties {
   } as CSSProperties;
 }
 
-export function ownerOf(cal: CalendarDef): Member | null {
-  return cal.ownerId ? MEMBERS[cal.ownerId] : null;
+/** Household members by presentation slot, from the signed-in session. */
+export type Members = Record<UserId, Member>;
+
+export function ownerOf(cal: CalendarDef, members: Members): Member | null {
+  return cal.ownerId ? members[cal.ownerId] : null;
 }
 
 export function OwnerDot({ cal, size }: { cal: CalendarDef; size?: 'lg' }) {
-  const owner = ownerOf(cal);
-  const label = owner ? `Owned by ${owner.name}` : 'Shared by Jamie and Sam';
+  const { state } = useStore();
+  const members = state.household.members;
+  const owner = ownerOf(cal, members);
+  const label = owner ? `Owned by ${owner.name}` : `Shared by ${members.jamie.name} and ${members.sam.name}`;
   const cls = size === 'lg' ? 'avatar' : 'owner-dot';
   return (
     <span className={cls} style={calVars(cal.id)} title={label} aria-hidden="true">
@@ -33,17 +38,17 @@ export function OwnerDot({ cal, size }: { cal: CalendarDef; size?: 'lg' }) {
 }
 
 /** "Owned by Jamie" / "Shared (Jamie & Sam)" (mockup sidebar subtitles). */
-export function ownershipText(cal: CalendarDef): string {
-  const owner = ownerOf(cal);
-  return owner ? `Owned by ${owner.name}` : `Shared (${MEMBERS.jamie.name} & ${MEMBERS.sam.name})`;
+export function ownershipText(cal: CalendarDef, members: Members): string {
+  const owner = ownerOf(cal, members);
+  return owner ? `Owned by ${owner.name}` : `Shared (${members.jamie.name} & ${members.sam.name})`;
 }
 
-export function eventAriaLabel(e: CalEvent, cal: CalendarDef): string {
-  const owner = ownerOf(cal);
+export function eventAriaLabel(e: CalEvent, cal: CalendarDef, members: Members): string {
+  const owner = ownerOf(cal, members);
   const who = owner ? `${cal.name}, ${owner.name}’s calendar` : `${cal.name}, shared calendar`;
   const range = formatTimeRange(e.start, e.end).replace('–', 'to').replace(/ \(\+1\)$/, ' the next day');
   const when = e.allDay ? `${formatFullDate(e.start)}, all day` : `${formatFullDate(e.start)}, ${range}`;
-  return `${eventLabel(e, cal, MEMBERS).list}. ${when}. ${who}${e.location ? `. ${e.location}` : ''}`;
+  return `${eventLabel(e, cal, members).list}. ${when}. ${who}${e.location ? `. ${e.location}` : ''}`;
 }
 
 export function Switch({
@@ -169,6 +174,3 @@ export function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-export function memberName(id: UserId): string {
-  return MEMBERS[id].name;
-}

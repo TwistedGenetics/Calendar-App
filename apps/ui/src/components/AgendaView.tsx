@@ -99,7 +99,7 @@ export function AgendaRow({ event: e }: { event: CalEvent }) {
       type="button"
       className="event-row"
       style={calVars(e.calendarId)}
-      aria-label={eventAriaLabel(e, cal)}
+      aria-label={eventAriaLabel(e, cal, state.household.members)}
       onClick={() => dispatch({ type: 'openDialog', dialog: { kind: 'event', id: e.id } })}
     >
       <span className="tile">{eventIcon(e)}</span>

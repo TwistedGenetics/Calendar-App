@@ -5,7 +5,7 @@
 import { useMemo } from 'react';
 import { useStore, type EditorDraft, type State } from '../state/store';
 import { addDays, dateKey, startOfDay } from '../domain/dates';
-import { computeRange, upcomingWindows, type DayAvailability, type FreeWindow } from '../domain/together';
+import { availabilityInput, bestWindows, computeRange, nextWindow, type DayAvailability, type FreeWindow } from '../domain/together';
 import type { UserId } from '../domain/types';
 import { newEventDraft } from './EventDialog';
 
@@ -34,19 +34,40 @@ export interface Suggestion {
   from: (at: Date) => void;
 }
 
+/** Engine input and source for the suggestion horizon (shared by Find Next and the ranked list). */
+function useTogetherInput(days: number, from: Date) {
+  const { state } = useStore();
+  return useMemo(() => {
+    const source = { records: state.records, calendars: state.contractCalendars, index: state.household };
+    return { source, input: availabilityInput(from, days, source, state.together, state.coverage) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [from.getTime(), days, state.records, state.contractCalendars, state.household, state.together, state.coverage]);
+}
+
+/** The longest windows from `from` (engine rankTogetherWindows when available). */
+export function useBestWindows(days: number, from: Date, limit: number): FreeWindow[] {
+  const { state } = useStore();
+  const range = useTogether(days, from);
+  const { source, input } = useTogetherInput(days, from);
+  return useMemo(() => bestWindows(input, range, source, state.now, limit), [input, range, source, state.now, limit]);
+}
+
 export function useSuggestion(): Suggestion {
   const { state, dispatch } = useStore();
-  const range = useTogether(SUGGESTION_HORIZON_DAYS, startOfDay(state.now));
-  const windows = useMemo(() => upcomingWindows(range, state.now, 500), [range, state.now]);
+  const start = startOfDay(state.now);
+  const range = useTogether(SUGGESTION_HORIZON_DAYS, start);
+  const { source, input } = useTogetherInput(SUGGESTION_HORIZON_DAYS, start);
   const cursor = state.suggestionFrom && state.suggestionFrom > state.now ? state.suggestionFrom : state.now;
-  const window = windows.find((w) => w.end > cursor && w.start >= cursor) ?? windows.find((w) => w.end > cursor) ?? null;
+  // "Find Next Together Time": the engine's findNextTogetherWindow when available.
+  const window = useMemo(() => nextWindow(input, range, source, state.now, cursor), [input, range, source, state.now, cursor]);
   const unknownFrom = range.find((d) => d.status === 'unknown') ?? null;
   return {
     window,
     unknownFrom,
     next: () => {
-      const after = window ? windows.find((w) => w.start >= window.end) : null;
-      dispatch({ type: 'setSuggestionFrom', at: after ? window!.end : null });
+      const after = window ? nextWindow(input, range, source, state.now, window.end) : null;
+      // At the end of the known rota, wrap back to the first window.
+      dispatch({ type: 'setSuggestionFrom', at: after && window ? window.end : null });
     },
     from: (at: Date) => dispatch({ type: 'setSuggestionFrom', at: at > state.now ? at : null }),
   };

@@ -4,7 +4,6 @@ import { useStore, type State } from '../state/store';
 import { addDays, formatDuration, formatShortDate, formatTime, formatTimeRange, startOfDay } from '../domain/dates';
 import type { FreeWindow } from '../domain/together';
 import type { CalendarId } from '../domain/types';
-import { MEMBERS } from '../data/demo';
 import { engine } from '../services/engine';
 import { eventLabel } from '../model/labels';
 import { upcomingEvents } from '../model/upcoming';
@@ -43,13 +42,13 @@ export function UpcomingCard({ limit = 6 }: { limit?: number }) {
                 type="button"
                 className="up-item"
                 style={calVars(e.calendarId)}
-                aria-label={eventAriaLabel(e, cal)}
+                aria-label={eventAriaLabel(e, cal, state.household.members)}
                 onClick={() => dispatch({ type: 'openDialog', dialog: { kind: 'event', id: e.id } })}
               >
                 <span className="bar" aria-hidden="true" />
                 <span className="up-date">{formatShortDate(e.start < state.now ? state.now : e.start).replace(',', '')}</span>
                 <span className="up-what">
-                  <span className="title">{eventLabel(e, cal, MEMBERS).list}</span>
+                  <span className="title">{eventLabel(e, cal, state.household.members).list}</span>
                   <span className="time">{e.allDay ? 'All day' : formatTimeRange(e.start, e.end).replace(/ \(\+\d+\)$/, '')}</span>
                 </span>
               </button>
@@ -86,11 +85,12 @@ export function TogetherSlot({ w, icon = 'calendar' }: { w: FreeWindow; icon?: '
 
 /** Why no slot is shown: past the end of a partner's published rota, days are unknown. */
 export function UnknownNote({ day, unknownFor }: { day: Date; unknownFor: ('jamie' | 'sam')[] }) {
+  const { state } = useStore();
   return (
     <p className="tt-unknown-note">
       <LuCircleHelp aria-hidden="true" />
       <span>
-        {unknownFor.map((u) => MEMBERS[u].name).join(' & ')}’s rota isn’t known after {formatShortDate(addDays(startOfDay(day), -1))}, so later days show as unknown, not free.
+        {unknownFor.map((u) => state.household.members[u].name).join(' & ')}’s rota isn’t known after {formatShortDate(addDays(startOfDay(day), -1))}, so later days show as unknown, not free.
       </span>
     </p>
   );
