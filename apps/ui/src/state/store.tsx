@@ -498,6 +498,8 @@ interface StoreValue {
   authConnection: () => import('../services/connection').AppConnection;
   /** The real rota import pipeline (extract, reviseDraft, compare; approve/undo go through commands). */
   rota: RotaImportAdapter;
+  /** Reads a rota on this device with cancel, time-out and typed failures (services/rotaReader.ts). */
+  reader: import('../services/rotaReader').RotaReader;
   /** Name of the on-device OCR engine, or null when photos cannot be read here. */
   ocrEngine: string | null;
 }
@@ -557,7 +559,7 @@ export function StoreProvider({ children, platform: given }: { children: ReactNo
   }, []);
 
   const value = useMemo(
-    () => ({ state, dispatch, commands: controller.commands, platform, connection: controller.connection, authConnection: controller.authConnection, rota: controller.rota, ocrEngine: controller.ocrEngine }),
+    () => ({ state, dispatch, commands: controller.commands, platform, connection: controller.connection, authConnection: controller.authConnection, rota: controller.rota, reader: controller.reader, ocrEngine: controller.ocrEngine }),
     [state, controller, platform],
   );
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

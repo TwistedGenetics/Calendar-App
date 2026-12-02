@@ -6,12 +6,14 @@
 // style hash), as the desktop shell does, to prove the static token stylesheet
 // (platform-002) works: any violation fails the "no console errors" checks.
 import { chromium } from 'playwright';
+import * as esbuild from 'esbuild';
 import http from 'node:http';
-import { readFile, mkdir, writeFile, rm } from 'node:fs/promises';
+import { copyFile, readFile, mkdir, writeFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CHANNEL_THRESHOLD, MAX_DIFF_RATIO, comparePng, encodePng } from './visual-lib.mjs';
+import { buildOptions } from './build.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -34,13 +36,25 @@ if (!existsSync(path.join(dist, 'index.html'))) {
   process.exit(1);
 }
 
+// ISS-028: a TEST build of the app with a fake on-device OCR engine (tests/e2e/ocr-entry.ts),
+// built here into test-results/ and served only by this script under /__e2e-ocr/. The shipped
+// dist/ bundle is never changed, and a check below proves it contains no test hook.
+const ocrDist = path.join(root, 'test-results/e2e-ocr');
+await rm(ocrDist, { recursive: true, force: true });
+await mkdir(ocrDist, { recursive: true });
+await esbuild.build(buildOptions({ entryPoints: [path.join(root, 'tests/e2e/ocr-entry.ts')], outdir: ocrDist, logLevel: 'warning' }));
+await copyFile(path.join(dist, 'index.html'), path.join(ocrDist, 'index.html'));
+
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://x');
   // ISS-032: a "household server" on this origin that answers every request with a server error.
   if (url.pathname.startsWith('/__e2e/http-500/')) return res.writeHead(500, { 'content-type': 'text/plain' }).end('Internal error');
-  const file = path.join(dist, url.pathname === '/' ? 'index.html' : path.normalize(url.pathname));
-  if (!file.startsWith(dist)) return res.writeHead(403).end();
+  const ocrBuild = url.pathname === '/__e2e-ocr' || url.pathname.startsWith('/__e2e-ocr/');
+  const dir = ocrBuild ? ocrDist : dist;
+  const rel = ocrBuild ? url.pathname.slice('/__e2e-ocr'.length) || '/' : url.pathname;
+  const file = path.join(dir, rel === '/' ? 'index.html' : path.normalize(rel));
+  if (!file.startsWith(dir)) return res.writeHead(403).end();
   try {
     const body = await readFile(file);
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'content-security-policy': CSP }).end(body);
@@ -79,7 +93,7 @@ function assert(cond, msg) {
   if (!cond) throw new Error(msg);
 }
 
-async function newPage({ width, height, scheme, mobile = false, frame = true }) {
+async function newPage({ width, height, scheme, mobile = false, frame = true, at = '/' }) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: mobile ? 2 : 1,
@@ -102,7 +116,7 @@ async function newPage({ width, height, scheme, mobile = false, frame = true }) 
     if (!expected.some((re) => re.test(text))) errors.push(`console: ${text}`);
   });
   await page.clock.setFixedTime(FIXED_NOW);
-  await page.goto(`${base}/${frame && !mobile ? '?frame=mac' : ''}#/calendar/month`);
+  await page.goto(`${base}${at}${frame && !mobile ? '?frame=mac' : ''}#/calendar/month`);
   // Calendar data arrives asynchronously from the repository adapter; the shell is aria-busy until then.
   await page.waitForSelector('.app[aria-busy="false"]');
   return { page, context, errors, expected };
@@ -993,6 +1007,122 @@ for (const scheme of ['dark', 'light']) {
   await check(`${tag} after all that, the queued change replays to the household it was made in`, async () => {
     await page.getByRole('switch', { name: 'Simulate offline' }).click();
     await page.waitForFunction(() => document.querySelector('.sidebar .sync-status')?.classList.contains('idle'), null, { timeout: 5000 });
+  });
+  await check(`${tag} no console or page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
+  await context.close();
+}
+
+// ---------------------------------------------------------------- Rota Import with an on-device OCR engine (ISS-028)
+{
+  console.log('\nRota Import with an on-device OCR engine (test build with a fake engine)');
+  await check('[ocr] the shipped bundle contains no test hook or fake engine', async () => {
+    const shipped = await readFile(path.join(dist, 'app.js'), 'utf8');
+    for (const marker of ['__synclifeE2E', 'e2e-fake-ocr']) assert(!shipped.includes(marker), `dist/app.js contains ${marker}`);
+    const testBuild = await readFile(path.join(ocrDist, 'app.js'), 'utf8');
+    assert(testBuild.includes('e2e-fake-ocr'), 'the test build has the fake engine');
+  });
+}
+const rotaPng = (width = 64, height = 48) => {
+  const data = new Uint8Array(width * height * 4).fill(235);
+  for (let i = 3; i < data.length; i += 4) data[i] = 255;
+  for (let y = 10; y < 14; y++) for (let x = 8; x < width - 8; x++) data.fill(20, (y * width + x) * 4, (y * width + x) * 4 + 3);
+  return encodePng({ width, height, data });
+};
+for (const scheme of ['dark', 'light']) {
+  const { page, context, errors } = await newPage({ width: 1440, height: 900, scheme, at: '/__e2e-ocr/' });
+  const tag = `[ocr ${scheme}]`;
+  const ocr = (fn, arg) => page.evaluate(fn, arg);
+  const setMode = (mode) => ocr((m) => (window.__synclifeE2E.ocr.mode = m), mode);
+  const liveUrls = () => ocr(() => window.__synclifeE2E.ocr.liveUrls());
+  const choose = async (name, buffer, mimeType = 'image/png') => {
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Choose file' }).click()]);
+    await chooser.setFiles({ name, mimeType, buffer });
+  };
+  const reading = (name) => page.getByRole('heading', { name: `Reading “${name}”` });
+  const alertText = async () => {
+    const alert = page.locator('.rota-error[role="alert"]');
+    await alert.waitFor({ timeout: 10_000 });
+    return (await alert.innerText()).trim();
+  };
+  await nav(page, 'Rota Import');
+
+  await check(`${tag} with an engine, Rota Import says photos are read on this device`, async () => {
+    const details = page.locator('.details-body');
+    assert(/Processing\s*On this device(?! \(sample)/.test(await details.innerText()), await details.innerText());
+    assert(/On-device reading:/.test(await details.locator('.notice').innerText()), 'on-device notice');
+  });
+  await check(`${tag} reading shows real progress, that it stays on this device, and Cancel`, async () => {
+    await setMode('hold');
+    await choose('rota.png', rotaPng());
+    await reading('rota.png').waitFor({ timeout: 5000 });
+    await page.locator('.proc-status', { hasText: 'Reading the text on this device. Nothing is uploaded.' }).waitFor({ timeout: 10_000 });
+    assert(await page.locator('.card-head .badge', { hasText: 'Stays on this device' }).isVisible(), 'on-device badge');
+    assert((await page.locator('.steps li.active').innerText()).trim() === 'Read the text on the rota', 'first step active while reading');
+    assert((await page.locator('.steps li.done').count()) === 0, 'nothing marked done before the text is read');
+    assert(await page.getByRole('button', { name: 'Cancel' }).isVisible(), 'Cancel offered');
+  });
+  await shot(page, `desktop-${scheme}-19-rota-reading`);
+  if (scheme === 'light') {
+    await ocr(() => window.__synclifeE2E.ocr.release());
+    await page.waitForSelector('.rv-list', { timeout: 10_000 });
+    await page.getByRole('button', { name: 'Discard' }).click();
+    await check(`${tag} no console or page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
+    await context.close();
+    continue;
+  }
+  await check(`${tag} when the text is read, the review opens with the photo as evidence; Discard releases it`, async () => {
+    await ocr(() => window.__synclifeE2E.ocr.release());
+    await page.waitForSelector('.rv-list', { timeout: 10_000 });
+    assert((await page.locator('.rv-row').count()) === 5, 'five rows read');
+    assert(await page.locator('.source-preview img').isVisible(), 'the photo is shown beside the review, on this device');
+    assert((await liveUrls()) === 1, 'one object URL while reviewing');
+    await page.getByRole('button', { name: 'Discard' }).click();
+    await page.getByRole('button', { name: 'Choose file' }).waitFor();
+    assert((await liveUrls()) === 0, 'photo released after review');
+  });
+  await check(`${tag} Cancel stops the engine, releases the photo and saves nothing`, async () => {
+    await setMode('hang');
+    await choose('rota.png', rotaPng());
+    await page.locator('.proc-status', { hasText: 'Reading the text' }).waitFor({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('status').filter({ hasText: 'Reading stopped. Nothing was saved.' }).waitFor({ timeout: 5000 });
+    assert((await ocr(() => window.__synclifeE2E.ocr.aborted)) === 1, 'the engine received the abort');
+    assert((await liveUrls()) === 0, 'photo released');
+  });
+  await check(`${tag} time-out, engine failing to start and an unreadable photo each get a plain message`, async () => {
+    for (const [mode, expected] of [
+      ['engine-timeout', /^Reading “rota\.png” took longer than 2 minutes, so it was stopped\. Nothing was saved\./],
+      ['unavailable', /^Text recognition couldn’t start on this device, so the photo wasn’t read\. Nothing was uploaded\./],
+      ['invalid', /^“rota\.png” couldn’t be read\. Try a clear photo or screenshot of the rota/],
+    ]) {
+      await setMode(mode);
+      await choose('rota.png', rotaPng());
+      const text = await alertText();
+      assert(expected.test(text), `${mode}: ${text}`);
+      assert((await liveUrls()) === 0, `${mode}: photo released`);
+    }
+  });
+  await check(`${tag} a photo too large for this device is refused before it is read`, async () => {
+    const calls = await ocr(() => window.__synclifeE2E.ocr.calls);
+    const huge = Buffer.from(rotaPng());
+    huge.writeUInt32BE(10_000, 16);
+    huge.writeUInt32BE(10_000, 20);
+    await setMode('sample');
+    await choose('huge.png', huge);
+    const text = await alertText();
+    assert(/^“huge\.png” is too large to read on this device/.test(text), text);
+    assert((await ocr(() => window.__synclifeE2E.ocr.calls)) === calls, 'the engine never saw it');
+  });
+  await check(`${tag} importing from a photo: the original is discarded after review`, async () => {
+    await setMode('sample');
+    await choose('rota.png', rotaPng());
+    await page.waitForSelector('.rv-list', { timeout: 10_000 });
+    await page.getByRole('button', { name: 'Import 5 Shifts' }).click();
+    await page.getByText(/Rota imported into Jamie Work/).waitFor({ timeout: 5000 });
+    assert(/original image has been discarded from this device/.test(await page.locator('.done-body').innerText()), 'discard stated');
+    assert((await liveUrls()) === 0, 'photo released');
+    await page.getByRole('button', { name: 'Undo import' }).click();
+    await page.getByText('Import undone').first().waitFor({ timeout: 5000 });
   });
   await check(`${tag} no console or page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
   await context.close();

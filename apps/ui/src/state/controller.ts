@@ -29,8 +29,9 @@ import type {
 } from '@synclife/contracts';
 import { randomUuid } from '../domain/ids';
 import { markerOperations, type ImportCounts, type MarkerPlan } from '../domain/rota';
-import type { RotaImportAdapter } from '@synclife/rota-import';
-import { createUiRotaAdapter } from '../services/rota';
+import type { ImageDecoder, RotaImportAdapter } from '@synclife/rota-import';
+import { createUiRotaAdapter, platformImageDecoder } from '../services/rota';
+import { createRotaReader, type RotaReader } from '../services/rotaReader';
 import type { CalendarId, UserId } from '../domain/types';
 import { deviceZone, toInstant } from '../domain/zoned';
 import { describeError, type ErrorContext } from '../model/errors';
@@ -113,6 +114,8 @@ export interface ControllerDeps {
   platform?: PlatformServices;
   /** Builds the connection for a configuration (tests inject a deterministic demo). */
   createConnection?: (config: ConnectionConfig) => Result<AppConnection>;
+  /** Decodes photos for preprocessing; default: the platform's (none in Node). */
+  imageDecoder?: ImageDecoder | null;
 }
 
 export interface Controller {
@@ -126,6 +129,8 @@ export interface Controller {
   authConnection(): AppConnection;
   repo(): UiRepository | null;
   rota: RotaImportAdapter;
+  /** Reads a rota on this device: cancel, time-out, typed failures, phases. */
+  reader: RotaReader;
   ocrEngine: string | null;
   commands: Commands;
   dispose(): void;
@@ -219,6 +224,7 @@ export function createController(deps: ControllerDeps): Controller {
   let current: UiRepository | null = null;
   let unsubs: Unsubscribe[] = [];
   const { adapter: rota, engine: ocrEngine } = createUiRotaAdapter(deps.platform);
+  const reader = createRotaReader(ocrEngine, rota, { imageDecoder: deps.imageDecoder === undefined ? platformImageDecoder() : deps.imageDecoder });
   let generation = 0;
 
   const detach = () => {
@@ -769,6 +775,7 @@ export function createController(deps: ControllerDeps): Controller {
     authConnection: () => candidate?.conn ?? conn,
     repo: () => current,
     rota,
+    reader,
     ocrEngine: ocrEngine?.name ?? null,
     dispose: () => {
       generation++;
