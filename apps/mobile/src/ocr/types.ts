@@ -1,24 +1,14 @@
-// Native text recognition for rota photos. Declared locally (Stream D owns the
-// OcrEngine boundary in packages/rota-import; these shapes match it
-// structurally, so an engine built here can be passed to the rota importer
-// without either package importing the other). Output is the contract
-// OcrDocument: words with confidence 0..1 and boxes in IMAGE PIXELS, origin
+// Native text recognition for rota photos. The engine boundary (OcrEngine, OcrImage,
+// OcrRecognizeOptions, OcrFailureReason) is contract v0.3 (packages/contracts rota.ts;
+// rota-003 + platform-005); this file only declares the native plugin shapes. Output is
+// the contract OcrDocument: words with confidence 0..1 and boxes in IMAGE PIXELS, origin
 // top-left, for the upright image.
-import type { OcrDocument, Result } from '@synclife/contracts';
+import type { OcrEngine } from '@synclife/contracts';
 
-export interface OcrImage {
-  bytes: Uint8Array;
-  mimeType: string;
-}
+export type { OcrEngine, OcrImage, OcrRecognizeOptions } from '@synclife/contracts';
 
-/** Same shape as packages/rota-import OcrEngine (see docs/contract-proposals/platform-005-native-ocr-engine.md). */
-export interface NativeOcrEngine {
-  /** Short identifier for reports; never includes document content. */
-  readonly name: string;
-  /** False when the engine cannot report per-word confidence (a fixed value is used instead). */
-  readonly reportsConfidence: boolean;
-  recognize(image: OcrImage, options?: { signal?: AbortSignal }): Promise<Result<OcrDocument>>;
-}
+/** A native engine always states whether its confidences are real (contract: optional). */
+export type NativeOcrEngine = OcrEngine & { readonly reportsConfidence: boolean };
 
 /** Writes the image where the native plugin can read it and removes it afterwards. */
 export interface OcrScratchFiles {

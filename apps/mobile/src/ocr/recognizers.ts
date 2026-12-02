@@ -5,13 +5,14 @@
 // Results are mapped to the contract OcrDocument: pixel boxes (origin top-left,
 // upright image), confidence 0..1, at most MAX_OCR_WORDS words of at most
 // MAX_WORD_LENGTH characters. Errors never contain document text.
-import { err, ok, type OcrDocument, type OcrWord, type Result } from '@synclife/contracts';
+import { err, ok, type OcrDocument, type OcrFailureReason, type OcrWord, type Result } from '@synclife/contracts';
 import { normaliseImageMime, readImageSize, sniffOcrImageType, type ImageSize, type OcrImageType } from './image-info';
 import type {
   MlKitRect,
   MlKitTextRecognitionPlugin,
   NativeOcrEngine,
   OcrImage,
+  OcrRecognizeOptions,
   OcrScratchFiles,
   VisionNormalizedRect,
   VisionTextRecognitionPlugin,
@@ -23,8 +24,11 @@ export const MAX_OCR_IMAGE_BYTES = 25 * 1024 * 1024;
 export const MAX_OCR_WORDS = 20_000;
 export const MAX_WORD_LENGTH = 200;
 const MAX_DIMENSION = 50_000;
-/** Used when ML Kit does not report a confidence: deliberately middling, so fields are reviewed. */
-export const DEFAULT_UNREPORTED_CONFIDENCE = 0.5;
+/**
+ * Used when ML Kit does not report a confidence. Contract v0.3 (OcrEngine): 0.7 with
+ * `reportsConfidence: false`, so the placeholder never drives the low-confidence flag.
+ */
+export const DEFAULT_UNREPORTED_CONFIDENCE = 0.7;
 
 const EXTENSIONS: Record<OcrImageType, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/heic': 'heic', 'image/tiff': 'tiff' };
 
@@ -143,36 +147,41 @@ interface EngineCore {
   run(fileUrl: string, bytes: Uint8Array, type: OcrImageType): Promise<OcrDocument>;
 }
 
+/** Contract v0.3 failure: `reason` is an OcrFailureReason; the message never contains image content. */
+const failure = (code: 'invalid' | 'unknown', reason: OcrFailureReason, message: string) => err(code, message, { reason });
 const CANCELLED = 'Text recognition was cancelled.';
 
 function createEngine(core: EngineCore): NativeOcrEngine {
+  // Types the rota pipeline does not decode itself but this engine does (contract acceptsMimeTypes).
+  const extra = core.accepts.filter((t) => t === 'image/heic' || t === 'image/tiff');
   return {
     name: core.name,
     reportsConfidence: core.reportsConfidence,
-    async recognize(image: OcrImage, options: { signal?: AbortSignal } = {}): Promise<Result<OcrDocument>> {
-      if (options.signal?.aborted) return err('unknown', CANCELLED);
+    ...(extra.length ? { acceptsMimeTypes: Object.freeze([...extra]) } : {}),
+    async recognize(image: OcrImage, options: OcrRecognizeOptions = {}): Promise<Result<OcrDocument>> {
+      if (options.signal?.aborted) return failure('unknown', 'cancelled', CANCELLED);
       const bytes = image?.bytes;
-      if (!(bytes instanceof Uint8Array) || bytes.length === 0) return err('invalid', 'The image is empty.');
-      if (bytes.length > MAX_OCR_IMAGE_BYTES) return err('invalid', 'The image is larger than 25 MB.');
+      if (!(bytes instanceof Uint8Array) || bytes.length === 0) return failure('invalid', 'unreadable_image', 'The image is empty.');
+      if (bytes.length > MAX_OCR_IMAGE_BYTES) return failure('invalid', 'image_too_large', 'The image is larger than 25 MB.');
       const type = sniffOcrImageType(bytes);
-      if (!type || !core.accepts.includes(type)) return err('invalid', `On this device, text can be read from ${core.accepts.map((t) => t.slice(6).toUpperCase()).join(', ')} images.`);
-      if (typeof image.mimeType !== 'string' || normaliseImageMime(image.mimeType) !== type) return err('invalid', 'The file type does not match its contents.');
+      if (!type || !core.accepts.includes(type)) return failure('invalid', 'unsupported_type', `On this device, text can be read from ${core.accepts.map((t) => t.slice(6).toUpperCase()).join(', ')} images.`);
+      if (typeof image.mimeType !== 'string' || normaliseImageMime(image.mimeType) !== type) return failure('invalid', 'unsupported_type', 'The file type does not match its contents.');
       let fileUrl: string;
       try {
         fileUrl = await core.scratch.write(bytes, EXTENSIONS[type]);
       } catch {
-        return err('unknown', 'Could not prepare the image for text recognition.');
+        return failure('unknown', 'engine_failed', 'Could not prepare the image for text recognition.');
       }
       let document: OcrDocument;
       try {
         document = await core.run(fileUrl, bytes, type);
       } catch {
-        return err('unknown', 'Text recognition failed on this device.');
+        return failure('unknown', 'engine_failed', 'Text recognition failed on this device.');
       } finally {
         // The copy of the rota photo never outlives the call.
         await core.scratch.remove(fileUrl).catch(() => undefined);
       }
-      if (options.signal?.aborted) return err('unknown', CANCELLED);
+      if (options.signal?.aborted) return failure('unknown', 'cancelled', CANCELLED);
       return ok(document);
     },
   };
