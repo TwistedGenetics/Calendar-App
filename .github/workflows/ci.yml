@@ -6,7 +6,9 @@
 #   e2e      end-to-end checks and visual regression against docs/design/approved
 #   pwa      installable web app: manifest, service worker, offline, CSP, appearance
 #   desktop  Electron main/preload bundle and the UI under the desktop CSP in Chromium
+#   mobile   Capacitor web bundle under the mobile CSP: stand-in bridge, real OCR, approved screen
 #   rls      PostgreSQL row-level security on a throwaway local cluster
+# Actions are pinned to commit SHAs (tags verified with git ls-remote on 2 Dec 2026).
 # Within a job, later steps still run after an earlier failure (for evidence) and the job
 # still fails. Browser checks use the renderer the approved baseline was captured with
 # (.github/actions/baseline-renderer, verified by SHA-256), so visual results are valid.
@@ -45,8 +47,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       # Reproducible install from the committed lockfile (ISS-002).
@@ -77,7 +79,7 @@ jobs:
       - name: UI build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
           name: unit-evidence
@@ -92,8 +94,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - id: install
@@ -128,7 +130,7 @@ jobs:
           echo '::group::renders.tgz.b64'
           base64 -w 60000 "$RUNNER_TEMP/renders.tgz"
           echo '::endgroup::'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
           name: e2e-evidence
@@ -143,8 +145,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - id: install
@@ -166,8 +168,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - id: install
@@ -184,13 +186,36 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node apps/desktop/scripts/verify-bundle.mjs --browser
 
+  mobile:
+    name: Mobile shell (Capacitor web bundle, CSP, OCR)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - id: install
+        run: npm ci --no-audit --no-fund
+      - uses: ./.github/actions/baseline-renderer
+        with:
+          chrome-version: ${{ env.BASELINE_CHROME }}
+          headless-shell-zip-sha256: ${{ env.BASELINE_HEADLESS_SHELL_ZIP_SHA256 }}
+          chrome-zip-sha256: ${{ env.BASELINE_CHROME_ZIP_SHA256 }}
+          inter-sha256: ${{ env.BASELINE_INTER_SHA256 }}
+      - id: build
+        run: npm run build
+      - name: verify-mobile (policy, stand-in bridge on both Android paths, real OCR, approved screen)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node --import tsx apps/mobile/scripts/verify-mobile.ts
+
   rls:
     name: PostgreSQL row-level security
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - id: install
