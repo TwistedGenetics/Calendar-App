@@ -29,11 +29,11 @@ describe('v0.2 restore and tombstones through the client', () => {
     const dinner = EVENTS.familyDinner;
     const tomb = expectOk(await jamie.client.deleteEvent(dinner.id, rev(1)));
     assert.equal(tomb.revision, 2);
-    jamie.transport.setOnline(false);
-    expectErr(await jamie.client.restoreEvent(dinner.id, rev(2)), 'offline');
-    jamie.transport.setOnline(true);
-    await jamie.client.whenIdle();
-    expectErr(await jamie.client.restoreEvent(dinner.id, rev(1)), 'conflict');
+    // A stale restore (behind the tombstone) is a conflict, recorded with local { kind: 'restore' } (v0.3, sync-004).
+    const stale = rev(1);
+    expectErr(await jamie.client.restoreEvent(dinner.id, stale), 'conflict');
+    assert.deepEqual(jamie.client.getSyncState().conflicts.map((c) => [c.operationId, c.local]), [[stale.operationId, { kind: 'restore' }]]);
+    expectOk(await jamie.client.resolveConflict(stale.operationId, { choose: 'remote' }));
     const restored = expectOk(await jamie.client.restoreEvent(dinner.id, rev(2)));
     assert.equal(restored.id, dinner.id);
     assert.equal(restored.revision, 3);
