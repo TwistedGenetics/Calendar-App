@@ -54,11 +54,11 @@ Each entry records a decision, why it was made and what would change it. Entries
 - **Decision:** All five streams were merged into `integration` after independent re-runs of each stream's tests, and the UI's engine seam now points at `@synclife/calendar-engine`. The UI keeps its own mock repository until the sync client is wired in (next integration step), so the UI and sync streams could proceed independently.
 - **Evidence:** typecheck clean; 364 unit and contract tests; 59 end-to-end checks; all 39 Phase 1 reference screens pixel-identical with the real engine.
 
-## ADR-014 On-device OCR in the browser and desktop shells (PROPOSED: needs ChatGPT review; changes the security model)
+## ADR-014 On-device OCR in the browser and desktop shells (APPROVED in review 02 for continued local development under the restricted CSP)
 - **Context:** Owner instruction (2 Dec): implement intelligent rota photo recognition. Rota photos must never leave the device before the Phase 4 gate, so recognition runs on the device. On iOS and Android that is Apple Vision and ML Kit (ISS-029). In the PWA and Electron the only on-device option is the vendored WebAssembly Tesseract (`docs/THIRD-PARTY.md`). WebAssembly compilation needs `'wasm-unsafe-eval'` in `script-src`. Today both shells use `script-src 'self'`.
 - **Proposal:** Add `'wasm-unsafe-eval'` (never `'unsafe-eval'`) to `script-src` in the PWA and desktop CSPs, and keep `worker-src 'self'`. Serve the OCR worker and its `.wasm` and language data from the app's own origin. Load them only when Rota Import first reads a photo, rather than precaching about 7-10 MB in the service worker. Keep the SHA-256 pins: the engine refuses any `.wasm` or model file that does not match, and refuses a core script from another origin. The PWA build already has `--allow-wasm` (off by default); the desktop `buildContentSecurityPolicy` needs the same opt-in. Ship only the SIMD build (Safari 16.4+, Chrome 91+).
 - **Risk:** `'wasm-unsafe-eval'` lets any script the page already runs compile WebAssembly. It does not allow JavaScript `eval`, and script sources stay `'self'`, so injected inline script is still blocked (verify-pwa and verify-bundle check this).
-- **Status:** Not implemented. Default builds are unchanged. Implementation (Streams A and E, sprint 3) starts only after review.
+- **Status:** implemented in sprint 3 (OCR builds only) and approved in review 02 (below). Sprint 4 kept the same CSP: preparing photos in a worker reuses `rota-ocr-worker.js`. The mobile shells use the native engines instead (ISS-029, ISS-053).
 
 ## ADR-015 rota-import owns rota day markers
 - **Decision:** `@synclife/rota-import` proposes rest/leave markers (additions, and updates when a shift replaces a marker), and `approve()` writes them in its single atomic batch. The UI's interim `planRestMarkers` now only plans what a proposal does not cover. With today's package that is nothing. It never deletes a marker the proposal updates. An OFF entry over a shift the user keeps is excluded, so no marker is written over a kept shift.
@@ -117,7 +117,7 @@ Each entry records a decision, why it was made and what would change it. Entries
 - **Restore fidelity** is kept in full, with bounded, documented deleted-event retention.
 - **All five workstreams** stay active.
 
-## ADR-020 Persistent sign-in (PROPOSED; Streams C and E design it in sprint 4, ChatGPT reviews)
+## ADR-020 Persistent sign-in (IMPLEMENTED in sprint 4; for ChatGPT review; lifetimes are an owner decision)
 Requirements set by the lead:
 - **No long-lived bearer secret readable by page script.** In the PWA, refresh credentials are sender-constrained to a non-extractable WebCrypto device key (DPoP-style proof per refresh), or carried in an `HttpOnly; Secure; SameSite=Strict` cookie when the PWA and server share a site. On iOS, Android and desktop they live in Keychain, Keystore and Electron `safeStorage`.
 - **Rotation and reuse detection.** Refresh tokens rotate on every use; reuse of an old token revokes that device's session family.
@@ -125,8 +125,26 @@ Requirements set by the lead:
 - **Revocation.** Sign-out, removing a partner and leaving a household revoke the session family. The UI can show the active devices if it fits the approved baseline; otherwise this is deferred.
 - **Opt-in.** "Stay signed in" is offered only when `SecureStorage.protection` is not `memory`.
 
+**As implemented (protocol: `docs/sync/SESSIONS.md`):**
+- **Session families.** A session family is bound to a P-256 device key. The server stores the key's RFC 7638 thumbprint and only hashes of tokens.
+- **Tokens.** Access tokens (`slt_`) last 15 minutes. Refresh tokens (`slr_`) are single-use and rotate on every refresh.
+- **Proof.** Each refresh carries a `synclife-refresh+jwt` proof signed by the device key, with `jti`, `iat`, `htm`, `htu` and the refresh-token hash.
+- **Reuse.** A rotated token presented again outside a 30-second grace (meant for two tabs refreshing at once) revokes the whole family. So do a missing or forged proof (a stale one is treated as clock skew), sign-out, removing a partner and leaving the household.
+- **Lifetimes.** "Stay signed in": 14 days idle, 30 days absolute. Otherwise: 12 hours idle, 24 hours absolute. The owner can set these on the server, and they are checked before start.
+- **Storage** (Stream E):
+  - iOS Keychain, after first unlock, this device only (`hardware`);
+  - Android Keystore AES-GCM (`os`);
+  - desktop `safeStorage` (`os`);
+  - PWA AES-GCM with a non-extractable key in IndexedDB, plus a non-extractable ES256 device key (`non-extractable-key`).
+- **UI** (Stream A):
+  - "Stay signed in" is shown only when storage protection is not `memory`;
+  - the session resumes at start-up;
+  - sign-out revokes the session and wipes the device's stored data.
+- **Known duplication.** Two device-key stores exist (ISS-065). Consolidation is planned for v0.4.
+
 ## ADR-021 Deleted-event retention (sprint 4)
 - **Rule:** tombstones are kept whole, which full restore fidelity requires (ISS-051), for a bounded period. Default **30 days**, server-configurable within 7-365 days (the owner may choose). Purged on the server, in PostgreSQL and in client caches.
 - **After the period:** `restoreEvent` returns `not_found` with reason `restore_expired`, and undo of a rota import older than the period is unavailable, with a clear message.
 - **Pull safety:** sync must never resurrect a purged event. A client whose cursor is older than the retention period re-pulls in full.
 - **Documentation:** the period is stated in the server README and in `Session.retention`.
+- **Status:** implemented in sprint 4 (Stream C core, SQLite and PostgreSQL; Stream D undo; Stream A UI). For ChatGPT review; the owner confirms the 30 days (ISS-059).

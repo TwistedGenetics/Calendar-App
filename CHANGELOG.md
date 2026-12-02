@@ -2,6 +2,35 @@
 
 All notable changes to SYNC LIFE. Versions before 1.0 are prototypes and are not released.
 
+## [Unreleased] - sprint 4 integration (2026-12-02)
+
+Owner instruction of 2 Dec 10:39 and ChatGPT review 02 (sprint 3, CI run 46812298079). Nothing merged to `main`, deployed, hosted, published, signed or purchased; no installer workflow has run.
+
+### Added
+- **Contract v0.3.0** (conditionally approved; additive). OCR boundary types, typed failure reasons, `leaveCoversWork`, restore conflicts, retention in `Session`, persistent-session fields, backup and install services, `CalendarEngineV3`. Backward-compatibility tests run against frozen v0.2 validators. Migrations: PostgreSQL `0003`; SQLite schema v2, with a backup taken first.
+- **Persistent sign-in** (ADR-020; protocol in `docs/sync/SESSIONS.md`):
+  - refresh tokens are key-bound and rotate on every use, with a proof per refresh and reuse detection;
+  - storage per platform: Keychain, Keystore, `safeStorage`, and a non-extractable WebCrypto key in the PWA;
+  - "Stay signed in" in the UI, start-up without the server, and an ended-session screen.
+- **Offline restore** (sync-004): undo of a delete works offline, and restore conflicts are revision-aware. The last ISS-031 todo is now a passing test.
+- **Deleted-event retention** (ADR-021): 30 days by default (7-365). Expired restores return `restore_expired`, an old cursor forces a full re-pull, and nothing is ever resurrected.
+- **Confirmed all-day leave** (ISS-060): leave frees the owner's shifts on its dates only with an explicit "replaces my shifts" confirmation. Unknown coverage stays unknown. The confirmation round-trips through ICS.
+- **Mobile CSP** (ISS-053): a meta policy as strict as the PWA's, with no `'unsafe-inline'`, plus `verify-mobile` (19 checks) in CI.
+- **Photo preparation in a worker** (ISS-050): no long tasks on a 12 MP photo, and cancel answers at once.
+- **Native OCR ready for device tests** (ISS-029), with a device test plan and synthetic printouts.
+- **Build candidates** (ISS-063): `platform-candidates.yml` builds and verifies the DMG, IPA, APK and PWA zip. Installers are uploaded only on the owner's manual run. `docs/INSTALL.md`.
+- **Accessibility suite** (ISS-061): contrast, names, landmarks, keyboard focus, reduced motion and 200% text. WebKit end-to-end and real Safari smoke tests run in the new *Browsers* workflow.
+- **Real-world rota acceptance harness** (ISS-062): local only, counts-only output, owner-typed ground truth.
+- **Rota import:** shift-code aliases, and an evidence source on every value.
+
+### Changed
+- **ui-008:** transport and OCR errors come from typed reasons, and per-server credential namespaces moved into `@synclife/sync`.
+- **CI:** a mobile job, and actions pinned to commit SHAs.
+
+### Fixed
+- **Leave in the event editor** (ISS-049): timed leave can be entered, and availability reasons name the absence's time.
+- **Unreachable server at start-up** shows the cached calendar instead of sign-in (ISS-055).
+
 ## [Unreleased] - sprint 3 integration (2026-12-02)
 
 Owner instruction of 2 Dec 03:03 and ChatGPT review 01 (`fb58de2`). Nothing merged to `main`, deployed, published or purchased.

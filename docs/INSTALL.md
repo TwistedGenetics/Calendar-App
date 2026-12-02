@@ -7,7 +7,7 @@
 | Mac (Apple Silicon) | `SYNC-LIFE-<version>-arm64-adhoc.dmg` | None (macOS asks once per new version) | Yes, when macOS Keychain encryption is available | [MACOS-INSTALL.md](platform/MACOS-INSTALL.md) |
 | iPhone (iOS 15+) | `SyncLife-unsigned-Release.ipa`, signed on the phone with a free Apple ID | Every 7 days (SideStore refreshes it) | Yes (Keychain) | [IOS-SIDELOADING.md](platform/IOS-SIDELOADING.md) |
 | Android phone | `SyncLife-release-<run>.apk` (your own key) or `SyncLife-debug-<run>.apk` | None | Yes (Android Keystore) | [ANDROID-SIDELOADING.md](platform/ANDROID-SIDELOADING.md) |
-| Any browser | The web app (PWA), once it is hosted | None | Not yet (sign in at each launch) | [PWA-HOSTING.md](platform/PWA-HOSTING.md) |
+| Any browser | The web app (PWA), once it is hosted | None | Yes, with "Stay signed in" (a non-extractable key in the browser). In a Safari tab, a week without opening it signs you out (ISS-068); add it to the Home Screen to avoid that | [PWA-HOSTING.md](platform/PWA-HOSTING.md) |
 
 Which one to choose, costs and the decisions still open: [DISTRIBUTION.md](platform/DISTRIBUTION.md).
 
@@ -67,7 +67,7 @@ Updates arrive by themselves; the app asks before reloading. Rota photos are rea
 
 ## 6. Signing out and removing
 
-- **Sign out first.** The app's secure store can wipe everything it holds on the device (Keychain items on the iPhone, Keystore-protected entries on Android, the encrypted file on the Mac, the browser's stored key for the PWA; ADR-020). Wiring sign-out to that wipe is part of the remembered sign-in work (Stream C) and has not been tried on a device yet.
+- **Sign out first** (*Settings > Account and household > Sign out*). Signing out ends this device's session on the server and wipes what the app stored on the device: Keychain items on the iPhone, Keystore-protected entries on Android, the encrypted file on the Mac, and the browser's stored keys for the PWA (ADR-020). This is tested in a browser against the real server (`scripts/ci/integrated-e2e.mjs`), but not yet on a phone or a Mac.
 - **Remove:**
   - Mac: drag SYNC LIFE from *Applications* to the Bin, then delete `~/Library/Application Support/SYNC LIFE` (the encrypted store). Its key stays in *Keychain Access* as "SYNC LIFE Safe Storage" until you delete it there. (Both names follow the configured product name; to be confirmed on the first build.)
   - iPhone: delete the app (and remove it from SideStore). iOS can keep an app's Keychain items after the app is deleted, which is another reason to sign out first.
