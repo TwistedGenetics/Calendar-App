@@ -40,7 +40,7 @@ function occurrence(e: CalendarEvent, span: Span, day: number, seriesId: string 
   if (e.shiftCode !== undefined) o.shiftCode = e.shiftCode;
   if (e.location !== undefined) o.location = e.location;
   // v0.3 (ISS-060): copied only when true, so other occurrences are unchanged.
-  if (leaveCoversWork(e)) (o as Occurrence & { leaveCoversWork?: boolean }).leaveCoversWork = true;
+  if (leaveCoversWork(e)) o.leaveCoversWork = true;
   return o;
 }
 
