@@ -33,3 +33,9 @@ export const engine: CalendarEngineV2 = {
 
 export { findNextTogetherWindow, rankTogetherWindows } from './together';
 export type { FindNextOptions, NextTogetherResult, RankedWindow, TogetherPreferences, TogetherReason } from './together';
+
+export { exportCalendarIcs, DEFAULT_PROD_ID } from './ics/export';
+export type { IcsExportOptions, IcsExportResult } from './ics/export';
+export { importIcs, MAX_ICS_LENGTH } from './ics/import';
+export type { IcsImportOptions, IcsImportResult, IcsIssue, IcsIssueCode } from './ics/import';
+export { stableUuid } from './ids';
