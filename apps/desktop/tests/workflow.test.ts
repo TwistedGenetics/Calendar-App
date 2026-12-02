@@ -65,7 +65,7 @@ test('triggers: push to candidate/** and manual runs only; read-only permissions
 
 test('every action is pinned to a full commit SHA; checkout never keeps the token', async () => {
   const w = await code();
-  const uses = [...w.matchAll(/^\s+(?:- )?uses: (\S+)/gm)].map((m) => m[1]);
+  const uses = [...w.matchAll(/^\s+(?:- )?uses: (\S+)/gm)].map((m) => m[1] ?? '');
   assert.ok(uses.length > 10);
   for (const u of uses) {
     if (u.startsWith('./.github/actions/')) continue;
@@ -163,7 +163,7 @@ test('Android: owner keystore only through four named secrets, in two steps, nev
   assert.equal(withSecrets.length, 2);
   const decodes = steps(j).filter((s) => s.includes('base64 --decode'));
   assert.equal(decodes.length, 1);
-  assert.match(decodes[0], /name: Sign the release APK with the owner's keystore/);
+  assert.match(decodes[0] ?? '', /name: Sign the release APK with the owner's keystore/);
   assert.doesNotMatch(w, /echo[^\n]*\$(KS_PASS|KEY_PASS|KEYSTORE_BASE64|KEY_ALIAS)|--ks-pass pass:|--key-pass pass:|set -x/);
   assert.match(j, /--ks-pass env:KS_PASS --key-pass env:KEY_PASS/);
   assert.match(j, /trap 'rm -f "\$keystore"/);
