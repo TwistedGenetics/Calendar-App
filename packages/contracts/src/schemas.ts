@@ -1,4 +1,4 @@
-// Runtime validators for contract v0.1 (zod). Use at every trust boundary:
+// Runtime validators for contract v0.1-v0.3 (zod). v0.3 changes are additive (tests/v03.test.ts). Use at every trust boundary:
 // repository responses, sync payloads, persisted cache, and rota extraction output.
 // Objects are strict: unknown keys (for example a smuggled "role") are rejected.
 import { z } from 'zod';
@@ -61,12 +61,14 @@ const draftFields = {
   recurrenceOf: z.object({ seriesId: uuidSchema, originalStartDate: localDateSchema }).strict().optional(),
   source: z
     .object({
-      type: z.enum(['manual', 'rota-import']),
+      type: z.enum(['manual', 'rota-import', 'ics-import']),
       importBatchId: uuidSchema.optional(),
       sourceFingerprint: z.string().min(8).max(128).optional(),
     })
     .strict()
     .optional(),
+  /** v0.3 (ISS-060): read only on all-day leave on a work calendar; ignored elsewhere. */
+  leaveCoversWork: z.boolean().optional(),
   zone: zoneSchema,
 };
 
@@ -128,8 +130,13 @@ const evidence = <T extends z.ZodTypeAny>(value: T) =>
       confidence,
       evidence: z.object({ bbox: bbox.optional(), text: z.string().max(200).optional() }).strict().optional(),
       note: z.string().max(300).optional(),
+      source: z.enum(['printed', 'template', 'user', 'inferred']).optional(),
     })
     .strict();
+
+/** v0.3 (rota-003): a code's printed variants. Normalised (trimmed, upper-case) for the uniqueness checks. */
+const aliasesSchema = z.array(z.string().trim().min(1).max(12)).max(10);
+const normaliseCode = (code: string) => code.trim().toUpperCase();
 
 export const draftBatchSchema = z
   .object({
@@ -142,8 +149,16 @@ export const draftBatchSchema = z
     dateRange: z.object({ start: localDateSchema, end: localDateSchema }).strict().nullable(),
     zone: zoneSchema.optional(),
     codes: z
-      .array(z.object({ code: z.string().min(1).max(12), label: z.string().min(1).max(40), kind: z.enum(['shift', 'off', 'leave']) }).strict())
+      .array(
+        z
+          .object({ code: z.string().min(1).max(12), label: z.string().min(1).max(40), kind: z.enum(['shift', 'off', 'leave']), aliases: aliasesSchema.optional() })
+          .strict(),
+      )
       .max(50)
+      .optional(),
+    page: z
+      .object({ width: z.number().int().min(1).max(50_000), height: z.number().int().min(1).max(50_000), kind: z.enum(['source', 'normalised', 'pdf']) })
+      .strict()
       .optional(),
     coveredDates: z.array(localDateSchema).max(400).optional(),
     shifts: z
@@ -175,7 +190,21 @@ export const draftBatchSchema = z
       .max(200),
     createdAt: instantSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((b, ctx) => {
+    // v0.3: aliases are unique across the snapshot and never equal another code.
+    if (!b.codes) return;
+    const codes = new Set(b.codes.map((c) => normaliseCode(c.code)));
+    const seen = new Set<string>();
+    b.codes.forEach((c, i) => {
+      (c.aliases ?? []).forEach((a, j) => {
+        const n = normaliseCode(a);
+        if (codes.has(n)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['codes', i, 'aliases', j], message: 'An alias cannot equal a code' });
+        else if (seen.has(n)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['codes', i, 'aliases', j], message: 'Duplicate alias' });
+        seen.add(n);
+      });
+    });
+  });
 
 // ---------- v0.2 (sync-001) validators for the remaining trust-boundary inputs
 
@@ -189,6 +218,7 @@ const patchShape = {
   recurrence: recurrenceSchema.nullable().optional(),
   recurrenceOf: draftFields.recurrenceOf.unwrap().nullable().optional(),
   source: draftFields.source.unwrap().nullable().optional(),
+  leaveCoversWork: z.boolean().nullable().optional(),
   zone: zoneSchema,
   timing: z.enum(['timed', 'all-day']),
   start: instantSchema,

@@ -626,6 +626,8 @@ export function createController(deps: ControllerDeps): Controller {
     if (recorded) r = await repo.resolveConflict(conflict.operationId, { choose: choice });
     else if (choice === 'remote') r = ok(conflict.remote);
     else if (conflict.local.kind === 'delete') r = await repo.deleteEvent(conflict.eventId, { operationId: newId(), expectedRevision: conflict.remote.revision });
+    // v0.3 (sync-004): "keep mine" for a restore conflict restores at the current revision.
+    else if (conflict.local.kind === 'restore') r = await repo.restoreEvent(conflict.eventId, { operationId: newId(), expectedRevision: conflict.remote.revision });
     else {
       const patch = conflict.local.kind === 'update' ? conflict.local.patch : (({ id: _i, calendarId: _c, ...rest }) => rest)(conflict.local.draft);
       r = await repo.updateEvent(conflict.eventId, patch as EventPatch, { operationId: newId(), expectedRevision: conflict.remote.revision });

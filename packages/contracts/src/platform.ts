@@ -1,6 +1,7 @@
 // Platform services contract (implemented by packages/platform for web, Electron
 // and Capacitor). The UI talks to these, never to native APIs directly.
 import type { Instant } from './primitives';
+import type { OcrEngine } from './rota';
 
 export interface PickedFile {
   name: string;
@@ -10,6 +11,13 @@ export interface PickedFile {
 }
 
 export interface SecureStorage {
+  /**
+   * v0.3 (ADR-020): how stored values are protected. 'hardware': Secure Enclave / StrongBox-backed;
+   * 'os': Keychain, Keystore or Electron safeStorage; 'non-extractable-key': values wrapped by a
+   * non-extractable WebCrypto key (PWA); 'memory': nothing persists. Absent means 'memory'.
+   * The UI offers "stay signed in" only when this is not 'memory'.
+   */
+  readonly protection?: 'hardware' | 'os' | 'non-extractable-key' | 'memory';
   /** Platform keychain/keystore where available. Web falls back to memory only (never localStorage for tokens). */
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;
@@ -49,4 +57,31 @@ export interface PlatformServices {
   capturePhoto?(): Promise<PickedFile | null>;
   secureStorage: SecureStorage;
   notifications: NotificationService;
+  /** v0.3 (platform-005): on-device text recognition, present only where the shell provides it. */
+  ocrEngine?: OcrEngine;
+  /** v0.3 (platform-004): installable web app state and actions (PWA only). */
+  install?: AppInstallService;
+}
+
+/** v0.3 (platform-004) */
+export interface AppInstallState {
+  /** Running as an installed app (display-mode standalone). */
+  standalone: boolean;
+  /** The browser offers an install prompt now. */
+  installAvailable: boolean;
+  /** Where installation is manual (iOS Safari: Share, then Add to Home Screen). */
+  manualInstallHint: 'ios-share-menu' | null;
+  /** The app shell is cached and works offline. */
+  offlineReady: boolean;
+  /** A newer version is waiting. */
+  updateAvailable: boolean;
+}
+
+/** v0.3 (platform-004) */
+export interface AppInstallService {
+  getState(): AppInstallState;
+  subscribe(listener: (state: AppInstallState) => void): () => void;
+  promptInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'>;
+  /** Activates the waiting version and reloads once it takes over; false when none is waiting. */
+  applyUpdate(): Promise<boolean>;
 }
