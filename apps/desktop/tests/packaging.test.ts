@@ -109,6 +109,7 @@ test('on-device OCR (ADR-014): one build-time switch drives the CSP, the protoco
   const main = await source('main.ts');
   assert.match(main, /const OCR_ENABLED = __SYNCLIFE_DESKTOP_OCR__ === true;/);
   assert.match(main, /buildContentSecurityPolicy\(\{ connectSrc: CONNECT_ORIGINS, ocr: OCR_ENABLED \}\)/);
+  assert.match(main, /const CONNECT_ORIGINS: string\[\] = connectOriginsFromBuild\(/, 'the server origin comes only from the build, validated');
   assert.match(main, /createAppProtocolHandler\(\{ rootDir: UI_ROOT, csp: CSP, ocrAssets: OCR_ENABLED,/);
   assert.doesNotMatch(main, /unsafe-eval/);
   const build = await readFile(path.join(root, 'scripts/build.mjs'), 'utf8');

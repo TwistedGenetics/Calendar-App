@@ -37,6 +37,19 @@ export function validateHttpsOrigin(value: string): string {
   return url.origin;
 }
 
+/**
+ * The household server origins compiled into main.cjs by scripts/build.mjs (--connect-src).
+ * Checked again at start-up: anything but a list of bare https origins stops the app,
+ * rather than silently widening or emptying connect-src. Duplicates are dropped.
+ */
+export function connectOriginsFromBuild(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 4 || !value.every((v) => typeof v === 'string')) {
+    throw new Error('Invalid build-time connect-src list');
+  }
+  return [...new Set(value.map(validateHttpsOrigin))];
+}
+
 export function buildContentSecurityPolicy(options: CspOptions = {}): string {
   const connect = ["'self'", ...(options.connectSrc ?? []).map(validateHttpsOrigin)];
   const directives: [string, string[]][] = [
