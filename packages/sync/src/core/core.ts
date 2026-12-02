@@ -435,7 +435,7 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
     });
   }
 
-  const CONTENT_KEYS = ['title', 'kind', 'location', 'notes', 'breakMinutes', 'shiftCode', 'recurrence', 'recurrenceOf', 'source', 'zone', 'timing', 'start', 'end', 'startDate', 'endDate'];
+  const CONTENT_KEYS = ['title', 'kind', 'location', 'notes', 'breakMinutes', 'shiftCode', 'recurrence', 'recurrenceOf', 'source', 'leaveCoversWork', 'zone', 'timing', 'start', 'end', 'startDate', 'endDate'];
   const content = (e: CalendarEvent): string => {
     const r = e as unknown as Record<string, unknown>;
     return stableStringify(Object.fromEntries(CONTENT_KEYS.filter((k) => r[k] !== undefined).map((k) => [k, r[k]])));

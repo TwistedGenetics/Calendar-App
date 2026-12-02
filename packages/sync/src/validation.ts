@@ -44,6 +44,7 @@ export const PATCHABLE_KEYS = [
   'recurrence',
   'recurrenceOf',
   'source',
+  'leaveCoversWork',
   'zone',
   'timing',
   'start',

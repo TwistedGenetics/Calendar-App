@@ -153,11 +153,6 @@ type QueuedOp = QueuedBase &
 
 type LocalIntent = { kind: 'update'; patch: WirePatch } | { kind: 'delete' } | { kind: 'create'; draft: EventDraft } | { kind: 'restore' };
 
-/**
- * Contract v0.3 (sync-004) ConflictRecord: `local` may be `{ kind: 'restore' }`.
- * Local alias until v0.3 lands in @synclife/contracts; structurally identical.
- */
-type ConflictRecordV3 = Omit<ConflictRecord, 'local'> & { local: ConflictRecord['local'] | { kind: 'restore' } };
 
 interface StoredConflict {
   operationId: OperationId;
@@ -1231,7 +1226,7 @@ class SyncClientImpl implements SyncClient {
   }
 
   private toRecord(c: StoredConflict): ConflictRecord {
-    const local: ConflictRecordV3['local'] =
+    const local: ConflictRecord['local'] =
       c.local.kind === 'update'
         ? { kind: 'update', patch: decodePatch(c.local.patch) }
         : c.local.kind === 'create'
@@ -1239,9 +1234,9 @@ class SyncClientImpl implements SyncClient {
           : c.local.kind === 'restore'
             ? { kind: 'restore' }
             : { kind: 'delete' };
-    const record: ConflictRecordV3 = { operationId: c.operationId, eventId: c.eventId, local, remote: clone(c.remote), detectedAt: c.detectedAt };
+    const record: ConflictRecord = { operationId: c.operationId, eventId: c.eventId, local, remote: clone(c.remote), detectedAt: c.detectedAt };
     if (c.base) record.base = clone(c.base);
-    return record as ConflictRecord;
+    return record;
   }
 
   private status(): ConnectionStatus {

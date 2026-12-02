@@ -8,6 +8,7 @@ import { PASSWORD_MIN_LENGTH, err, ok } from '@synclife/contracts';
 import type {
   AccountInfo,
   AuthAdapter,
+  BackupAdapter,
   AuthSession,
   PairingAdapter,
   Result,
@@ -66,11 +67,8 @@ export interface Connection {
   pairing: PairingAdapter;
   /** RepositoryAdapterV2 with the client's extras (start, sync, whenIdle, ...). */
   repository: SyncClient;
-  /** JSON export of the household and restore of the caller's writable calendars (spec: JSON backup, tested restore). */
-  backup: {
-    exportHousehold(): Promise<Result<HouseholdBackup>>;
-    restoreHousehold(backup: HouseholdBackup): Promise<Result<RestoreSummary>>;
-  };
+  /** JSON export of the household and restore of the caller's writable calendars (contract v0.3 BackupAdapter). */
+  backup: BackupAdapter;
   /** Stops the realtime stream, timers and listeners. The cache and token stay. */
   close(): void;
 }
@@ -133,6 +131,8 @@ interface ConnectionParts {
   secureStorage: SecureStorage;
   /** Secure-storage key of this connection's session. */
   sessionKey: string;
+  /** Settles once stored data from an older layout has been moved (read nothing before). */
+  migrated?: Promise<void>;
   store: KeyValueStore;
   now: () => Date;
   stream: EventStream | null;
@@ -145,7 +145,10 @@ function createConnection(parts: ConnectionParts): Connection {
   let closed = false;
   const repository = createSyncClient({ transport, store, clock: () => parts.now().toISOString() });
 
-  const readSession = async (): Promise<StoredSession | null> => parseStoredSession(await secureStorage.get(parts.sessionKey));
+  const readSession = async (): Promise<StoredSession | null> => {
+    await parts.migrated;
+    return parseStoredSession(await secureStorage.get(parts.sessionKey));
+  };
 
   const startBackground = () => {
     if (closed) return;
@@ -344,6 +347,7 @@ export function createRemoteConnection(options: RemoteConnectionOptions): Connec
     transport,
     secureStorage: options.secureStorage,
     sessionKey,
+    migrated,
     store: options.store ?? defaultStore(namespace),
     now,
     stream,

@@ -5,11 +5,12 @@
 // both the in-process backend and the node:sqlite server.
 import type {
   AccountInfo as ContractAccountInfo,
+  HouseholdBackup,
+  RestoreSummary,
   AuthSession,
   BatchResult,
   Calendar,
   CalendarEvent,
-  CalendarId,
   ChangeSet,
   HexColor,
   HouseholdId,
@@ -82,29 +83,8 @@ export type InviteFailureReason =
   | 'household_full'
   | 'household_not_pending';
 
-/** JSON backup of one household: everything its members can read, nothing secret (no e-mails, hashes, tokens, invites or logs). */
-export interface HouseholdBackup {
-  format: 'synclife.household-backup';
-  version: 1;
-  exportedAt: Instant;
-  exportedBy: UserId;
-  household: { id: HouseholdId; name: string; createdAt: Instant };
-  members: { userId: UserId; displayName: string; initials: string }[];
-  calendars: Calendar[];
-  /** Including tombstones. */
-  events: CalendarEvent[];
-}
-
-export interface RestoreSummary {
-  /** Events written back (created, changed, revived or re-deleted) to match the backup. */
-  restoredEvents: number;
-  /** Events not in the backup that were soft-deleted (tombstones; recoverable with restoreEvent). */
-  tombstonedEvents: number;
-  unchangedEvents: number;
-  renamedCalendars: number;
-  /** Calendars in the backup the caller may not write (the partner's work calendar): left untouched. */
-  skippedCalendars: CalendarId[];
-}
+/** Contract v0.3 (sync-003): the backup types live in @synclife/contracts (repository.ts); re-exported for existing importers. */
+export type { BackupAdapter, HouseholdBackup, RestoreSummary } from '@synclife/contracts';
 
 export interface BackendApi {
   getAccount(token: AccessToken): Result<AccountInfo>;

@@ -144,7 +144,7 @@ export function createHttpTransport(options: HttpTransportOptions): HttpTranspor
   /** A failure with a machine-readable reason (and the HTTP status when there was a response). */
   const failure = (code: ErrorCode, message: string, reason: TransportFailureReason, status?: number): { ok: false; error: ContractError } => {
     last = status === undefined ? { reason } : { reason, status };
-    const error = { code, message, reason, ...(status !== undefined ? { status } : {}) } as ContractError;
+    const error: ContractError = { code, message, reason, ...(status !== undefined ? { status } : {}) };
     return { ok: false, error };
   };
   const win = globalThis as { addEventListener?: (t: string, l: () => void) => void; removeEventListener?: (t: string, l: () => void) => void };
@@ -214,7 +214,7 @@ export function createHttpTransport(options: HttpTransportOptions): HttpTranspor
         if (e) {
           // The server's own answer: its code and reason stand; the status is added (v0.3 ContractError.status).
           last = { reason: e.reason ?? e.code, status: res.status };
-          return { ok: false, error: { ...e, status: res.status } as ContractError };
+          return { ok: false, error: { ...e, status: res.status } };
         }
       }
       return res.status >= 500
