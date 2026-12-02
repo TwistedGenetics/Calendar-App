@@ -2,7 +2,7 @@
 
 **Status:** written from the Android tooling documentation; **not yet tried on a device or in CI**. Google's developer-verification rules re-checked on 2 December 2026 (section 5). Nothing is published to Google Play. Overview of all options and costs: [DISTRIBUTION.md](DISTRIBUTION.md).
 
-The workflow `.github/workflows/platform-android.yml` (manual only) builds one of two APKs:
+The workflow `.github/workflows/platform-candidates.yml` (job *Android APK*) builds one of two APKs:
 
 | | Owner-signed release (recommended) | Debug (fallback) |
 | --- | --- | --- |
@@ -41,13 +41,13 @@ GitHub > repository *Settings > Secrets and variables > Actions > New repository
 
 Or with the GitHub CLI: `base64 -w0 synclife-release.keystore | gh secret set ANDROID_KEYSTORE_BASE64`, then `gh secret set ANDROID_KEYSTORE_PASSWORD` (it prompts).
 
-How the workflow treats them: only two steps receive them, as environment variables; passwords reach `apksigner` through `env:` (never the command line or the log); the keystore is decoded with owner-only permissions into the runner's temp folder and deleted when the step ends. The workflow is manual, so only people with write access can run it, and secrets are never given to pull requests from forks.
+How the workflow treats them: only two steps receive them, as environment variables; passwords reach `apksigner` through `env:` (never the command line or the log); the keystore is decoded with owner-only permissions into the runner's temp folder and deleted when the step ends. The workflow runs only on a push to a `candidate/**` branch or a manual run, so only people with write access can start it, and it has no pull-request trigger (secrets are never given to forks). A push build signs and verifies the APK but uploads only the manifest, never the APK.
 
 ## 3. Build
 
-GitHub > *Actions > Platform Android (manual APK) > Run workflow* (variant *release*). Linux runner minutes: free for public repositories on standard runners. The log prints the signing certificate's SHA-256; it must match your keystore fingerprint from step 1, every time.
+GitHub > *Actions > Platform candidates > Run workflow*, tick **upload_installers** (`android_variant` *release*). Linux runner minutes: free for public repositories on standard runners. The run's manifest (artifact `candidate-manifest`, also on the run's summary page) lists the signing certificate's SHA-256; it must match your keystore fingerprint from step 1, every time.
 
-Download the artifact (kept 7 days): `SyncLife-release-<run>.apk` and `SHA256SUMS.txt`. Check: `sha256sum -c SHA256SUMS.txt`.
+Download the artifact `installer-android` (kept 3 days; GitHub delivers it as a zip, unzip it) to get `SyncLife-release-<run>.apk`. Check: `sha256sum SyncLife-release-<run>.apk` must print the SHA-256 listed for *android* in the manifest.
 
 ## 4. Install on the phone
 

@@ -1,6 +1,6 @@
 # Installing the SYNC LIFE desktop app on a Mac (no Apple Developer membership)
 
-**Status:** configuration prepared; **never built or run**: Electron and electron-builder are not installed in the build environment, and the manual workflow has not been run. Apple's rules below were checked on **2 December 2026**. Overview of all install routes: [DISTRIBUTION.md](DISTRIBUTION.md).
+**Status:** configuration prepared; **never built or run**: Electron and electron-builder are not installed in the build environment, and the candidate workflow has not been run. Apple's rules below were checked on **2 December 2026**. Overview of all install routes: [DISTRIBUTION.md](DISTRIBUTION.md).
 
 ## What gets built
 
@@ -15,10 +15,10 @@
 
 ## Build
 
-- **CI (owner runs it):** GitHub > *Actions > Platform build (manual, unsigned) > Run workflow*. The macOS job packages the DMG, checks `codesign --verify --deep --strict` and `Signature=adhoc`, and uploads the DMG with `SHA256SUMS.txt` (kept 7 days). macOS runner minutes are billed at a higher rate on private repositories (ISS-024).
+- **CI:** `.github/workflows/platform-candidates.yml`, job *macOS arm64 DMG*. It packages the DMG and checks `codesign --verify --deep --strict`, `Signature=adhoc`, no Team ID, an arm64 executable, `app.asar`, the Electron fuses and `hdiutil verify`. A push to a `candidate/**` branch uploads only the manifest (size, SHA-256, checks); the DMG is uploaded (artifact `installer-macos`, kept 3 days) only when the owner runs the workflow by hand with **upload_installers** ticked. Standard macOS runners are free for public repositories (ISS-024 applies only if the repository becomes private).
 - **On a Mac:** `npm ci && npm run build && node apps/desktop/scripts/build.mjs && cd apps/desktop && npx electron-builder --config electron-builder.json --mac dmg --arm64 --publish never`.
 
-Check the download: `shasum -a 256 -c SHA256SUMS.txt`.
+Check the download (GitHub delivers the artifact as a zip; unzip it first): `shasum -a 256 SYNC-LIFE-*-arm64-adhoc.dmg` must print the SHA-256 listed for *macos* in the run's `candidate-manifest`.
 
 ## Install and first launch (macOS 15 Sequoia and later)
 

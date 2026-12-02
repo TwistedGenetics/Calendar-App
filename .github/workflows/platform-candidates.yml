@@ -1,0 +1,498 @@
+# Build candidates (Stream E, ISS-063): macOS DMG, iOS IPA, Android APK and the PWA zip,
+# built and verified from one commit. Owner instruction: "Do not ... publish installers
+# without owner approval", so:
+#   - a push to a branch named candidate/** runs the checks, builds every candidate,
+#     verifies it and uploads ONLY a manifest (file names, sizes, SHA-256, signature and
+#     packaging checks, minutes) and logs. Installers never leave the runner.
+#   - a manual run (Actions > this workflow > Run workflow) by the repository owner with
+#     upload_installers ticked also uploads the installers as artifacts kept 3 days.
+#     Anyone else's manual run, and every push, builds and verifies without uploading them.
+# Nothing is published, released, hosted or sent to a store, and no Apple or Google
+# account is used. Signing: the DMG's app is ad-hoc signed (no certificate); the IPA is
+# unsigned (signed on the phone with a free Apple ID, docs/platform/IOS-SIDELOADING.md);
+# the APK is signed with the owner's keystore when the four ANDROID_* repository secrets
+# exist, otherwise with a debug key generated on the runner. Secrets reach two steps only,
+# as environment values, and are never printed or kept.
+# Least privilege: contents read, checkout keeps no token, actions pinned to commit SHAs.
+# The repository is public, so standard GitHub-hosted runners (macOS included) cost
+# nothing; the manifest still lists the minutes each build job took.
+# This file replaces platform-build.yml, platform-ios.yml and platform-android.yml.
+name: Platform candidates
+
+on:
+  push:
+    branches: ['candidate/**']
+  workflow_dispatch:
+    inputs:
+      upload_installers:
+        description: Also upload the installers (DMG, IPA, APK, PWA zip) as artifacts kept 3 days (repository owner only)
+        type: boolean
+        default: false
+      diagnostics:
+        description: Phones get the device-test web folder (content-free diagnostics, docs/platform/DEVICE-TEST-PLAN.md)
+        type: boolean
+        default: false
+      ios_configuration:
+        description: Xcode configuration (Debug can be inspected with Safari Web Inspector)
+        type: choice
+        options: [Release, Debug]
+        default: Release
+      android_variant:
+        description: release (owner-signed when the keystore secrets exist, otherwise debug) or debug
+        type: choice
+        options: [release, debug]
+        default: release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-candidates-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '22'
+  # Installers leave the runner only on a manual run started (and, for re-runs, re-started)
+  # by the repository owner who ticked upload_installers.
+  UPLOAD_INSTALLERS: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_installers && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner }}
+  DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostics }}
+  IOS_CONFIGURATION: ${{ inputs.ios_configuration || 'Release' }}
+  ANDROID_VARIANT: ${{ inputs.android_variant || 'release' }}
+  # Optional repository variable (not a secret): the household server origin, https://host,
+  # added to the shells' connect-src. Unset: the shells can reach only their own origin.
+  SERVER_ORIGIN: ${{ vars.SYNCLIFE_SERVER_ORIGIN }}
+  # Renderer of docs/design/approved, as in ci.yml (the checks compare screens with the baseline).
+  BASELINE_CHROME: 158.0.8127.88
+  BASELINE_HEADLESS_SHELL_ZIP_SHA256: 63401333cc587645bfaeea7f0c90958b327d249251e23954a47f30112ca23d5b
+  BASELINE_CHROME_ZIP_SHA256: 59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e
+  BASELINE_INTER_SHA256: be6d709dcb730ddaf050cbdae6fe89bd56d5d14dc66885639bbf6f06bd03521b
+  # Pinned SHA-256 of the OCR core shipped in every shell (packages/rota-import/src/engines/vendor-manifest.ts).
+  OCR_CORE_SHA256: 34e8d50cac216427d86bf397d610fdd9f49492539bbcdfbfccc4eda20c810bea
+
+jobs:
+  checks:
+    name: Platform checks (unit tests; PWA, desktop and mobile shells in Chrome)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - id: install
+        run: npm ci --no-audit --no-fund
+      - uses: ./.github/actions/baseline-renderer
+        with:
+          chrome-version: ${{ env.BASELINE_CHROME }}
+          headless-shell-zip-sha256: ${{ env.BASELINE_HEADLESS_SHELL_ZIP_SHA256 }}
+          chrome-zip-sha256: ${{ env.BASELINE_CHROME_ZIP_SHA256 }}
+          inter-sha256: ${{ env.BASELINE_INTER_SHA256 }}
+      - name: Typecheck (workspace, shells, Electron and Capacitor plugin typings)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          mkdir -p logs
+          { npm run typecheck && node_modules/.bin/tsc --noEmit -p apps/desktop/tsconfig.electron-check.json && node_modules/.bin/tsc --noEmit -p apps/mobile/tsconfig.plugins-check.json; } 2>&1 | tee logs/typecheck.txt
+      - name: Stream E unit tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          mkdir -p logs
+          node --import tsx --disable-warning=ExperimentalWarning --test "packages/platform/tests/**/*.test.ts" "apps/desktop/tests/**/*.test.ts" "apps/mobile/tests/**/*.test.ts" "apps/web/tests/**/*.test.ts" 2>&1 | tee logs/platform-tests.tap
+      - id: build
+        name: UI build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          mkdir -p logs
+          npm run build 2>&1 | tee -a logs/builds.txt
+      - name: PWA (manifest, worker, offline, update, CSP, appearance)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          node --import tsx apps/web/scripts/build.ts 2>&1 | tee -a logs/builds.txt
+          npm run test:pwa 2>&1 | tee logs/verify-pwa.txt
+      - name: Desktop (main, preload, IPC, UI under the desktop CSP)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          node apps/desktop/scripts/build.mjs 2>&1 | tee -a logs/builds.txt
+          node apps/desktop/scripts/verify-bundle.mjs --browser 2>&1 | tee logs/verify-bundle.txt
+      - name: Mobile web folder (meta CSP, bridge injection, storage, OCR fallback, appearance)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node --import tsx apps/mobile/scripts/verify-mobile.ts 2>&1 | tee logs/verify-mobile.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: candidate-logs-checks
+          path: logs/
+          if-no-files-found: warn
+          retention-days: 14
+
+  pwa:
+    name: PWA dist zip with checksums
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci --no-audit --no-fund
+      - name: Build (on-device OCR included)
+        run: |
+          mkdir -p logs
+          npm run build 2>&1 | tee logs/builds.txt
+          node --import tsx apps/web/scripts/build.ts ${SERVER_ORIGIN:+--connect-src "$SERVER_ORIGIN"} 2>&1 | tee -a logs/builds.txt
+      - name: Zip with a checksum of every file
+        run: bash packages/platform/tooling/pwa-zip.sh apps/web/dist SyncLife-pwa.zip
+      - name: Packaging checks
+        run: |
+          . packages/platform/tooling/candidate-check.sh
+          dist=apps/web/dist
+          check 'zip is intact' unzip -tq SyncLife-pwa.zip
+          check 'SHA256SUMS.txt matches every file' bash -c "cd '$dist' && sha256sum -c --quiet SHA256SUMS.txt && echo \"\$(wc -l < SHA256SUMS.txt) files\""
+          check 'zip holds exactly the dist folder' bash -c "test \"\$(unzip -Z1 SyncLife-pwa.zip | sort)\" = \"\$(cd '$dist' && find . -type f | sed 's|^\./||' | sort)\" && echo ok"
+          check 'shell files present' bash -c "cd '$dist' && for f in index.html app.js app.css pwa.js sw.js manifest.webmanifest _headers ocr/rota-ocr-worker.js ocr/tesseract-core-simd-lstm.wasm ocr/eng.traineddata; do test -f \"\$f\" || { echo \"missing \$f\"; exit 1; }; done && echo ok"
+          check "CSP keeps 'wasm-unsafe-eval' only (no 'unsafe-eval', no 'unsafe-inline')" bash -c "grep -q \"script-src 'self' 'wasm-unsafe-eval'\" '$dist/index.html' && grep -q \"script-src 'self' 'wasm-unsafe-eval'\" '$dist/_headers' && ! grep -Eq \"'unsafe-eval'|'unsafe-inline'\" '$dist/index.html' '$dist/_headers' && echo ok"
+          check 'OCR core matches the pinned SHA-256' bash -c "echo '$OCR_CORE_SHA256  $dist/ocr/tesseract-core-simd-lstm.wasm' | sha256sum -c --quiet && echo ok"
+          check "server origin in connect-src: ${SERVER_ORIGIN:-none}" bash -c "if [ -n '$SERVER_ORIGIN' ]; then grep -q 'connect-src[^;]*$SERVER_ORIGIN' '$dist/index.html'; else ! grep -q 'connect-src[^;]*https://' '$dist/index.html'; fi && echo ok"
+          node packages/platform/tooling/candidate-manifest.mjs part --platform pwa --file SyncLife-pwa.zip --checks checks.txt --started "$STARTED" --runner ubuntu-24.04 --out parts/pwa.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: candidate-part-pwa
+          path: |
+            parts/
+            logs/
+            checks.txt
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ env.UPLOAD_INSTALLERS == 'true' }}
+        with:
+          name: installer-pwa
+          path: SyncLife-pwa.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  macos-dmg:
+    name: macOS arm64 DMG (ad-hoc signed app, not notarised)
+    needs: checks
+    runs-on: macos-15 # Apple Silicon (arm64)
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Never look for or use a signing certificate.
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci --no-audit --no-fund
+      - name: Build and package (publishing disabled)
+        run: |
+          mkdir -p logs
+          npm run build 2>&1 | tee logs/builds.txt
+          node apps/desktop/scripts/build.mjs 2>&1 | tee -a logs/builds.txt
+          (cd apps/desktop && npx --no-install electron-builder --config electron-builder.json --mac dmg --arm64 --publish never) 2>&1 | tee logs/electron-builder.txt
+          cp apps/desktop/release/*.dmg "$GITHUB_WORKSPACE/"
+      - name: Signature and packaging checks
+        run: |
+          . packages/platform/tooling/candidate-check.sh
+          app=$(find apps/desktop/release -maxdepth 2 -name '*.app' -type d | head -n 1)
+          dmg=$(ls SYNC-LIFE-*-arm64-adhoc.dmg | head -n 1)
+          check 'app bundle built' bash -c "test -d '$app' && basename '$app'"
+          check 'signature valid over the whole bundle' codesign --verify --deep --strict --verbose=2 "$app"
+          check 'signature is ad-hoc' bash -c "codesign -dv '$app' 2>&1 | grep -E '^Signature=adhoc$'"
+          check 'no Team ID (no Apple account)' bash -c "codesign -dv '$app' 2>&1 | grep -E '^TeamIdentifier=not set$'"
+          check 'arm64 executable' bash -c "lipo -archs '$app/Contents/MacOS/'* | grep -w arm64"
+          check 'app.asar present (no loose sources)' bash -c "test -f '$app/Contents/Resources/app.asar' && echo ok"
+          check 'Electron fuses: run-as-node off, asar integrity and asar-only on' bash -c "fuses=\$(FORCE_COLOR=0 npx --no-install electron-fuses read --app '$app') && grep -q 'RunAsNode is Disabled' <<< \"\$fuses\" && grep -q 'EnableEmbeddedAsarIntegrityValidation is Enabled' <<< \"\$fuses\" && grep -q 'OnlyLoadAppFromAsar is Enabled' <<< \"\$fuses\" && echo ok"
+          check 'DMG checksum verifies' hdiutil verify "$dmg"
+          node packages/platform/tooling/candidate-manifest.mjs part --platform macos --file "$dmg" --checks checks.txt --started "$STARTED" --runner macos-15 --out parts/macos.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: candidate-part-macos
+          path: |
+            parts/
+            logs/
+            checks.txt
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ env.UPLOAD_INSTALLERS == 'true' }}
+        with:
+          name: installer-macos
+          path: SYNC-LIFE-*-arm64-adhoc.dmg
+          if-no-files-found: error
+          retention-days: 3
+
+  ios-ipa:
+    name: iOS unsigned IPA (Capacitor 8, Xcode 26+)
+    needs: checks
+    runs-on: macos-15 # Apple Silicon runner with Xcode 26 installed alongside the default
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Select Xcode 26 or later (Capacitor 8 requirement)
+        run: |
+          for app in $(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -vi beta | sort -V -r); do
+            major=$(basename "$app" .app | sed -E 's/^Xcode_([0-9]+).*/\1/')
+            if [ "$major" -ge 26 ] 2>/dev/null; then sudo xcode-select -s "$app"; break; fi
+          done
+          xcodebuild -version
+          major=$(xcodebuild -version | awk 'NR==1 { split($2, v, "."); print v[1] }')
+          if [ "$major" -lt 26 ]; then echo "::error::Capacitor 8 needs Xcode 26 or later on the runner"; exit 1; fi
+      - run: npm ci --no-audit --no-fund
+      - name: Mobile web folder (UI bundle unchanged + native shell, CSP, OCR fallback)
+        run: |
+          mkdir -p logs
+          npm run build 2>&1 | tee logs/builds.txt
+          node --import tsx apps/mobile/scripts/build-web.ts ${SERVER_ORIGIN:+--connect-src "$SERVER_ORIGIN"} $([ "$DIAGNOSTICS" = true ] && echo --diagnostics) 2>&1 | tee -a logs/builds.txt
+      - name: Generate the iOS project if it is not committed yet
+        working-directory: apps/mobile
+        run: test -d ios || npx --no-install cap add ios
+      - name: Apply permission strings (native/permissions.json)
+        run: node --import tsx apps/mobile/scripts/apply-native-config.ts
+      - name: Copy the web folder and plugins into the project
+        working-directory: apps/mobile
+        run: npx --no-install cap sync ios 2>&1 | tee "$GITHUB_WORKSPACE/logs/cap-sync.txt"
+      - name: Build without signing
+        working-directory: apps/mobile/ios/App
+        run: |
+          if [ -d App.xcworkspace ]; then container=(-workspace App.xcworkspace); else container=(-project App.xcodeproj); fi
+          xcodebuild "${container[@]}" -scheme App -configuration "$IOS_CONFIGURATION" \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/SyncLife.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            archive > "$GITHUB_WORKSPACE/logs/xcodebuild.txt" 2>&1 || { tail -n 60 "$GITHUB_WORKSPACE/logs/xcodebuild.txt"; exit 1; }
+          tail -n 20 "$GITHUB_WORKSPACE/logs/xcodebuild.txt"
+      - name: Package Payload/App.app as an unsigned .ipa
+        run: |
+          app=$(find "$RUNNER_TEMP/SyncLife.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)
+          test -n "$app" || { echo "::error::No .app in the archive"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/SyncLife-unsigned-$IOS_CONFIGURATION.ipa" Payload)
+          echo "APP_DIR=$app" >> "$GITHUB_ENV"
+      - name: Packaging checks
+        run: |
+          . packages/platform/tooling/candidate-check.sh
+          ipa=$(ls SyncLife-unsigned-*.ipa | head -n 1)
+          web="$APP_DIR/public"
+          check 'IPA is intact' unzip -tq "$ipa"
+          check 'unsigned (signed on the phone with a free Apple ID)' bash -c "if codesign -dv '$APP_DIR' 2>/dev/null; then echo 'unexpected signature'; exit 1; fi; echo unsigned"
+          check 'bundle id' /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DIR/Info.plist"
+          check 'minimum iOS' /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_DIR/Info.plist"
+          check 'web folder: meta CSP and native-shell.js' bash -c "grep -q 'http-equiv=\"Content-Security-Policy\"' '$web/index.html' && test -f '$web/native-shell.js' && echo ok"
+          check "CSP: no 'unsafe-eval' or 'unsafe-inline'" bash -c "! grep -Eq \"'unsafe-eval'|'unsafe-inline'\" '$web/index.html' && echo ok"
+          check 'OCR fallback core matches the pinned SHA-256' bash -c "echo '$OCR_CORE_SHA256  $web/ocr/tesseract-core-simd-lstm.wasm' | shasum -a 256 -c --quiet && echo ok"
+          check "diagnostics build: $DIAGNOSTICS" bash -c "if [ '$DIAGNOSTICS' = true ]; then grep -q synclife-diagnostics '$web/index.html'; else ! grep -q synclife-diagnostics '$web/index.html'; fi && echo ok"
+          node packages/platform/tooling/candidate-manifest.mjs part --platform ios --file "$ipa" --checks checks.txt --started "$STARTED" --runner macos-15 --out parts/ios.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: candidate-part-ios
+          path: |
+            parts/
+            logs/
+            checks.txt
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ env.UPLOAD_INSTALLERS == 'true' }}
+        with:
+          name: installer-ios
+          path: SyncLife-unsigned-*.ipa
+          if-no-files-found: error
+          retention-days: 3
+
+  android-apk:
+    name: Android APK (owner-signed release, or debug)
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      # Monotonic versionCode so each build can install over the previous one.
+      SYNCLIFE_ANDROID_VERSION_CODE: ${{ github.run_number }}
+    steps:
+      - run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci --no-audit --no-fund
+      - name: Mobile web folder (UI bundle unchanged + native shell, CSP, OCR fallback)
+        run: |
+          mkdir -p logs
+          npm run build 2>&1 | tee logs/builds.txt
+          node --import tsx apps/mobile/scripts/build-web.ts ${SERVER_ORIGIN:+--connect-src "$SERVER_ORIGIN"} $([ "$DIAGNOSTICS" = true ] && echo --diagnostics) 2>&1 | tee -a logs/builds.txt
+      - name: Generate the Android project if it is not committed yet
+        working-directory: apps/mobile
+        run: test -d android || npx --no-install cap add android
+      - name: Apply permissions, backup rules and versionCode
+        run: node --import tsx apps/mobile/scripts/apply-native-config.ts
+      - name: Copy the web folder and plugins into the project
+        working-directory: apps/mobile
+        run: npx --no-install cap sync android 2>&1 | tee "$GITHUB_WORKSPACE/logs/cap-sync.txt"
+
+      - name: Choose signing mode
+        id: signing
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' }}
+        run: |
+          if [ "$ANDROID_VARIANT" = release ] && [ "$HAS_KEYSTORE" = true ]; then
+            echo "mode=owner-release" >> "$GITHUB_OUTPUT"
+          else
+            if [ "$ANDROID_VARIANT" = release ]; then echo "::notice::No keystore secrets: building a DEBUG-signed APK (it cannot update APKs from other runs)."; fi
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build debug APK (debug key generated on the runner)
+        if: steps.signing.outputs.mode == 'debug'
+        working-directory: apps/mobile/android
+        run: |
+          ./gradlew assembleDebug --no-daemon > "$GITHUB_WORKSPACE/logs/gradle.txt" 2>&1 || { tail -n 60 "$GITHUB_WORKSPACE/logs/gradle.txt"; exit 1; }
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/SyncLife-debug-${{ github.run_number }}.apk"
+
+      - name: Build release APK (unsigned)
+        if: steps.signing.outputs.mode == 'owner-release'
+        working-directory: apps/mobile/android
+        run: ./gradlew assembleRelease --no-daemon > "$GITHUB_WORKSPACE/logs/gradle.txt" 2>&1 || { tail -n 60 "$GITHUB_WORKSPACE/logs/gradle.txt"; exit 1; }
+
+      - name: Sign the release APK with the owner's keystore
+        if: steps.signing.outputs.mode == 'owner-release'
+        working-directory: apps/mobile/android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          umask 077
+          export KEY_PASS="${KEY_PASS:-$KS_PASS}"
+          keystore="$RUNNER_TEMP/owner-release.keystore"
+          trap 'rm -f "$keystore" "$RUNNER_TEMP/aligned.apk"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
+          # 16 KB page alignment for native libraries (Android 15+ devices), else classic 4 KB.
+          "$tools/zipalign" -f -P 16 4 "$unsigned" "$RUNNER_TEMP/aligned.apk" || "$tools/zipalign" -f -p 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out "$GITHUB_WORKSPACE/SyncLife-release-${{ github.run_number }}.apk" "$RUNNER_TEMP/aligned.apk"
+
+      - name: Signature and packaging checks
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+        run: |
+          . packages/platform/tooling/candidate-check.sh
+          apk=$(ls SyncLife-*.apk | head -n 1)
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          check "signature verifies ($SIGNING_MODE)" bash -c "'$tools/apksigner' verify --verbose '$apk' | grep -E '^Verified using v[0-9]+ scheme.*true' | tail -n 1"
+          check 'signing certificate SHA-256 (public; must stay the same for owner-signed builds)' bash -c "'$tools/apksigner' verify --print-certs '$apk' | grep -E 'certificate SHA-256 digest' | head -n 1"
+          check 'package, versionCode and SDK levels' bash -c "'$tools/aapt2' dump badging '$apk' | grep -E '^(package|sdkVersion|targetSdkVersion)' | tr '\n' ' '"
+          check 'backups of app data off (allowBackup false)' bash -c "'$tools/aapt2' dump xmltree --file AndroidManifest.xml '$apk' | grep -E 'allowBackup.*=(false|0x0)'"
+          check 'APK is intact' unzip -tq "$apk"
+          check 'web folder: meta CSP and native-shell.js' bash -c "unzip -p '$apk' assets/public/index.html | grep -q 'http-equiv=\"Content-Security-Policy\"' && unzip -l '$apk' assets/public/native-shell.js | grep -q native-shell.js && echo ok"
+          check "CSP: no 'unsafe-eval' or 'unsafe-inline'" bash -c "! unzip -p '$apk' assets/public/index.html | grep -Eq \"'unsafe-eval'|'unsafe-inline'\" && echo ok"
+          check 'OCR fallback core matches the pinned SHA-256' bash -c "unzip -p '$apk' assets/public/ocr/tesseract-core-simd-lstm.wasm | sha256sum | grep -q '^$OCR_CORE_SHA256' && echo ok"
+          check "diagnostics build: $DIAGNOSTICS" bash -c "if [ '$DIAGNOSTICS' = true ]; then unzip -p '$apk' assets/public/index.html | grep -q synclife-diagnostics; else ! unzip -p '$apk' assets/public/index.html | grep -q synclife-diagnostics; fi && echo ok"
+          node packages/platform/tooling/candidate-manifest.mjs part --platform android --file "$apk" --checks checks.txt --started "$STARTED" --runner ubuntu-24.04 --out parts/android.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: candidate-part-android
+          path: |
+            parts/
+            logs/
+            checks.txt
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ env.UPLOAD_INSTALLERS == 'true' }}
+        with:
+          name: installer-android
+          path: SyncLife-*.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  manifest:
+    name: Candidate manifest (sizes, SHA-256, checks, minutes)
+    needs: [checks, pwa, macos-dmg, ios-ipa, android-apk]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: packages/platform/tooling
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: candidate-part-*
+          path: downloaded
+      - name: Merge the parts
+        env:
+          JOB_RESULTS: 'checks ${{ needs.checks.result }}, pwa ${{ needs.pwa.result }}, macos-dmg ${{ needs.macos-dmg.result }}, ios-ipa ${{ needs.ios-ipa.result }}, android-apk ${{ needs.android-apk.result }}'
+        run: |
+          mkdir -p parts
+          find downloaded -path '*/parts/*.json' -exec cp {} parts/ \;
+          status=0
+          node packages/platform/tooling/candidate-manifest.mjs merge --dir parts --out candidate-manifest.json --md candidate-manifest.md \
+            --commit "$GITHUB_SHA" --ref "$GITHUB_REF_NAME" --uploaded "$UPLOAD_INSTALLERS" --jobs "$JOB_RESULTS" || status=$?
+          cat candidate-manifest.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: candidate-manifest
+          path: |
+            candidate-manifest.json
+            candidate-manifest.md
+          if-no-files-found: error
+          retention-days: 30

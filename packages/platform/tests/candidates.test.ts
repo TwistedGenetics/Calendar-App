@@ -1,0 +1,162 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+// Plain Node module (runs in CI before `npm ci`); typed loosely here.
+// @ts-expect-error no declaration file for the .mjs tool
+import * as manifestTool from '../tooling/candidate-manifest.mjs';
+
+const run = promisify(execFile);
+const tooling = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../tooling');
+const MANIFEST = path.join(tooling, 'candidate-manifest.mjs');
+type Part = { platform: string; installer: { file: string; bytes: number; sha256: string }; checks: { ok: boolean; name: string; detail: string }[]; runner: string; minutes: number };
+const tool = manifestTool as {
+  PLATFORMS: string[];
+  parseChecks(text: string): Part['checks'];
+  parseJobs(text: string | undefined): Record<string, string>;
+  makePart(input: { platform: string; file: string; checksText: string; started: number; finished: number; runner: string }): Promise<Part>;
+  mergeParts(parts: Part[], meta?: { commit?: string; ref?: string; uploaded?: boolean; jobs?: Record<string, string> }): {
+    ok: boolean; missing: string[]; failed: string[]; jobsNotSucceeded: string[]; installersUploaded: boolean; platforms: Part[]; minutes: { total: number; macos: number };
+  };
+  summaryMarkdown(manifest: ReturnType<typeof tool.mergeParts>): string;
+};
+
+async function tempDir(): Promise<string> {
+  return mkdtemp(path.join(tmpdir(), 'synclife-candidate-'));
+}
+
+const part = (platform: string, runner: string, minutes: number, ok = true): Part => ({
+  platform,
+  installer: { file: `SyncLife-${platform}.bin`, bytes: 10, sha256: '0'.repeat(64) },
+  checks: [{ ok, name: 'a check', detail: '' }],
+  runner,
+  minutes,
+});
+
+test('check lines: ok/fail with a name; anything else is rejected', () => {
+  assert.deepEqual(tool.parseChecks('ok|zip intact|No errors\n\nfail|signature|bad | detail\n'), [
+    { ok: true, name: 'zip intact', detail: 'No errors' },
+    { ok: false, name: 'signature', detail: 'bad | detail' },
+  ]);
+  assert.throws(() => tool.parseChecks('passed|x|y'));
+  assert.throws(() => tool.parseChecks('ok||y'));
+});
+
+test('a part records the installer name, size and SHA-256 but never copies it', async () => {
+  const dir = await tempDir();
+  try {
+    const file = path.join(dir, 'SyncLife-unsigned-Release.ipa');
+    const bytes = Buffer.from('synthetic installer bytes');
+    await writeFile(file, bytes);
+    const p = await tool.makePart({ platform: 'ios', file, checksText: 'ok|IPA is intact|ok\n', started: 1000, finished: 1000 + 333, runner: 'macos-15' });
+    assert.deepEqual(p.installer, { file: 'SyncLife-unsigned-Release.ipa', bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+    assert.equal(p.minutes, 5.6);
+    assert.equal(JSON.stringify(p).includes('synthetic installer bytes'), false);
+    await assert.rejects(tool.makePart({ platform: 'windows', file, checksText: '', started: 0, finished: 0, runner: 'x' }));
+    const odd = path.join(dir, 'bad name;rm.apk');
+    await writeFile(odd, 'x');
+    await assert.rejects(tool.makePart({ platform: 'android', file: odd, checksText: '', started: 0, finished: 0, runner: 'x' }));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('merge: verified only with all four parts, every check ok and every job successful', () => {
+  const all = [part('pwa', 'ubuntu-24.04', 3.2), part('macos', 'macos-15', 8.4), part('ios', 'macos-15', 17.1), part('android', 'ubuntu-24.04', 11)];
+  const jobs = tool.parseJobs('checks success, pwa success, macos-dmg success, ios-ipa success, android-apk success');
+  const good = tool.mergeParts(all, { commit: 'abc', ref: 'candidate/x', uploaded: false, jobs });
+  assert.equal(good.ok, true);
+  assert.deepEqual(good.platforms.map((p) => p.platform), tool.PLATFORMS);
+  assert.deepEqual(good.minutes, { total: 39.7, macos: 25.5 });
+  assert.equal(good.installersUploaded, false);
+  const md = tool.summaryMarkdown(good);
+  assert.match(md, /^# Build candidate verified/);
+  assert.match(md, /not uploaded \(manifest and logs only\)/);
+  assert.match(md, /of which macOS 25\.5/);
+
+  const missing = tool.mergeParts(all.slice(1), { jobs });
+  assert.equal(missing.ok, false);
+  assert.deepEqual(missing.missing, ['pwa']);
+
+  const failed = tool.mergeParts([...all.slice(0, 3), part('android', 'ubuntu-24.04', 1, false)], { jobs });
+  assert.equal(failed.ok, false);
+  assert.deepEqual(failed.failed, ['android: a check']);
+  assert.match(tool.summaryMarkdown(failed), /\*\*FAIL\*\*: a check/);
+
+  const jobFailed = tool.mergeParts(all, { jobs: { ...jobs, checks: 'failure' } });
+  assert.equal(jobFailed.ok, false);
+  assert.deepEqual(jobFailed.jobsNotSucceeded, ['checks failure']);
+  assert.throws(() => tool.parseJobs('checks; rm -rf'));
+});
+
+test('CLI: part fails the job on a failed check (after writing the part); merge writes JSON and Markdown', async () => {
+  const dir = await tempDir();
+  try {
+    await writeFile(path.join(dir, 'SyncLife-pwa.zip'), 'zip');
+    await writeFile(path.join(dir, 'checks.txt'), 'ok|zip is intact|ok\nfail|checksums|1 computed checksum did NOT match\n');
+    const failing = await run(process.execPath, [MANIFEST, 'part', '--platform', 'pwa', '--file', path.join(dir, 'SyncLife-pwa.zip'), '--checks', path.join(dir, 'checks.txt'), '--started', String(Math.floor(Date.now() / 1000)), '--runner', 'ubuntu-24.04', '--out', path.join(dir, 'parts/pwa.json')]).then(
+      () => 0,
+      (e: { code: number }) => e.code,
+    );
+    assert.equal(failing, 1);
+    const written = JSON.parse(await readFile(path.join(dir, 'parts/pwa.json'), 'utf8')) as Part;
+    assert.equal(written.checks[1]?.ok, false);
+
+    const merged = await run(process.execPath, [MANIFEST, 'merge', '--dir', path.join(dir, 'parts'), '--out', path.join(dir, 'm.json'), '--md', path.join(dir, 'm.md'), '--commit', 'abc', '--ref', 'candidate/t', '--uploaded', 'false', '--jobs', 'checks success, pwa failure']).then(
+      () => 0,
+      (e: { code: number }) => e.code,
+    );
+    assert.equal(merged, 1);
+    const m = JSON.parse(await readFile(path.join(dir, 'm.json'), 'utf8')) as { ok: boolean; missing: string[]; jobsNotSucceeded: string[] };
+    assert.equal(m.ok, false);
+    assert.deepEqual(m.missing, ['macos', 'ios', 'android']);
+    assert.deepEqual(m.jobsNotSucceeded, ['pwa failure']);
+    assert.match(await readFile(path.join(dir, 'm.md'), 'utf8'), /NOT verified/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('candidate-check.sh records every check, keeps going after a failure and sanitises the line', async () => {
+  const dir = await tempDir();
+  try {
+    const script = [
+      `. '${path.join(tooling, 'candidate-check.sh')}'`,
+      "check 'passes' echo 'all good'",
+      "check 'fails|with a pipe' bash -c 'echo first; echo \"last | line\"; exit 3'",
+      "check 'after a failure' true",
+    ].join('\n');
+    const { stdout } = await run('bash', ['-eo', 'pipefail', '-c', script], { cwd: dir });
+    assert.match(stdout, /fail: fails\/with a pipe/);
+    assert.equal(await readFile(path.join(dir, 'checks.txt'), 'utf8'), 'ok|passes|all good\nfail|fails/with a pipe|last / line\nok|after a failure|\n');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('pwa-zip.sh: every file checksummed (the list itself excluded), the same folder gives the same zip', async () => {
+  const dir = await tempDir();
+  try {
+    const dist = path.join(dir, 'dist');
+    await mkdir(path.join(dist, 'ocr'), { recursive: true });
+    await writeFile(path.join(dist, 'index.html'), '<!doctype html><title>synthetic</title>');
+    await writeFile(path.join(dist, 'ocr/worker.js'), 'self.onmessage = () => {};');
+    await run('bash', [path.join(tooling, 'pwa-zip.sh'), dist, path.join(dir, 'a.zip')]);
+    const sums = await readFile(path.join(dist, 'SHA256SUMS.txt'), 'utf8');
+    assert.deepEqual(sums.trim().split('\n').map((l) => l.split('  ')[1]), ['index.html', 'ocr/worker.js']);
+    await run('sha256sum', ['-c', '--quiet', 'SHA256SUMS.txt'], { cwd: dist });
+    await new Promise((r) => setTimeout(r, 1100));
+    await run('bash', [path.join(tooling, 'pwa-zip.sh'), dist, path.join(dir, 'b.zip')]);
+    const hash = async (f: string) => createHash('sha256').update(await readFile(path.join(dir, f))).digest('hex');
+    assert.equal(await hash('a.zip'), await hash('b.zip'));
+    const { stdout } = await run('unzip', ['-Z1', path.join(dir, 'a.zip')]);
+    assert.deepEqual(stdout.trim().split('\n'), ['SHA256SUMS.txt', 'index.html', 'ocr/worker.js']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
