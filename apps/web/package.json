@@ -1,0 +1,21 @@
+{
+  "name": "@synclife/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SYNC LIFE installable web app (PWA) shell around the built apps/ui bundle: manifest, icons, service worker (app shell only), install and update hooks. Stream E.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "build": "node --import tsx scripts/build.ts",
+    "icons": "node --import tsx scripts/generate-icons.ts",
+    "verify": "node --import tsx scripts/verify-pwa.ts",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@synclife/contracts": "0.1.0"
+  },
+  "devDependencies": {
+    "sharp": "0.35.4"
+  }
+}
