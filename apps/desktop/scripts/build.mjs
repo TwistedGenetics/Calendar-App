@@ -34,26 +34,8 @@ export function assertNoInlineCode(html) {
   if (problems.length) throw new Error(`UI index.html has ${problems.join(', ')}; the desktop CSP allows neither (no hashes, no 'unsafe-inline').`);
 }
 
-/**
- * The main process and the preload never run OCR, but they import @synclife/platform,
- * whose index reaches @synclife/rota-import (for the renderer's engine). rota-import is
- * not marked side-effect free (its worker entry starts itself when loaded in a worker),
- * so esbuild would keep about 150 KB of it in the preload. Marking it side-effect free
- * here lets esbuild drop every part these two bundles do not use.
- */
-const rotaImportSideEffectFree = {
-  name: 'synclife-rota-import-side-effect-free',
-  setup(build) {
-    const dir = path.resolve(root, '../../packages/rota-import/src') + path.sep;
-    build.onResolve({ filter: /.*/ }, async (args) => {
-      if (args.pluginData?.synclifeInner) return undefined;
-      if (args.path !== '@synclife/rota-import' && !args.importer.startsWith(dir)) return undefined;
-      const r = await build.resolve(args.path, { kind: args.kind, importer: args.importer, resolveDir: args.resolveDir, pluginData: { synclifeInner: true } });
-      if (r.errors.length) return { errors: r.errors };
-      return r.path.startsWith(dir) ? { path: r.path, sideEffects: false } : undefined;
-    });
-  },
-};
+/** Drops unused @synclife/rota-import code from main and preload (see the plugin's notes). */
+const { sideEffectFreeWorkspacePackages } = await tsImport(path.resolve(root, '../../packages/platform/tooling/esbuild-plugins.ts'), import.meta.url);
 
 const common = (outdir, ocr) => ({
   bundle: true,
@@ -67,7 +49,7 @@ const common = (outdir, ocr) => ({
   legalComments: 'none',
   logLevel: 'info',
   define: { 'process.env.NODE_ENV': '"production"', __SYNCLIFE_DESKTOP_OCR__: JSON.stringify(ocr) },
-  plugins: [rotaImportSideEffectFree],
+  plugins: [sideEffectFreeWorkspacePackages()],
 });
 
 /**

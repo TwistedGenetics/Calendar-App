@@ -99,6 +99,6 @@ test('on-device OCR (ADR-014): one build-time switch drives the CSP, the protoco
   const build = await readFile(path.join(root, 'scripts/build.mjs'), 'utf8');
   assert.match(build, /ocr: !process\.argv\.includes\('--no-ocr'\)/, 'OCR on by default, --no-ocr for the strict build');
   assert.match(build, /__SYNCLIFE_DESKTOP_OCR__: JSON\.stringify\(ocr\)/);
-  assert.match(build, /plugins: \[rotaImportSideEffectFree\]/, 'main and preload do not carry the OCR engine');
+  assert.match(build, /plugins: \[sideEffectFreeWorkspacePackages\(\)\]/, 'main and preload do not carry the OCR engine');
   assert.match(build, /insertOcrMeta\(html, bundle\)/);
 });
