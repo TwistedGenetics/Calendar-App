@@ -221,3 +221,61 @@ Written by the Stream A agent. Branch `feature/ui`, fast-forwarded to `integrati
 | `node apps/ui/scripts/safari-smoke.mjs` against Chrome 158 through chromedriver 147 | 9 passed, 0 failed (real Safari: CI only) |
 
 Details: `docs/ui/ACCESSIBILITY.md` (accessibility findings) and `docs/ui/baseline-proposals/README.md` (new states).
+
+# Follow-up after integration (2 Dec 2026)
+
+Written by the Stream A agent. Branch `feature/ui`, fast-forwarded to `integration` `d014acb` (all five streams merged), then the lead's follow-ups 1-7 in order, then items 8-10 from the interim review.
+
+| SHA | Subject |
+| --- | --- |
+| c6b0f54 | ISS-030 at integration: the per-server namespace is @synclife/sync's now; UI layer removed |
+| 9be1ba7 | ui-008: fallbacks deleted; failures explained from the v0.3 reasons only; not_deleted is success |
+| 14479db | Undo clock: the import undo's retention check runs on the controller's clock |
+| 849c802 | ISS-050: photos are prepared in the shell's OCR worker, off the page's thread; Cancel stops it at once |
+| bf32ee3 | rota-004 in the review: all-day leave asks whether it replaces the shifts that day; undo window from undoAvailableUntil() |
+| daaec80 | ADR-020 for real: "Stay signed in" only where the device-key store is durable; resume and sign-out tested on @synclife/sync's client |
+| ff13de9 | engine-004 wording: reason.eventTime ?? the event's own time |
+| 503f5b5 | Dates print the approved strings in every engine: fixed patterns instead of the engine's Intl data |
+| 6e266c6 | WebKit/Safari follow-up: colours lagging after a theme switch fixed at the cause; Safari's <select> CSP report is a narrow, self-checking known item |
+| d14f560 | ISS-064: text at 200 % on a phone never scrolls sideways; the approved screens are unchanged |
+| 54519d2 | ISS-064: the view tabs stay a grid of thirds at the standard text size; they wrap only at very large text |
+| f114560 | Removed from the household: Sign in at once with a note, not the old calendar; tests follow persist: session keys |
+| (this commit) | Docs: follow-up report, accessibility findings |
+
+## What changed
+- **ISS-030:** the UI's per-server namespace wrapper is gone; `@synclife/sync` namespaces itself. The test still proves no session crosses servers (`namespacedKey(SESSION_KEY, serverNamespace(url))`).
+- **ui-008:** no fallback inference left. Connection problems come only from the transport's `reason`/`status`; OCR problems only from `OcrFailureReason` (D's renamed `unreadable_image`, `timeout`). A restore answered `not_deleted` with the live event is success ("already restored").
+- **Undo clock (D's finding):** `undoImport` passes the controller's `now` to the adapter's `undo`. New test with the device clock 400 days ahead; the whole UI suite also passes with `Date.now` 40 days ahead.
+- **ISS-050:** where the shell ships the OCR folder (PWA, desktop), photos are prepared in a second instance of `rota-ocr-worker.js` (D's `createBrowserImagePreparer`); the read's AbortSignal reaches it, so Cancel terminates it at once. Elsewhere, preparation stays on the page in short steps. E2E runs the real bundled worker. Note from the lead: E's verifiers (verify-pwa, verify-bundle --browser) expect one worker; E is updating them.
+- **rota-004:** all-day leave rows in the review ask "Does this leave replace your shifts that day?" (No by default; only Yes sends `leaveCoversWork`, in the import's one batch, undone with it). The undo window comes from D's `undoAvailableUntil()`; the done card says until when.
+- **ADR-020:** the UI creates the device-key store it passes (IndexedDB, else memory), so "Stay signed in" is offered only with protected storage AND a durable key store AND WebCrypto. Sign-out also clears secure storage. Resume, renewal after expiry, offline start-up and sign-out are tested end to end on `@synclife/sync`'s real client over its in-process server.
+- **engine-004 wording:** `reason.eventTime ?? <the event's own time>`; a test on the real engine reads "Jamie's Office ends 13:00 for Annual leave".
+- **WebKit dates (8a):** formatters use fixed patterns, not the engine's Intl data ("Sun, 3 Jan" in WebKit's older ICU). Chromium output unchanged (tested against its own strings for every month).
+- **Removed from the household (Stream C FYI, feature/sync 313848c):** when the sync state reports `membership_revoked`, the UI re-reads the account at once; with C's new client (credentials wiped) it ends on Sign in with "you're no longer in this household: you left it on another device, or your partner removed you", no error toast, no old calendar. Tested on the real client; checked against C's 313848c in a /tmp overlay (feature/sync was not merged into feature/ui, so C's unpushed commits are not published with this branch). The selectors the lead's integrated test uses are unchanged.
+- **WebKit colour lag (8b):** cause found in the app, not WebKit: the reduced-motion rule's `transition-duration: 0.01ms` on every element made every colour transition on a theme switch. Now 0 s. New immediate checks of the wordmark's computed and painted colour in the e2e (both engines) and Safari smoke; the e2e check failed in Chromium before the fix.
+- **Safari CSP (8c):** WebKit bug 327212 is a narrow, self-checking known item in `safari-smoke.mjs` only.
+- **ISS-064:** all eight phone screens fit at 200 % text with no page or inner sideways scrolling; `a11y-known.json` has no reflow entries; the check now also catches a main area scrolling sideways inside itself (found Month, Import Rota and Settings).
+
+## Tests (agent run on the final code, `f114560` plus this docs commit)
+| Command | Result |
+| --- | --- |
+| `npm run typecheck` | exit 0 |
+| `npm test` | 912 tests: 910 pass, 0 fail, 2 skipped (rota-import pdf.js tests; optional tools missing) |
+| UI unit tests (`node --import tsx --test "tests/unit/*.test.ts"` in `apps/ui`) | 155 pass, 0 fail, 0 todo; also 155/155 with feature/sync 313848c's `packages/sync` overlaid in /tmp; also 143/143 with `Date.now` 40 days ahead (before the later additions) |
+| `npm run build` | `app.js` 813 KB (832,580 bytes), `app.css` 59.5 KB |
+| `node apps/ui/scripts/e2e.mjs` | **385 passed, 0 failed**; 69 screens audited, 0 contrast findings; reflow: all 8 phone screens pass with no known entries |
+| `node apps/ui/scripts/visual.mjs --strict` | **60 match**, 9 pending proposals, 0 differ; exit 1 only because of the proposals |
+| `node apps/ui/scripts/e2e.mjs --browser webkit` | Not runnable here (WebKit not installed): exit 2 with the install command, as designed. CI is the check |
+| `node apps/ui/scripts/safari-smoke.mjs` against Chrome 158 through chromedriver | 11 passed, 0 failed (real Safari: CI only) |
+
+Pixel identity of the approved screens (screens captured with `--screenshots` in /tmp copies, compared pixel by pixel): before items 8 and 9 (`ff13de9`) only `desktop-dark-16-conflict` differed from the baseline (152 px within tolerance, as before). With the ISS-064 and date changes alone, no approved screen has a pixel over the threshold compared with `ff13de9`. The reduced-motion fix (8b) adds 2 anti-aliased edge pixels on five desktop screens (the logo's top edge on rota upload and review, a colour swatch's edge on light Calendars), within tolerance; with the old 0.01 ms rule put back, they disappear and the new wordmark check fails, as it should.
+
+## Baseline proposals
+Nine, all new states (`docs/ui/baseline-proposals/README.md`): the seven from sprint 4 plus `desktop-{dark,light}-24-rota-review-leave` (rota-004). No approved screen changed.
+
+## Open items
+- **Push:** item 10 asks for `feature/ui` to be pushed; see the hand-back for whether that happened.
+- **WebKit and Safari** are checked only in CI. The fixes for 8a and 8b were reproduced and verified in Chromium (8b with `reducedMotion: 'reduce'`), not in WebKit.
+- **verify-pwa / verify-bundle --browser** expect one OCR worker; ISS-050 starts a second instance of the same script for preparation. Stream E is updating the expectation (lead's note). apps/web and apps/desktop untouched.
+- **sync-005:** the badge's reason still uses `navigator.onLine` because `SyncState` carries no transport reason.
+- **At 200 % text:** calendar names in the mobile menu end in an ellipsis (unchanged design, no scrolling).
