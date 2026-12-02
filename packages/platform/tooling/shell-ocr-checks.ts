@@ -31,21 +31,23 @@ export function parseCsp(policy: string): Map<string, string[]> {
  * exactly 'self', no 'unsafe-eval' or 'unsafe-inline' token, no wildcard or http(s)
  * source in script-src/worker-src, default-src 'none'. Returns problems (empty = ok).
  */
-export function ocrPolicyProblems(policy: string, ocr: boolean): string[] {
+export function ocrPolicyProblems(policy: string, ocr: boolean, appOrigins: readonly string[] = []): string[] {
   const p = parseCsp(policy);
   const problems: string[] = [];
   const script = p.get('script-src') ?? [];
-  const expected = ocr ? ["'self'", "'wasm-unsafe-eval'"] : ["'self'"];
+  // appOrigins: the shell's own origin spelled out next to 'self' (mobile: capacitor://localhost).
+  const self = ["'self'", ...appOrigins];
+  const expected = ocr ? [...self, "'wasm-unsafe-eval'"] : self;
   if (script.join(' ') !== expected.join(' ')) problems.push(`script-src is "${script.join(' ')}", expected "${expected.join(' ')}"`);
   const worker = p.get('worker-src') ?? [];
-  if (worker.join(' ') !== "'self'") problems.push(`worker-src is "${worker.join(' ')}", expected "'self'"`);
+  if (worker.join(' ') !== self.join(' ')) problems.push(`worker-src is "${worker.join(' ')}", expected "${self.join(' ')}"`);
   if ((p.get('default-src') ?? []).join(' ') !== "'none'") problems.push('default-src is not none');
   for (const [name, values] of p) {
     if (values.includes("'unsafe-eval'")) problems.push(`${name} has 'unsafe-eval'`);
     if (values.includes("'unsafe-inline'")) problems.push(`${name} has 'unsafe-inline'`);
   }
   for (const name of ['script-src', 'worker-src', 'child-src']) {
-    if ((p.get(name) ?? []).some((v) => v === '*' || /^(https?:|data:|blob:)/.test(v))) problems.push(`${name} allows a remote, data: or blob: source`);
+    if ((p.get(name) ?? []).some((v) => !appOrigins.includes(v) && (v === '*' || /^([a-z][a-z0-9+.-]*:|data:|blob:)/.test(v)))) problems.push(`${name} allows a remote, data: or blob: source`);
   }
   return problems;
 }
@@ -64,8 +66,8 @@ export interface SyntheticRota {
  * Renders the UI's own synthetic sample rota (first household member, "Jamie") as a
  * PNG, word by word at its layout position, in a separate page without any policy.
  */
-export async function renderSyntheticRota(browser: Browser, scale = 3): Promise<SyntheticRota> {
-  const sample = sampleRota(SYNTHETIC_NOW, 'first', 'Jamie');
+export async function renderSyntheticRota(browser: Browser, scale = 3, who: { member: 'first' | 'second'; name: string } = { member: 'first', name: 'Jamie' }): Promise<SyntheticRota & { cells: string[][]; dates: string[]; title: string; personLabel: string }> {
+  const sample = sampleRota(SYNTHETIC_NOW, who.member, who.name);
   const doc = sample.document;
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   const spans = doc.words
@@ -75,7 +77,15 @@ export async function renderSyntheticRota(browser: Browser, scale = 3): Promise<
   try {
     await page.setContent(`<!doctype html><html><body style="margin:0;background:#fff;color:#111;font-family:'DejaVu Sans Mono','Liberation Mono',monospace">${spans}</body></html>`);
     const png = await page.screenshot({ type: 'png' });
-    return { png, words: doc.words.map((w) => w.text), shifts: sample.cells.length };
+    return {
+      png,
+      words: doc.words.map((w) => w.text),
+      shifts: sample.cells.length,
+      cells: sample.cells.map((c) => c.lines),
+      dates: sample.dates,
+      title: sample.title,
+      personLabel: sample.personLabel,
+    };
   } finally {
     await page.close();
   }
@@ -187,6 +197,12 @@ export async function readPhotoThroughUi(page: Page, png: Buffer, timeoutMs = 90
   const r = result as { ok: boolean; value?: { words: { text: string }[] }; error?: { message: string } } | null;
   if (!r) return { words: null, ok: false, error: 'no OCR result from the worker', ms, outcome };
   return r.ok ? { words: r.value!.words.map((w) => w.text), ok: true, ms, outcome } : { words: null, ok: false, error: r.error?.message ?? 'error', ms, outcome };
+}
+
+/** The synthetic sample's words with boxes as fractions of the page (for native-engine stubs). */
+export function syntheticWordsNormalised(): { text: string; x0: number; y0: number; x1: number; y1: number }[] {
+  const doc = sampleRota(SYNTHETIC_NOW, 'first', 'Jamie').document;
+  return doc.words.map((w) => ({ text: w.text, x0: w.bbox.x0 / doc.width, y0: w.bbox.y0 / doc.height, x1: w.bbox.x1 / doc.width, y1: w.bbox.y1 / doc.height }));
 }
 
 /** Expected words that the OCR result is missing (exact tokens, case-sensitive). */

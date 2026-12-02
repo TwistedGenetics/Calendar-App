@@ -17,7 +17,7 @@ import {
 import type { IpcRendererLike } from './electron-api';
 import { IPC_CHANNELS } from './ipc';
 
-export function createPreloadBridge(ipc: IpcRendererLike): ElectronBridge {
+export function createPreloadBridge(ipc: IpcRendererLike, secureProtection: 'os' | 'memory' = 'memory'): ElectronBridge {
   const call = async <T>(validate: () => unknown[], channel: string): Promise<BridgeResult<T>> => {
     let args: unknown[];
     try {
@@ -35,6 +35,7 @@ export function createPreloadBridge(ipc: IpcRendererLike): ElectronBridge {
 
   return Object.freeze({
     version: ELECTRON_BRIDGE_VERSION,
+    secureProtection: secureProtection === 'os' ? 'os' : 'memory',
     pickFile: (accept: string[]) => call(() => [normalizeAccept(accept)], IPC_CHANNELS.pickFile),
     secureGet: (key: string) =>
       call(() => {

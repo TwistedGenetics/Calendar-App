@@ -52,6 +52,8 @@ export interface WebPreferencesLike {
   spellcheck: boolean;
   autoplayPolicy: 'document-user-activation-required';
   disableBlinkFeatures: string;
+  /** Appended to process.argv of the renderer; the sandboxed preload reads only SECURE_PROTECTION_ARG. */
+  additionalArguments: string[];
 }
 
 export interface BrowserWindowOptionsLike {

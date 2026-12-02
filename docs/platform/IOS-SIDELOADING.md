@@ -7,7 +7,7 @@ Two native routes, both with a **free Apple ID**:
 | | A. Xcode, free Personal Team | B. Unsigned IPA + re-signing tool |
 | --- | --- | --- |
 | Needs | A Mac with Xcode 26 or later | Any Mac or Windows PC (Sideloadly, AltStore) or, after setup, only the phone (SideStore) |
-| Build | On the Mac | GitHub Actions `platform-ios.yml` (macOS runner), no secrets |
+| Build | On the Mac | GitHub Actions `platform-candidates.yml` (macOS runner), no secrets |
 | Re-sign every 7 days | Connect and press Run again | The tool refreshes (same Wi-Fi as the computer; SideStore on the phone) |
 | Best for | Development and testing | Using the app day to day without Xcode |
 
@@ -47,8 +47,8 @@ A third route needs no signing at all: **install the web app (PWA)** from Safari
 
 ## B. Unsigned IPA from GitHub Actions, re-signed on your own iPhone
 
-1. **Build** (owner): GitHub > *Actions > Platform iOS (manual, unsigned IPA) > Run workflow* (configuration *Release*). It runs on a macOS runner: free for public repositories on standard runners; for private repositories check the current Actions pricing first.
-2. **Download** the artifact `synclife-ios-unsigned-Release` (kept 7 days). It contains `SyncLife-unsigned-Release.ipa` and `SHA256SUMS.txt`. Check it: `shasum -a 256 -c SHA256SUMS.txt`.
+1. **Build** (owner): GitHub > *Actions > Platform candidates > Run workflow*, tick **upload_installers** (`ios_configuration` *Release*). Only a manual run by the repository owner with that box ticked uploads installers; a push to a `candidate/**` branch builds and verifies but uploads only the manifest. It runs on macOS runners: free for public repositories on standard runners; for private repositories check the current Actions pricing first.
+2. **Download** the artifact `installer-ios` (kept 3 days; GitHub delivers it as a zip, unzip it) to get `SyncLife-unsigned-Release.ipa`. Check it against the run's `candidate-manifest` artifact (also shown on the run's summary page): `shasum -a 256 SyncLife-unsigned-Release.ipa` must print the SHA-256 listed for *ios*.
 3. **Sign and install** with one of:
    - **Sideloadly** (macOS/Windows, closed-source freeware): connect the iPhone, drag the IPA in, enter the signing Apple ID, *Start*. Then trust the profile as in A.7. Re-sign within 7 days by repeating (or its optional auto-refresh with the computer on the same Wi-Fi).
    - **AltStore Classic** (open source; needs **AltServer** on a Mac or PC): install AltServer, use it to install AltStore on the phone with the Apple ID, then in AltStore *My Apps > +* pick the IPA (Files or AirDrop). AltStore refreshes in the background when AltServer is running on the same Wi-Fi, or with *Refresh All*.

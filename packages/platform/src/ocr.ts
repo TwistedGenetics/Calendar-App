@@ -15,20 +15,17 @@
 // and loads the files on first use. Every asset comes from the app's own origin;
 // the engine refuses a .wasm or language file whose SHA-256 is not the pinned one,
 // and the worker refuses a core script from anywhere else (rota-import).
-import {
-  createTesseractWorkerEngine,
-  isLocalScriptUrl,
-  vendoredCoreFiles,
-  wasmSimdSupported,
-  type OcrEngine,
-  type WorkerLike,
-} from '@synclife/rota-import';
-import type { PlatformServices } from '@synclife/contracts';
+import { createTesseractWorkerEngine, isLocalScriptUrl, vendoredCoreFiles, wasmSimdSupported, type WorkerLike } from '@synclife/rota-import';
+import type { OcrEngine, PlatformServices } from '@synclife/contracts';
+import type { DeviceKey } from './web-secure-storage';
 
-export type { OcrEngine } from '@synclife/rota-import';
+export type { OcrEngine } from '@synclife/contracts';
 
-/** PlatformServices plus the optional on-device OCR engine the UI looks for (proposal platform-005). */
-export type ShellPlatformServices = PlatformServices & { readonly ocrEngine?: OcrEngine };
+/**
+ * PlatformServices (v0.3: `ocrEngine`, `install`, `SecureStorage.protection` are in the
+ * contract) plus what browsers add: the non-extractable device key (ADR-020; Stream C).
+ */
+export type ShellPlatformServices = PlatformServices & { readonly deviceKey?: DeviceKey };
 
 export const OCR_META_NAME = 'synclife-ocr';
 /** Folder, relative to the app page, that holds the OCR files. */
@@ -108,7 +105,8 @@ export interface ShellOcrEnvironment {
   fetchBytes(url: string): Promise<Uint8Array>;
 }
 
-const SCHEMES_WITH_OCR = new Set(['https:', 'http:', 'app:']);
+/** Page schemes where a same-origin worker can load the engine (capacitor: is the iOS app origin). */
+const SCHEMES_WITH_OCR = new Set(['https:', 'http:', 'app:', 'capacitor:']);
 
 /** The real page environment, or null outside a browser document. */
 export function browserOcrEnvironment(globalObject: object = globalThis): ShellOcrEnvironment | null {
@@ -206,6 +204,8 @@ export function installNativeOcrEngine(globalObject: object, engine: OcrEngine):
   const facade: OcrEngine = Object.freeze({
     name: engine.name,
     ...(engine.acceptsPixels !== undefined ? { acceptsPixels: engine.acceptsPixels } : {}),
+    ...(engine.reportsConfidence !== undefined ? { reportsConfidence: engine.reportsConfidence } : {}),
+    ...(engine.acceptsMimeTypes ? { acceptsMimeTypes: Object.freeze([...engine.acceptsMimeTypes]) } : {}),
     recognize: (image: Parameters<OcrEngine['recognize']>[0], options?: Parameters<OcrEngine['recognize']>[1]) => engine.recognize(image, options),
     ...(engine.dispose ? { dispose: () => engine.dispose!() } : {}),
   });

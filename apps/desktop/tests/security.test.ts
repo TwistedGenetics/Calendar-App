@@ -12,10 +12,10 @@ import {
   isPermissionAllowed,
   isTrustedIpcSender,
 } from '../src/security/policies';
-import { createMainWindowOptions, TITLE_BAR_HEIGHT_PX, TRAFFIC_LIGHT_POSITION } from '../src/security/window-options';
+import { createMainWindowOptions, parseSecureProtectionArg, SECURE_PROTECTION_ARG, TITLE_BAR_HEIGHT_PX, TRAFFIC_LIGHT_POSITION } from '../src/security/window-options';
 
 test('window options are hardened', () => {
-  const o = createMainWindowOptions({ preloadPath: '/app/dist/preload.cjs', isPackaged: true, darkMode: true });
+  const o = createMainWindowOptions({ preloadPath: '/app/dist/preload.cjs', isPackaged: true, darkMode: true, secureProtection: 'os' });
   const w = o.webPreferences;
   assert.equal(w.contextIsolation, true);
   assert.equal(w.nodeIntegration, false);
@@ -32,11 +32,23 @@ test('window options are hardened', () => {
   // The remote module was removed in Electron 14; no option may re-enable it.
   assert.ok(!('enableRemoteModule' in w));
   assert.ok(!JSON.stringify(o).includes('remote'));
-  assert.equal(createMainWindowOptions({ preloadPath: 'p', isPackaged: false, darkMode: false }).webPreferences.devTools, true);
+  assert.equal(createMainWindowOptions({ preloadPath: 'p', isPackaged: false, darkMode: false, secureProtection: 'os' }).webPreferences.devTools, true);
+});
+
+test('secure-storage protection reaches the sandboxed preload as one argv flag; anything else reads as memory', () => {
+  const os = createMainWindowOptions({ preloadPath: 'p', isPackaged: true, darkMode: false, secureProtection: 'os' }).webPreferences.additionalArguments;
+  const mem = createMainWindowOptions({ preloadPath: 'p', isPackaged: true, darkMode: false, secureProtection: 'memory' }).webPreferences.additionalArguments;
+  assert.deepEqual(os, [`${SECURE_PROTECTION_ARG}os`]);
+  assert.deepEqual(mem, [`${SECURE_PROTECTION_ARG}memory`]);
+  assert.equal(parseSecureProtectionArg(['/electron', '--type=renderer', ...os]), 'os');
+  assert.equal(parseSecureProtectionArg(['/electron', ...mem]), 'memory');
+  for (const argv of [[], [`${SECURE_PROTECTION_ARG}hardware`], [`${SECURE_PROTECTION_ARG}os`, `${SECURE_PROTECTION_ARG}os`], [`${SECURE_PROTECTION_ARG}OS`], [42]]) {
+    assert.equal(parseSecureProtectionArg(argv), 'memory', JSON.stringify(argv));
+  }
 });
 
 test('window chrome matches the UI title bar', () => {
-  const o = createMainWindowOptions({ preloadPath: 'p', isPackaged: true, darkMode: false });
+  const o = createMainWindowOptions({ preloadPath: 'p', isPackaged: true, darkMode: false, secureProtection: 'os' });
   assert.equal(o.titleBarStyle, 'hiddenInset');
   assert.deepEqual(o.trafficLightPosition, TRAFFIC_LIGHT_POSITION);
   assert.equal(TITLE_BAR_HEIGHT_PX, 38);

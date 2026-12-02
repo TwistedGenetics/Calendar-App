@@ -8,7 +8,7 @@
 // Capacitor Preferences is NOT secure storage (plain UserDefaults/SharedPreferences)
 // and must never hold tokens. The web builds of these plugins use localStorage,
 // so this adapter refuses to run on the web: use createWebPlatform there.
-import type { NotificationService, PickedFile, PlatformServices, SecureStorage } from '@synclife/contracts';
+import type { NotificationService, PickedFile, PlatformServices } from '@synclife/contracts';
 import { PlatformError } from './errors';
 import {
   contentMatchesMimeType,
@@ -21,6 +21,7 @@ import { pickedFileFromBytes, pickedFileFromLoader } from './picked-file';
 import { presentNotification } from './privacy';
 import { PAST_TOLERANCE_MS } from './scheduler';
 import { assertNotificationId, assertSecureKey, assertSecureValue, validateNotification } from './validation';
+import type { ProtectedSecureStorage } from './web-secure-storage';
 
 export interface CapacitorCameraPlugin {
   takePhoto(options: {
@@ -111,7 +112,17 @@ async function defaultReadWebPath(webPath: string): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-function createKeychainStorage(plugin: CapacitorSecureStoragePlugin): SecureStorage {
+/**
+ * v0.3 protection of the native store. iOS: Keychain items are encrypted with keys the
+ * Secure Enclave protects (every device that runs iOS 15+ has one), so 'hardware'.
+ * Android: an AES-GCM key per item in the Android Keystore; hardware backing (TEE or
+ * StrongBox) varies by device and is not checked, so 'os'.
+ */
+export function nativeStorageProtection(platform: string): 'hardware' | 'os' {
+  return platform === 'ios' ? 'hardware' : 'os';
+}
+
+function createKeychainStorage(plugin: CapacitorSecureStoragePlugin, protection: 'hardware' | 'os'): ProtectedSecureStorage {
   let ready: Promise<void> | undefined;
   const ensureReady = (): Promise<void> => {
     ready ??= (async () => {
@@ -134,6 +145,7 @@ function createKeychainStorage(plugin: CapacitorSecureStoragePlugin): SecureStor
     }
   };
   return {
+    protection,
     async get(key) {
       assertSecureKey(key);
       const value = await guarded(() => plugin.get(key, false));
@@ -243,7 +255,7 @@ export function createCapacitorPlatform(plugins: CapacitorPlugins, options: Capa
       if (!file.webPath) throw new PlatformError('internal', 'The selected file cannot be read');
       return lazyFile(name, mimeType, file.size, file.webPath);
     },
-    secureStorage: createKeychainStorage(plugins.secureStorage),
+    secureStorage: createKeychainStorage(plugins.secureStorage, nativeStorageProtection(plugins.platform)),
     notifications: createNativeNotifications(plugins.localNotifications, now),
   };
 

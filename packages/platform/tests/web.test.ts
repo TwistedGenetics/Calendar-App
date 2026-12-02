@@ -255,9 +255,9 @@ test('secure storage instances are isolated and validate keys and values', async
   await rejectsWithCode(a.get('../k'), 'invalid_argument');
 });
 
-test('platform source never references persistent web storage or logs', async () => {
+test('platform source never references script-readable web storage or logs; IndexedDB only in the encrypted store', async () => {
   const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src');
-  const forbidden = /\b(localStorage|sessionStorage|indexedDB|document\.cookie|caches\.open|console\.)/;
+  const forbidden = /\b(localStorage|sessionStorage|document\.cookie|caches\.open|console\.)/;
   for (const file of await readdir(dir)) {
     const source = await readFile(path.join(dir, file), 'utf8');
     const code = source
@@ -265,5 +265,7 @@ test('platform source never references persistent web storage or logs', async ()
       .filter((line) => !line.trim().startsWith('//') && !line.trim().startsWith('*'))
       .join('\n');
     assert.doesNotMatch(code, forbidden, file);
+    // ADR-020: IndexedDB holds non-extractable CryptoKeys and AES-GCM ciphertext, and only in this module.
+    if (file !== 'web-secure-storage.ts') assert.doesNotMatch(code, /\bindexedDB\b|\bIDBDatabase\b/, file);
   }
 });

@@ -1,13 +1,13 @@
-// Memory-only SecureStorage. Used on the web, where no storage the page can
-// reach (localStorage, sessionStorage, IndexedDB, cookies, Cache API) is safe
-// for tokens: anything readable by script survives XSS and disk forensics.
-// Consequence: web sessions end when the tab closes or reloads.
-import type { SecureStorage } from '@synclife/contracts';
+// Memory-only SecureStorage (protection 'memory'). The fallback wherever nothing better
+// exists: browsers without IndexedDB, WebCrypto or a secure context, and desktops where
+// Electron safeStorage is unavailable. Nothing survives a reload.
 import { assertSecureKey, assertSecureValue } from './validation';
+import type { ProtectedSecureStorage } from './web-secure-storage';
 
-export function createMemorySecureStorage(): SecureStorage {
+export function createMemorySecureStorage(): ProtectedSecureStorage {
   const values = new Map<string, string>();
   return {
+    protection: 'memory',
     async get(key) {
       assertSecureKey(key);
       return values.get(key) ?? null;

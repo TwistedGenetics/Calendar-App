@@ -11,8 +11,14 @@ No signing, store submission, TestFlight, public installer or paid service witho
 | Path | Purpose |
 | --- | --- |
 | `capacitor.config.ts` | App id (placeholder `com.example.synclife`), `webDir: dist/web`, logging off, https scheme, no cleartext, no external navigation, native HTTP/cookie patching off |
-| `scripts/build-web.ts` | Builds `dist/web`: the UI bundle byte for byte plus `native-ocr.js`, loaded before `app.js` |
+| `scripts/build-web.ts` | Builds `dist/web`: the UI bundle byte for byte, `native-shell.js` (loaded before `app.js`), the meta CSP, and the WebAssembly OCR fallback in `ocr/` (`--no-ocr` leaves it out). `--connect-src https://host` adds the household server; `--diagnostics` makes a device-test build |
+| `src/native-shell.ts` | Entry of `native-shell.js`: registers native secure storage and native OCR when the bridge declares the plugins; content-free diagnostics in device-test builds |
+| `src/native-storage-entry.ts` | Keychain/Keystore store through the bridge (`SecureStorage` plugin), installed on `window.synclifeNativeSecureStorage` |
 | `src/native-ocr-entry.ts` | Registers the on-device recogniser (Vision on iOS, ML Kit on Android) with the UI when the native plugins exist; feature-detected (see below) |
+| `src/native-bridge.ts` | Reads the Capacitor bridge (`isNativePlatform`, `PluginHeaders`, `nativePromise`) without bundling `@capacitor/core` |
+| `src/csp.ts` | `buildMobileCsp()`: the shell's Content-Security-Policy (below) |
+| `scripts/verify-mobile.ts` | Chrome checks of the built `dist/web` at `https://localhost` with a stand-in bridge (19 checks) |
+| `scripts/make-printouts.ts` | Synthetic rota printouts for the device tests ([DEVICE-TEST-PLAN.md](../../docs/platform/DEVICE-TEST-PLAN.md)) |
 | `native/permissions.json` | **Draft** iOS usage strings, Android permissions and in-app rationale text (plain English, owner to approve wording) |
 | `src/native-config.ts`, `scripts/apply-native-config.ts` | Idempotent patcher that writes those strings/permissions into the generated projects and disables Android backup |
 | `src/mobile-platform.ts` | `createMobilePlatform(modules)`: Capacitor adapter on device, web adapter in a browser |
@@ -51,7 +57,7 @@ const platform = createMobilePlatform({ Capacitor, Camera, FilePicker, SecureSto
 
 ## On-device text recognition (rota photos)
 
-**Registration with the UI (ISS-029, prepared behind dependency approval).** `dist/web/native-ocr.js` runs before `app.js` and calls `registerNativeOcr(window)`. It registers an engine only when all of these hold, and otherwise does nothing (the UI then offers the sample rota only, as in a browser):
+**Registration with the UI (ISS-029, prepared behind dependency approval).** `dist/web/native-shell.js` runs before `app.js` and calls `registerNativeOcr(window)`. It registers an engine only when all of these hold, and otherwise does nothing (the UI then offers the sample rota only, as in a browser):
 
 - `window.Capacitor` is the native bridge and `isNativePlatform()` is true, on `ios` or `android`;
 - the native side declares the plugins in `Capacitor.PluginHeaders`: `Filesystem` (`writeFile`, `deleteFile`; `rmdir` used when present) and `VisionTextRecognition.recognizeText` (iOS, first-party Swift plugin) or `TextRecognition.processImage` (Android, `@capacitor-mlkit/text-recognition`).
@@ -93,10 +99,31 @@ Then, by hand (one-off, after `cap add`):
 
 Debug APK without Android Studio: `cd apps/mobile/android && ./gradlew assembleDebug` (output `app/build/outputs/apk/debug/app-debug.apk`, signed with the local debug key only).
 
+## Content-Security-Policy (ISS-053)
+
+`build-web.ts` writes the policy as the first element after `<meta charset>` in `index.html` (Capacitor serves local files without response headers, so a meta policy is the only one). Default build (on-device OCR fallback included, no server configured):
+
+```
+default-src 'none'; script-src 'self' capacitor://localhost 'wasm-unsafe-eval'; style-src 'self' capacitor://localhost; img-src 'self' capacitor://localhost data: blob:; font-src 'self' capacitor://localhost; connect-src 'self' capacitor://localhost https://localhost; media-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'self' capacitor://localhost; manifest-src 'none'; base-uri 'none'; form-action 'none'
+```
+
+- No `'unsafe-inline'`, hash or nonce is needed: Capacitor 8.6.3 injects its bridge as a native user script (iOS `WKUserScript`; Android `addDocumentStartJavaScript`), not as page script. On old Android WebViews without document-start scripts it inserts an inline script right after `<head>`, **before** the meta policy, so the policy does not apply to it yet. Both paths are exercised by `verify-mobile.ts` with a stand-in bridge.
+- `--no-ocr` drops `'wasm-unsafe-eval'` (strict build). `--connect-src https://sync.example.org` adds the household server to `connect-src` (build-time; `https:` origins only). `frame-ancestors` and `sandbox` are ignored in meta policies and are not used.
+- The OCR worker has no policy of its own (meta policies do not reach workers); it loads only same-origin scripts (`isLocalScriptUrl`).
+
+## Secure storage (ISS-058, ADR-020)
+
+`native-shell.js` installs a Keychain/Keystore store on `window.synclifeNativeSecureStorage` when the bridge declares the `SecureStorage` plugin (`@aparajita/capacitor-secure-storage` 8.0.1): keys prefixed `synclife_`, iCloud sync off, `afterFirstUnlockThisDeviceOnly`. `createDefaultPlatform()` uses it in place of the browser store, with `protection: 'hardware'` on iOS and `'os'` on Android. Without the plugin (or outside iOS/Android) it uses the WebView's browser store, as the PWA does: `protection: 'non-extractable-key'`, only `persist:` keys kept, in IndexedDB inside the app's sandbox.
+
+## Diagnostics for device tests
+
+`build-web.ts --diagnostics` (the candidate workflow's `diagnostics` input) adds `<meta name="synclife-diagnostics" content="1">`. The shell then records up to 50 content-free events (platform, storage protection, OCR engine name, timings, failure reasons; never words, images, file paths, keys, values or tokens) on the frozen `window.synclifeDiagnostics.events()`, read with Safari Web Inspector or `chrome://inspect`. Normal builds record nothing.
+
 ## Commands (from the repository root)
 
 ```sh
 node_modules/.bin/tsc --noEmit -p apps/mobile/tsconfig.json
 node --import tsx --test "apps/mobile/tests/**/*.test.ts"
+npm run build && node --import tsx apps/mobile/scripts/verify-mobile.ts      # Chrome checks of dist/web
 node_modules/.bin/tsc --noEmit -p apps/mobile/tsconfig.plugins-check.json   # after the plugins are installed
 ```

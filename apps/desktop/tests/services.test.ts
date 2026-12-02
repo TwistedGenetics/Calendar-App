@@ -239,10 +239,12 @@ test('SecureStorage conformance through the real desktop path: preload bridge ->
   );
   const byChannel = new Map<string, (event: never, ...args: unknown[]) => unknown>();
   registerIpcHandlers({ handle: (channel, handler) => void byChannel.set(channel, handler as never) }, handlers);
-  const bridge = createPreloadBridge({
-    invoke: async (channel, ...args) => structuredClone(await byChannel.get(channel)!({} as never, ...structuredClone(args))),
-  });
+  const bridge = createPreloadBridge(
+    { invoke: async (channel, ...args) => structuredClone(await byChannel.get(channel)!({} as never, ...structuredClone(args))) },
+    'os',
+  );
   const storage = createElectronPlatform(bridge).secureStorage;
+  assert.equal(storage.protection, 'os');
   await checkSecureStorageConformance(storage, 'desktop');
   await storage.set('sync.session', syntheticSession());
   const onDisk = files.get(FILE)?.data ?? '';

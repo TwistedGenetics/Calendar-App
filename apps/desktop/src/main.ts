@@ -67,9 +67,18 @@ function hardenWebContents(contents: WebContentsLike): void {
   contents.on('will-redirect', onNavigate);
 }
 
+/** ADR-020: 'os' only when safeStorage can really encrypt (macOS Keychain); the renderer otherwise keeps secrets in memory. */
+function secureProtection(): 'os' | 'memory' {
+  try {
+    return safeStorage.isEncryptionAvailable() ? 'os' : 'memory';
+  } catch {
+    return 'memory';
+  }
+}
+
 function createMainWindow(): void {
   const window = new BrowserWindow(
-    createMainWindowOptions({ preloadPath: PRELOAD_PATH, isPackaged: app.isPackaged, darkMode: nativeTheme.shouldUseDarkColors }),
+    createMainWindowOptions({ preloadPath: PRELOAD_PATH, isPackaged: app.isPackaged, darkMode: nativeTheme.shouldUseDarkColors, secureProtection: secureProtection() }),
   );
   const id = window.webContents.id;
   trustedWebContentsIds.add(id);

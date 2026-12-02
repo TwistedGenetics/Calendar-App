@@ -31,6 +31,16 @@ test('electron-builder config: ad-hoc signed arm64 .app in an unsigned DMG, no A
   assert.equal(c.linux, undefined);
 });
 
+test('the packaged app is named SYNC LIFE (data folder, Keychain item and prompts), not the npm name', async () => {
+  // Electron names userData and the safeStorage Keychain item ("<name> Safe Storage") after
+  // package.json productName, else name ("@synclife/desktop"); extraMetadata writes it into the
+  // packaged package.json without touching the workspace manifest.
+  const c = await readJson('electron-builder.json');
+  assert.equal(c.productName, 'SYNC LIFE');
+  assert.equal(c.extraMetadata?.productName, 'SYNC LIFE');
+  assert.equal((await readJson('package.json')).productName, undefined);
+});
+
 test('electron-builder config flips hardening fuses', async () => {
   const f = (await readJson('electron-builder.json')).electronFuses;
   assert.equal(f.runAsNode, false);
@@ -78,11 +88,13 @@ test('main process uses the hardened building blocks', async () => {
 
 test('preload exposes only the validated bridge', async () => {
   const preload = await source('preload.ts');
-  assert.match(preload, /exposeInMainWorld\(ELECTRON_BRIDGE_GLOBAL, createPreloadBridge\(electron\.ipcRenderer\)\)/);
+  assert.match(preload, /exposeInMainWorld\(ELECTRON_BRIDGE_GLOBAL, createPreloadBridge\(electron\.ipcRenderer, parseSecureProtectionArg\(process\.argv\)\)\)/);
   assert.equal((preload.match(/exposeInMainWorld/g) ?? []).length, 1);
   const bridge = await source('preload-bridge.ts');
   assert.doesNotMatch(bridge, /ipc\.(send|on|sendSync)\(|ipcRenderer\b(?!Like)/);
-  assert.doesNotMatch(bridge + preload, /node:|from 'fs'|from 'path'|process\./);
+  assert.doesNotMatch(bridge + preload, /node:|from 'fs'|from 'path'/);
+  // The only process access: reading main's protection flag from argv.
+  assert.deepEqual([...(bridge + preload).matchAll(/process\.[a-zA-Z]+/g)].map((m) => m[0]), ['process.argv']);
 });
 
 test('desktop build has no style-hash workaround left (platform-002 landed)', async () => {

@@ -459,6 +459,11 @@ async function main(): Promise<void> {
       assert(!a.precache.some((e) => e.url.startsWith('./ocr/')), 'OCR files in the precache list');
       return `${startRequests.length} requests, none under /ocr/`;
     });
+    await check('secure storage (ADR-020): nothing is persisted at start-up; the app\u2019s own session key stays in memory (only "persist:" keys go to IndexedDB, encrypted)', async () => {
+      const dbs = await page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name));
+      assert(!dbs.includes('synclife-secure'), `databases: ${dbs.join(', ')}`);
+      return `IndexedDB databases: ${dbs.length ? dbs.join(', ') : 'none'}`;
+    });
     await check('injected inline script is blocked by the PWA policy', async () => {
       const probe = await page.evaluate(async () => {
         const s = document.createElement('script');
