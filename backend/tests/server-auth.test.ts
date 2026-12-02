@@ -104,7 +104,7 @@ describe('rate limiting on sign-in and sign-up', () => {
   before(async () => {
     t = await startTestServer({
       seed: false,
-      trustProxy: true,
+      trustedProxies: ['127.0.0.1'], // the test client connects from loopback, acting as the proxy
       rateLimits: {
         signInPerIp: { max: 8, windowMs: 15 * MINUTE },
         signInFailuresPerAccount: { max: 3, windowMs: 15 * MINUTE },
