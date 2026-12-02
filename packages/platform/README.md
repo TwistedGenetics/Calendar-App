@@ -9,7 +9,16 @@
 | `createWebPlatform()` | Browser / PWA | Memory only (never localStorage, sessionStorage, IndexedDB, cookies) | Notification API + in-page timer (only while the tab is open; `false`) | `<input capture="environment">` where supported |
 | `createElectronPlatform(bridge)` | Electron renderer | Main process, Electron `safeStorage` (macOS Keychain) | Main-process timer + native notification (only while the app runs; `false`) | Not offered |
 | `createCapacitorPlatform(plugins)` | iOS / Android | Keychain / Android Keystore plugin (not Capacitor Preferences) | OS-scheduled local notifications (`true`) | Camera plugin |
-| `createDefaultPlatform()` | Auto | Electron bridge if present, otherwise web | | |
+| `createDefaultPlatform()` | Auto | Electron bridge if present, otherwise web; plus `ocrEngine` when the shell provides one (below) | | |
+
+## On-device OCR offered by the shell (ADR-014, ISS-028, ISS-029)
+
+`createDefaultPlatform()` adds `ocrEngine` (the `OcrEngine` of `@synclife/rota-import`, which the UI looks for) only when the shell provides one. Detection is at run time, because `app.js` is byte-identical in every shell:
+
+1. **Native (mobile):** an engine installed once, frozen, on `window.synclifeNativeOcr` by the mobile shell's `native-ocr.js` (`installNativeOcrEngine`). It wins over WebAssembly.
+2. **WebAssembly (PWA, desktop):** `<meta name="synclife-ocr" content="version=1; path=./ocr/; builds=simd">`, written by builds that ship `ocr/`. The strict parser (`parseOcrMeta`) turns OCR off for anything unexpected. Every asset URL must resolve inside that folder on the page's own origin (`https:`, `http:` or `app:`; never `file:`, `data:` or another origin, even with a `<base href>`). Workers, WebAssembly and fetch must exist, and the SIMD core is chosen only where WebAssembly SIMD is supported. The engine is `createTesseractWorkerEngine` and costs nothing until the first photo: then it starts `ocr/rota-ocr-worker.js` (classic, same origin) and fetches the `.wasm` and language data with `credentials: 'same-origin', redirect: 'error', mode: 'same-origin'`; rota-import checks their SHA-256 and refuses a core script from elsewhere.
+
+Build-time helpers (Node only, not exported): `tooling/ocr-assets.ts` writes the verified `ocr/` folder and the meta tag for the PWA and desktop builds; `tooling/shell-ocr-checks.ts` holds the Chrome checks shared by `verify-pwa` and `verify-bundle`; `tooling/esbuild-plugins.ts` keeps rota-import and zod out of bundles that never run the engine.
 
 Rules shared by every adapter:
 

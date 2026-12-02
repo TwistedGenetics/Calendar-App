@@ -570,6 +570,7 @@ async function main(): Promise<void> {
         assert(summary === `We found ${synthetic.shifts} shifts`, `"${summary}"`);
         return summary;
       });
+      if (takeShots) await writeFile(path.join(SHOTS, 'pwa-ocr-review-desktop-dark-1440x900.png'), await screenshot(ocrPage));
       await check('0 CSP violations, no console errors, and no request left the app origin (page, OCR worker, service worker)', async () => {
         const v = await cspViolations(ocrPage);
         assert(v.length === 0, v.join(' | '));
