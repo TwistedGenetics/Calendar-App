@@ -30,7 +30,7 @@ export function autoImageDecoder(): ImageDecoder | undefined {
   return typeof g.createImageBitmap === 'function' && (g.OffscreenCanvas !== undefined || g.document !== undefined) ? createCanvasImageDecoder() : undefined;
 }
 import { findLegend, type LegendEntry } from './legend';
-import { isPdf, validateImage, validateOcrDocument, type OcrEngine, type OcrImage } from './ocr';
+import { engineDecodes, isPdf, ocrError, recogniseWith, validateEngineDecodedImage, validateImage, validateOcrDocument, type OcrEngine, type OcrImage } from './ocr';
 import { pdfAttempts, type PdfSource } from './pdf';
 import { findPersonRow } from './person';
 import { prefersMonthFirst, validateTemplate } from './template';
@@ -80,8 +80,11 @@ const HOW_NOTE = {
   near: 'Close match to a name in your template. Check it is your row.',
 } as const;
 
+/** Which image the word boxes refer to (contract v0.3 `DraftBatch.page.kind`). */
+export type PageKind = NonNullable<DraftBatch['page']>['kind'];
+
 /** One way of reading the source: a recognised (or supplied) document, plus the page it was read from. */
-type Attempt = () => Promise<Result<{ doc: OcrDocument; page: PageInfo | null }>>;
+type Attempt = () => Promise<Result<{ doc: OcrDocument; page: PageInfo | null; kind: PageKind }>>;
 
 export interface PageInfo {
   /** Size of the image the word boxes (and every evidence box) refer to. */
@@ -97,20 +100,8 @@ export interface PageInfo {
 }
 
 
-async function recognise(engine: OcrEngine, image: OcrImage, preprocessed: boolean, signal?: AbortSignal): Promise<Result<OcrDocument>> {
-  if (signal?.aborted) return cancelled();
-  let recognised: Result<OcrDocument>;
-  try {
-    recognised = await engine.recognize(image, { preprocessed, ...(signal ? { signal } : {}) });
-  } catch {
-    return err('unknown', 'Text recognition failed.');
-  }
-  if (signal?.aborted) return cancelled();
-  if (!recognised.ok) return err(recognised.error.code === 'invalid' ? 'invalid' : 'unknown', 'Text recognition failed.', recognised.error.reason ? { reason: recognised.error.reason } : {});
-  const doc = validateOcrDocument(recognised.value);
-  if (!doc.ok) return err('unknown', 'Text recognition returned an unusable result.', doc.error.issues ? { issues: doc.error.issues } : {});
-  return doc;
-}
+const recognise = (engine: OcrEngine, image: OcrImage, preprocessed: boolean, signal?: AbortSignal): Promise<Result<OcrDocument>> =>
+  recogniseWith(engine, image, { preprocessed, ...(signal ? { signal } : {}) });
 
 /** Image handed to the engine: preprocessed grey pixels, with the PNG encoded only if the engine asks for bytes. */
 function preprocessedImage(image: GrayImage): OcrImage {
@@ -122,7 +113,7 @@ function preprocessedImage(image: GrayImage): OcrImage {
 
 async function prepareSource(input: RotaInput, opts: ExtractOptions): Promise<Result<{ fingerprint: string; attempts: Attempt[] }>> {
   if (typeof input !== 'object' || input === null || typeof (input as { kind?: unknown }).kind !== 'string') {
-    return err('invalid', 'Unsupported rota input.');
+    return ocrError('unsupported_type', 'Unsupported rota input.');
   }
   switch (input.kind) {
     case 'pdf': {
@@ -132,13 +123,27 @@ async function prepareSource(input: RotaInput, opts: ExtractOptions): Promise<Re
       return pdfAttempts(input.bytes, opts.pdf, opts);
     }
     case 'image': {
-      if (!(input.bytes instanceof Uint8Array)) return err('invalid', 'The image is empty.');
-      const checked = validateImage(input.bytes, String(input.mimeType ?? ''));
-      if (!checked.ok) return checked;
+      if (!(input.bytes instanceof Uint8Array)) return ocrError('unreadable_image', 'The image is empty.');
       const engine = opts.ocrEngine;
-      if (!engine) return err('invalid', 'Reading rota images is not available in this build yet.');
-      const fingerprint = fingerprintBytes('image', input.bytes);
       const bytes = input.bytes;
+      // v0.3 `acceptsMimeTypes`: a type only the engine can decode (HEIC on iOS) goes to it as it is.
+      if (engineDecodes(engine, String(input.mimeType ?? ''))) {
+        const own = validateEngineDecodedImage(bytes, String(input.mimeType));
+        if (!own.ok) return own;
+        return ok({
+          fingerprint: fingerprintBytes('image', bytes),
+          attempts: [
+            async () => {
+              const doc = await recognise(engine!, { bytes, mimeType: own.value }, false, opts.signal);
+              return doc.ok ? ok({ doc: doc.value, page: null, kind: 'source' as const }) : doc;
+            },
+          ],
+        });
+      }
+      const checked = validateImage(bytes, String(input.mimeType ?? ''));
+      if (!checked.ok) return checked;
+      if (!engine) return ocrError('engine_unavailable', 'Reading rota images is not available in this build yet.');
+      const fingerprint = fingerprintBytes('image', input.bytes);
       const limits = resolveLimits(opts.limits);
       // Every path checks the header first: an engine that decodes the bytes itself (the
       // WebAssembly worker, a native recogniser) never sees a decompression bomb either.
@@ -152,7 +157,7 @@ async function prepareSource(input: RotaInput, opts: ExtractOptions): Promise<Re
           attempts: [
             async () => {
               const doc = await recognise(engine, { bytes, mimeType: checked.value }, false, opts.signal);
-              return doc.ok ? ok({ doc: doc.value, page: null }) : doc;
+              return doc.ok ? ok({ doc: doc.value, page: null, kind: 'source' as const }) : doc;
             },
           ],
         });
@@ -170,6 +175,7 @@ async function prepareSource(input: RotaInput, opts: ExtractOptions): Promise<Re
           let png: Uint8Array | null = null;
           return ok({
             doc: doc.value,
+            kind: 'normalised' as const,
             page: { width: image.width, height: image.height, png: () => (png ??= encodePng(image)), toSource: (p: { x: number; y: number }) => applySteps(transforms, p), report: pre.value.report, pass: `photo: ${pass.label}` },
           });
         }),
@@ -178,10 +184,10 @@ async function prepareSource(input: RotaInput, opts: ExtractOptions): Promise<Re
     case 'ocr': {
       const doc = validateOcrDocument(input.document);
       if (!doc.ok) return doc;
-      return ok({ fingerprint: fingerprintOcr(doc.value), attempts: [async () => ok({ doc: doc.value, page: null })] });
+      return ok({ fingerprint: fingerprintOcr(doc.value), attempts: [async () => ok({ doc: doc.value, page: null, kind: 'source' as const })] });
     }
     default:
-      return err('invalid', 'Unsupported rota input.');
+      return ocrError('unsupported_type', 'Unsupported rota input.');
   }
 }
 
@@ -198,6 +204,8 @@ export const DEFAULT_PASSES: PreprocessPass[] = [{ label: 'grey', options: { out
  * unresolved. Off by default: in the sprint-2 benchmark it never beat the grey reading.
  */
 export const BINARY_PASS: PreprocessPass = { label: 'binary, larger text', options: { output: 'binary', targetTextHeight: 40 } };
+
+const pageSize = (n: number) => Math.min(50_000, Math.max(1, Math.ceil(n)));
 
 function addWarning(list: RotaWarning[], w: RotaWarning) {
   const message = w.message.length > 300 ? `${w.message.slice(0, 299)}…` : w.message;
@@ -255,7 +263,7 @@ export async function extractDetailed(input: RotaInput, template: RotaTemplate, 
       lastError = read;
       continue;
     }
-    const built = buildBatch(read.value.doc, source.value.fingerprint, template, ctx, opts, batchId);
+    const built = buildBatch(read.value.doc, read.value.kind, source.value.fingerprint, template, ctx, opts, batchId);
     if (!built.ok) {
       lastError = built;
       continue;
@@ -271,7 +279,7 @@ export async function extractDetailed(input: RotaInput, template: RotaTemplate, 
   return ok(best);
 }
 
-function buildBatch(doc: OcrDocument, fingerprint: string, template: RotaTemplate, ctx: ExtractContext, opts: ExtractOptions, batchId: string): Result<{ batch: DraftBatch; legend: LegendEntry[] }> {
+function buildBatch(doc: OcrDocument, pageKind: PageKind, fingerprint: string, template: RotaTemplate, ctx: ExtractContext, opts: ExtractOptions, batchId: string): Result<{ batch: DraftBatch; legend: LegendEntry[] }> {
   const thresholds = opts.thresholds ?? DEFAULT_THRESHOLDS;
   const warnings: RotaWarning[] = [];
   const today = localDateOf(ctx.now, template.zone);
@@ -417,6 +425,8 @@ function buildBatch(doc: OcrDocument, fingerprint: string, template: RotaTemplat
     dateRange: sorted.length ? { start: sorted[0]!, end: sorted[sorted.length - 1]! } : null,
     zone: template.zone,
     codes: codeSnapshot(template, shifts),
+    // v0.3: the image every evidence box refers to (word boxes are in the read document's pixels).
+    page: { width: pageSize(doc.width), height: pageSize(doc.height), kind: pageKind },
     coveredDates: sorted,
     shifts,
     warnings,

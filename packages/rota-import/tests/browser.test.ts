@@ -109,7 +109,7 @@ test('Chrome: the real canvas decoder refuses bombs before decoding, scales big 
   assert.equal(big.calls, 2, 'decode, then a browser-side resize');
   // The same photo with a 1 ms decode budget.
   const slow = await decode({ synthetic: { width: 6000, height: 4000 } }, 'image/png', { maxPixels: 4_000_000, timeoutMs: 1 });
-  assert.deepEqual([slow.ok, slow.reason], [false, 'image_timeout']);
+  assert.deepEqual([slow.ok, slow.reason], [false, 'timeout']);
   assert.deepEqual(errors, []);
   await context.close();
 });

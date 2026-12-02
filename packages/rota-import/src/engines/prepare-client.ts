@@ -6,6 +6,7 @@
 import type { Result } from '@synclife/contracts';
 import { createCanvasImageDecoder, type ImageDecoder } from '../image/decode';
 import { imageError } from '../image/limits';
+import { ocrError } from '../ocr';
 import { cancelled, type ImagePreparer, type PreparedPage } from '../image/preparer';
 import { DECODE_UNAVAILABLE } from './prepare-worker';
 import type { WorkerLike } from './tesseract-worker-client';
@@ -58,7 +59,7 @@ export function createWorkerPreparer(options: WorkerPreparerOptions): ImagePrepa
 
   const send = (message: Extract<ToWorker, { type: 'prepare' }>, transfer: Transferable[], signal: AbortSignal | undefined, timeoutMs: number): Promise<Result<PreparedMessage>> => {
     const w = ensure();
-    if (!w) return Promise.resolve(imageError('image_unreadable', 'Preparing photos is not available on this device.'));
+    if (!w) return Promise.resolve(ocrError('engine_unavailable', 'Preparing photos is not available on this device.'));
     return new Promise((resolve) => {
       const id = message.id;
       let timer: ReturnType<typeof setTimeout> | null = null;
@@ -79,7 +80,7 @@ export function createWorkerPreparer(options: WorkerPreparerOptions): ImagePrepa
       timer = setTimeout(() => {
         if (!pending.has(id)) return;
         pending.delete(id);
-        finish(imageError('image_timeout', 'Preparing the image took too long.'));
+        finish(imageError('timeout', 'Preparing the image took too long.'));
         stop();
       }, timeoutMs + 2_000);
       w.postMessage(message, transfer);
@@ -113,7 +114,7 @@ export function createWorkerPreparer(options: WorkerPreparerOptions): ImagePrepa
       if (!result.ok) return result;
       const v = result.value;
       const data = new Uint8Array(v.image.data);
-      if (data.length !== v.image.width * v.image.height) return imageError('image_unreadable', 'The prepared image is not valid.');
+      if (data.length !== v.image.width * v.image.height) return imageError('unreadable_image', 'The prepared image is not valid.');
       const page: PreparedPage = { image: { width: v.image.width, height: v.image.height, data }, report: v.report, transforms: v.transforms };
       return { ok: true, value: page };
     },

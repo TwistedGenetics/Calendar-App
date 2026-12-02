@@ -45,7 +45,7 @@ test('header budgets: bombs, tiny images and unreadable headers are refused befo
   assert.equal(reason(checkImageHeader(withPngSize(blankPng(32, 32), 60_000, 60_000), 'image/png')), 'image_too_large');
   assert.equal(reason(checkImageHeader(withPngSize(blankPng(32, 32), 25_000, 100), 'image/png')), 'image_too_large', 'side limit');
   assert.equal(reason(checkImageHeader(blankPng(4, 4), 'image/png')), 'image_too_small');
-  assert.equal(reason(checkImageHeader(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), 'image/png')), 'image_unreadable');
+  assert.equal(reason(checkImageHeader(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), 'image/png')), 'unreadable_image');
   assert.equal(reason(checkImageHeader(jpegSof(9000, 9000), 'image/jpeg')), 'image_too_large', 'progressive JPEG SOF2');
   assert.equal(reason(checkImageHeader(jpegSof(4000, 3000), 'image/jpeg')), 'ok');
   for (const le of [true, false]) {
@@ -53,7 +53,7 @@ test('header budgets: bombs, tiny images and unreadable headers are refused befo
     assert.deepEqual(imageDimensions(tiff(400, 300, le, false), 'image/tiff'), { width: 400, height: 300 });
     assert.equal(reason(checkImageHeader(tiff(70_000, 70_000, le), 'image/tiff')), 'image_too_large', 'TIFF is no longer waved through');
   }
-  assert.equal(reason(checkImageHeader(new Uint8Array([0x49, 0x49, 0x2a, 0, 0xff, 0xff, 0, 0]), 'image/tiff')), 'image_unreadable');
+  assert.equal(reason(checkImageHeader(new Uint8Array([0x49, 0x49, 0x2a, 0, 0xff, 0xff, 0, 0]), 'image/tiff')), 'unreadable_image');
   // Budgets are configurable.
   assert.equal(reason(checkImageHeader(blankPng(200, 200), 'image/png', { maxInputPixels: 10_000, maxSide: 20_000 })), 'image_too_large');
 });
@@ -124,7 +124,7 @@ test('canvas decoder: refused before decoding when the header is too large; a di
     assert.ok(!bomb.ok && bomb.error.reason === 'image_too_large');
     assert.equal(calls.length, 0, 'the browser was never asked to decode it');
     const mismatch = await createCanvasImageDecoder().decode(blankPng(40, 20), 'image/png');
-    assert.ok(!mismatch.ok && mismatch.error.reason === 'image_unreadable' && /header/.test(mismatch.error.message));
+    assert.ok(!mismatch.ok && mismatch.error.reason === 'unreadable_image' && /header/.test(mismatch.error.message));
   });
   // EXIF orientation may swap the sides: that is not a mismatch.
   await withFakeCanvas({ decode: async () => bitmap(20, 40) }, async () => {
@@ -147,21 +147,21 @@ test('canvas decoder: a decode that overruns its time budget is abandoned and it
     },
     async () => {
       const r = await createCanvasImageDecoder().decode(blankPng(40, 20), 'image/png', { timeoutMs: 20 });
-      assert.ok(!r.ok && r.error.reason === 'image_timeout');
+      assert.ok(!r.ok && r.error.reason === 'timeout');
       await new Promise((res) => setTimeout(res, 120));
       assert.ok(late && (late as FakeBitmap).closed, 'the late bitmap was closed');
     },
   );
 });
 
-test('preprocessing stops at its deadline with image_timeout', () => {
+test('preprocessing stops at its deadline with timeout', () => {
   const img = { width: 400, height: 300, data: new Uint8Array(400 * 300).fill(240) };
   const past = preprocessRota(img, { deadline: { at: 0, now: () => 1 } });
-  assert.ok(!past.ok && past.error.reason === 'image_timeout');
+  assert.ok(!past.ok && past.error.reason === 'timeout');
   // A clock that runs out part-way through.
   let t = 0;
   const midway = preprocessRota(img, { deadline: { at: 3, now: () => t++ } });
-  assert.ok(!midway.ok && midway.error.reason === 'image_timeout');
+  assert.ok(!midway.ok && midway.error.reason === 'timeout');
   assert.ok(preprocessRota(img, { deadline: { at: Number.MAX_SAFE_INTEGER, now: () => 0 } }).ok);
 });
 
@@ -185,13 +185,13 @@ test('extract: budgets are enforced before the decoder and the engine; reasons r
   const greedy: ImageDecoder = { name: 'greedy', decode: async () => ({ ok: true, value: { width: 5000, height: 5000, data: new Uint8ClampedArray(4) } }) };
   const big = await run(blankPng(64, 32), { imageDecoder: greedy, limits: { maxInputPixels: 1_000_000 } });
   assert.ok(!big.ok && big.error.reason === 'image_too_large');
-  // Decoder errors keep their reason; a throwing decoder is image_unreadable.
-  const slow: ImageDecoder = { name: 'slow', decode: async () => ({ ok: false, error: { code: 'invalid', message: 'The image took too long to open.', reason: 'image_timeout' } }) };
+  // Decoder errors keep their reason; a throwing decoder is unreadable_image.
+  const slow: ImageDecoder = { name: 'slow', decode: async () => ({ ok: false, error: { code: 'invalid', message: 'The image took too long to open.', reason: 'timeout' } }) };
   const s = await run(blankPng(64, 32), { imageDecoder: slow });
-  assert.ok(!s.ok && s.error.reason === 'image_timeout');
+  assert.ok(!s.ok && s.error.reason === 'timeout');
   const throwing: ImageDecoder = { name: 'boom', decode: async () => { throw new Error('codec crash'); } };
   const th = await run(blankPng(64, 32), { imageDecoder: throwing });
-  assert.ok(!th.ok && th.error.reason === 'image_unreadable' && !th.error.message.includes('crash'));
+  assert.ok(!th.ok && th.error.reason === 'unreadable_image' && !th.error.message.includes('crash'));
   // The preparation deadline covers decoding too.
   let t = 0;
   const late = await (await import('../src/extract')).extractDetailed({ kind: 'image', name: 'x.png', mimeType: 'image/png', bytes: blankPng(64, 32) }, SAM_TEMPLATE, SAM_CTX, {
@@ -201,7 +201,7 @@ test('extract: budgets are enforced before the decoder and the engine; reasons r
     clock: () => (t += 10),
     limits: { prepareTimeoutMs: 15 },
   });
-  assert.ok(!late.ok && late.error.reason === 'image_timeout');
+  assert.ok(!late.ok && late.error.reason === 'timeout');
   assert.equal(engineCalls, 0, 'no refused image ever reached the engine');
   // 'auto' without a browser decoder sends the image as it is.
   const auto = await run(blankPng(64, 32), { imageDecoder: 'auto' });

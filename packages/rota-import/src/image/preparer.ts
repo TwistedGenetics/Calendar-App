@@ -1,6 +1,6 @@
 // Photo preparation (decode + preprocess) behind one interface, so it can run in a worker
 // (ISS-050) or, where no worker is available, on the calling thread in short steps.
-import { err } from '@synclife/contracts';
+import { ocrError } from '../ocr';
 import type { Result } from '@synclife/contracts';
 import type { ImageDecoder } from './decode';
 import type { TransformStep } from './geometry';
@@ -31,7 +31,7 @@ export interface ImagePreparer {
   dispose?(): Promise<void>;
 }
 
-export const cancelled = () => err('unknown', 'Reading the rota was cancelled.', { reason: 'cancelled' });
+export const cancelled = () => ocrError('cancelled', 'Reading the rota was cancelled.');
 
 /** Gives way to the event loop (rendering and input) between steps. */
 export const macrotask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -52,13 +52,13 @@ export function createInThreadPreparer(decoder: ImageDecoder, options: { clock?:
       try {
         decoded = await decoder.decode(req.bytes, req.mimeType, { maxPixels: req.limits.maxDecodedPixels, timeoutMs: req.limits.decodeTimeoutMs, limits: req.limits });
       } catch {
-        return imageError('image_unreadable', 'The image could not be read.');
+        return imageError('unreadable_image', 'The image could not be read.');
       }
       if (req.signal?.aborted) return cancelled();
-      if (!decoded.ok) return decoded.error.reason ? decoded : imageError('image_unreadable', 'The image could not be read.');
+      if (!decoded.ok) return decoded.error.reason ? decoded : imageError('unreadable_image', 'The image could not be read.');
       const fits = checkSize(decoded.value.width, decoded.value.height, req.limits);
       if (!fits.ok) return fits;
-      if (expired(deadline)) return imageError('image_timeout', 'Preparing the image took too long.');
+      if (expired(deadline)) return imageError('timeout', 'Preparing the image took too long.');
       const pre = await preprocessRotaAsync(
         decoded.value,
         { maxWorkingPixels: req.limits.maxDecodedPixels, ...req.preprocess, deadline },

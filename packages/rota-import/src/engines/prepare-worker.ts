@@ -33,12 +33,12 @@ export async function handlePrepare(msg: Extract<ToWorker, { type: 'prepare' }>,
       if (!workerCanDecode()) return reply(err('invalid', 'This worker cannot decode images.', { reason: DECODE_UNAVAILABLE }));
       const bytes = new Uint8Array(msg.bytes ?? new ArrayBuffer(0));
       const decoded = await createCanvasImageDecoder().decode(bytes, String(msg.mimeType ?? ''), { maxPixels: limits.maxDecodedPixels, timeoutMs: limits.decodeTimeoutMs, limits });
-      if (!decoded.ok) return reply(decoded.error.reason ? decoded : imageError('image_unreadable', 'The image could not be read.'));
+      if (!decoded.ok) return reply(decoded.error.reason ? decoded : imageError('unreadable_image', 'The image could not be read.'));
       rgba = decoded.value;
     }
     const fits = checkSize(rgba.width, rgba.height, limits);
     if (!fits.ok) return reply(fits);
-    if (expired(deadline)) return reply(imageError('image_timeout', 'Preparing the image took too long.'));
+    if (expired(deadline)) return reply(imageError('timeout', 'Preparing the image took too long.'));
     const pre = preprocessRota(rgba, { maxWorkingPixels: limits.maxDecodedPixels, ...msg.options, deadline });
     if (!pre.ok) return reply(pre);
     const image = pre.value.image;
@@ -46,6 +46,6 @@ export async function handlePrepare(msg: Extract<ToWorker, { type: 'prepare' }>,
     const data = image.data.byteOffset === 0 && image.data.byteLength === image.data.buffer.byteLength ? image.data.buffer : image.data.slice().buffer;
     return reply(ok({ image: { width: image.width, height: image.height, data: data as ArrayBuffer }, report: pre.value.report, transforms: pre.value.transforms }));
   } catch {
-    return reply(imageError('image_unreadable', 'The image could not be prepared.'));
+    return reply(imageError('unreadable_image', 'The image could not be prepared.'));
   }
 }

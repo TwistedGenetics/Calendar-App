@@ -17,8 +17,9 @@ export { DEFAULT_THRESHOLDS } from './cells';
 export type { Thresholds } from './cells';
 export { fingerprintOcr, fingerprintBytes, normalisedOcrText } from './fingerprint';
 export { sha256, sha256Hex, toHex } from './sha256';
-export { validateOcrDocument, validateImage, sniffImageType, SUPPORTED_IMAGE_TYPES, MAX_IMAGE_BYTES } from './ocr';
-export type { OcrEngine, OcrImage, OcrPixels, OcrRecognizeOptions } from './ocr';
+export { validateOcrDocument, validateImage, sniffImageType, SUPPORTED_IMAGE_TYPES, MAX_IMAGE_BYTES, ocrError, OCR_ERROR_CODE, OCR_MESSAGES, engineDecodes } from './ocr';
+// v0.3: the OCR engine boundary is defined in @synclife/contracts; re-exported for existing imports.
+export type { OcrEngine, OcrImage, OcrPixels, OcrRecognizeOptions, OcrFailureReason } from './ocr';
 export { validateTemplate } from './template';
 export { looksSuspicious } from './text';
 export { resolveLocal } from './dates';

@@ -7,7 +7,8 @@
 //   5. background flattening (uneven light, shadows, shaded cells) and contrast stretch
 //   6. optional Sauvola binarisation with speck removal
 // Pure TypeScript, browser-safe, deterministic.
-import { err, ok } from '@synclife/contracts';
+import { ok } from '@synclife/contracts';
+import { ocrError } from '../ocr';
 import type { Result } from '@synclife/contracts';
 import { detectPaper, estimateSkew, estimateTextHeight } from './analysis';
 import { boundedCopy, despeckle, flattenBackground, normaliseInk, removeRules, sauvola, stretchContrast } from './enhance';
@@ -31,7 +32,7 @@ export interface PreprocessOptions {
   maxOutputPixels?: number;
   /** Largest working image (larger inputs are reduced first). Default 24 megapixels. */
   maxWorkingPixels?: number;
-  /** Stop with an `image_timeout` error when this deadline passes (checked between steps). */
+  /** Stop with an `timeout` error when this deadline passes (checked between steps). */
   deadline?: Deadline;
 }
 
@@ -75,7 +76,7 @@ export interface PreprocessResult {
 
 const isRgba = (img: RgbaImage | GrayImage) => img.data.length === img.width * img.height * 4;
 
-const late = () => imageError('image_timeout', 'Preparing the image took too long.');
+const late = () => imageError('timeout', 'Preparing the image took too long.');
 
 /** Synchronous preprocessing (worker or tests). */
 export function preprocessRota(input: RgbaImage | GrayImage, options: PreprocessOptions = {}): Result<PreprocessResult> {
@@ -95,7 +96,7 @@ export async function preprocessRotaAsync(input: RgbaImage | GrayImage, options:
   const steps = preprocessSteps(input, options);
   const pause = control.pause ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
   for (;;) {
-    if (control.signal?.aborted) return err('unknown', 'Reading the rota was cancelled.', { reason: 'cancelled' });
+    if (control.signal?.aborted) return ocrError('cancelled', 'Reading the rota was cancelled.');
     const r = steps.next();
     if (r.done) return r.value;
     await pause();
@@ -109,7 +110,7 @@ export function* preprocessSteps(input: RgbaImage | GrayImage, options: Preproce
   if (expired(deadline)) return late();
   const dims = checkDimensions(input.width, input.height);
   if (!dims.ok) return dims;
-  if (input.data.length !== input.width * input.height * (isRgba(input) ? 4 : 1)) return err('invalid', 'The decoded image is not valid.');
+  if (input.data.length !== input.width * input.height * (isRgba(input) ? 4 : 1)) return imageError('unreadable_image', 'The decoded image is not valid.');
   const steps: string[] = [];
   let g: GrayImage = isRgba(input) ? grayOf(input as RgbaImage) : (input as GrayImage);
   const maps: TransformStep[] = [];

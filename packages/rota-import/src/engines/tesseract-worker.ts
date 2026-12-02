@@ -4,7 +4,7 @@
 // tesseract-core-*.js; one instance reads text, another can prepare photos. The worker loads the core only from the app's own origin
 // (never a CDN), refuses wasm and language data whose SHA-256 is not the vendored one,
 // sends nothing anywhere but back to the page, and writes no logs.
-import { err } from '@synclife/contracts';
+import { ocrError } from '../ocr';
 import { TesseractWasmSession, type TesseractCoreFactory } from './tesseract-wasm';
 import { handlePrepare } from './prepare-worker';
 import { isLocalScriptUrl, type FromWorker, type ToWorker } from './worker-protocol';
@@ -30,17 +30,17 @@ export function installTesseractWorker(scope: WorkerScope): void {
       try {
         scope.importScripts(msg.coreScriptUrl);
       } catch {
-        return scope.postMessage({ type: 'init-error', error: { code: 'unknown', message: 'Text recognition could not start.' } });
+        return scope.postMessage({ type: 'init-error', error: { code: 'unknown', message: 'Text recognition could not start.', reason: 'engine_unavailable' } });
       }
-      if (typeof scope.TesseractCore !== 'function') return scope.postMessage({ type: 'init-error', error: { code: 'unknown', message: 'Text recognition could not start.' } });
+      if (typeof scope.TesseractCore !== 'function') return scope.postMessage({ type: 'init-error', error: { code: 'unknown', message: 'Text recognition could not start.', reason: 'engine_unavailable' } });
       const created = await TesseractWasmSession.create({ factory: scope.TesseractCore, wasmBinary: new Uint8Array(msg.wasm), langData: new Uint8Array(msg.langData), lang: msg.lang });
-      if (!created.ok) return scope.postMessage({ type: 'init-error', error: { code: created.error.code, message: created.error.message } });
+      if (!created.ok) return scope.postMessage({ type: 'init-error', error: { code: created.error.code, message: created.error.message, reason: created.error.reason ?? 'engine_unavailable' } });
       session = created.value;
       return scope.postMessage({ type: 'ready' });
     }
     if (msg.type === 'prepare') return handlePrepare(msg, (m, transfer) => scope.postMessage(m, transfer));
     if (msg.type === 'recognize') {
-      if (!session) return scope.postMessage({ type: 'result', id: msg.id, result: err('unknown', 'Text recognition is not ready.') });
+      if (!session) return scope.postMessage({ type: 'result', id: msg.id, result: ocrError('engine_unavailable', 'Text recognition is not ready.') });
       const input = msg.pixels
         ? { pixels: { width: msg.pixels.width, height: msg.pixels.height, channels: msg.pixels.channels, data: new Uint8Array(msg.pixels.data) } }
         : { bytes: new Uint8Array(msg.bytes ?? new ArrayBuffer(0)) };

@@ -1,8 +1,7 @@
 // Tesseract TSV (level 5 rows are words) -> contract OcrDocument. Shared by the
 // WebAssembly engine and the Node CLI engine so both report words identically.
-import { err } from '@synclife/contracts';
 import type { OcrDocument, OcrWord, Result } from '@synclife/contracts';
-import { MAX_OCR_WORDS, MAX_WORD_LENGTH, validateOcrDocument } from '../ocr';
+import { MAX_OCR_WORDS, MAX_WORD_LENGTH, ocrError, validateOcrDocument } from '../ocr';
 
 export function parseTesseractTsv(tsv: string): Result<OcrDocument> {
   const lines = tsv.split(/\r?\n/);
@@ -11,7 +10,7 @@ export function parseTesseractTsv(tsv: string): Result<OcrDocument> {
   const idx = { level: col('level'), left: col('left'), top: col('top'), width: col('width'), height: col('height'), conf: col('conf'), text: col('text') };
   // Tesseract's API output (GetTSVText) has no header row: the columns are fixed.
   const fixed = Object.values(idx).some((i) => i < 0);
-  if (fixed && !/^\d+\t/.test(lines[0] ?? '')) return err('unknown', 'Text recognition returned an unexpected format.');
+  if (fixed && !/^\d+\t/.test(lines[0] ?? '')) return ocrError('engine_failed', 'Text recognition returned an unexpected format.');
   const at = fixed ? { level: 0, left: 6, top: 7, width: 8, height: 9, conf: 10, text: 11 } : idx;
   let width = 0;
   let height = 0;
@@ -30,7 +29,7 @@ export function parseTesseractTsv(tsv: string): Result<OcrDocument> {
     const text = f.slice(at.text).join('\t').trim().normalize('NFC');
     const conf = n(at.conf);
     if (!text || !Number.isFinite(conf) || conf < 0) continue;
-    if (words.length >= MAX_OCR_WORDS) return err('invalid', 'The image contains too much text to be a rota.');
+    if (words.length >= MAX_OCR_WORDS) return ocrError('unreadable_image', 'The image contains too much text to be a rota.');
     const x0 = n(at.left);
     const y0 = n(at.top);
     words.push({ text: text.slice(0, MAX_WORD_LENGTH), confidence: Math.min(1, conf / 100), bbox: { x0, y0, x1: x0 + n(at.width), y1: y0 + n(at.height) } });

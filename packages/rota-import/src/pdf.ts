@@ -7,7 +7,7 @@ import { err, ok } from '@synclife/contracts';
 import type { OcrDocument, OcrWord, Result } from '@synclife/contracts';
 import { fingerprintBytes } from './fingerprint';
 import { encodePng, preprocessRota, type RgbaImage } from './image/index';
-import { MAX_OCR_WORDS, MAX_WORD_LENGTH, validateOcrDocument, type OcrEngine, type OcrImage } from './ocr';
+import { MAX_OCR_WORDS, MAX_WORD_LENGTH, ocrError, recogniseWith, validateOcrDocument, type OcrEngine, type OcrImage } from './ocr';
 import { cleanText } from './text';
 
 /** One run of text on a page, in page units (PDF points at scale 1), top-left origin. */
@@ -98,10 +98,11 @@ function stackDocuments(docs: OcrDocument[]): Result<OcrDocument> {
   return validateOcrDocument({ width, height: Math.max(1, offset - PAGE_GAP), words });
 }
 
-type Attempt = () => Promise<Result<{ doc: OcrDocument; page: null }>>;
+type Attempt = () => Promise<Result<{ doc: OcrDocument; page: null; kind: 'pdf' }>>;
 
 /** Readings of a PDF: its text layer when it has one, otherwise rendered pages through OCR. */
-export async function pdfAttempts(bytes: Uint8Array, source: PdfSource, opts: { ocrEngine?: OcrEngine }): Promise<Result<{ fingerprint: string; attempts: Attempt[] }>> {
+export async function pdfAttempts(bytes: Uint8Array, source: PdfSource, opts: { ocrEngine?: OcrEngine; signal?: AbortSignal }): Promise<Result<{ fingerprint: string; attempts: Attempt[] }>> {
+  const signal = opts.signal;
   const fingerprint = fingerprintBytes('pdf', bytes);
   let pages: Result<PdfPageText[]>;
   try {
@@ -114,11 +115,11 @@ export async function pdfAttempts(bytes: Uint8Array, source: PdfSource, opts: { 
   if (textChars >= 20) {
     const doc = documentFromPdfText(pages.value);
     if (!doc.ok) return doc;
-    return ok({ fingerprint, attempts: [async () => ok({ doc: doc.value, page: null })] });
+    return ok({ fingerprint, attempts: [async () => ok({ doc: doc.value, page: null, kind: 'pdf' as const })] });
   }
   // No usable text layer: a scanned PDF.
   const engine = opts.ocrEngine;
-  if (!source.renderPage || !engine) return err('invalid', 'This PDF is a scan without text. Reading scanned PDFs is not available in this build; use a photo of the rota instead.');
+  if (!source.renderPage || !engine) return ocrError('engine_unavailable', 'This PDF is a scan without text. Reading scanned PDFs is not available in this build; use a photo of the rota instead.');
   const render = source.renderPage.bind(source);
   const count = Math.min(pages.value.length, MAX_PDF_PAGES);
   return ok({
@@ -135,19 +136,12 @@ export async function pdfAttempts(bytes: Uint8Array, source: PdfSource, opts: { 
           let png: Uint8Array | null = null;
           const ocrImage = { mimeType: 'image/png', pixels: { width: image.width, height: image.height, channels: 1 as const, data: image.data } } as OcrImage;
           Object.defineProperty(ocrImage, 'bytes', { enumerable: true, get: () => (png ??= encodePng(image)) });
-          let r: Result<OcrDocument>;
-          try {
-            r = await engine.recognize(ocrImage, { preprocessed: true });
-          } catch {
-            return err('unknown', 'Text recognition failed.');
-          }
-          if (!r.ok) return err('unknown', 'Text recognition failed.');
-          const v = validateOcrDocument(r.value);
-          if (!v.ok) return err('unknown', 'Text recognition returned an unusable result.');
+          const v = await recogniseWith(engine, ocrImage, { preprocessed: true, ...(signal ? { signal } : {}) });
+          if (!v.ok) return v;
           docs.push(v.value);
         }
         const doc = stackDocuments(docs);
-        return doc.ok ? ok({ doc: doc.value, page: null }) : doc;
+        return doc.ok ? ok({ doc: doc.value, page: null, kind: 'pdf' as const }) : doc;
       },
     ],
   });
