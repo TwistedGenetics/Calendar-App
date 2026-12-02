@@ -30,3 +30,6 @@ export const engine: CalendarEngineV2 = {
   calculateAvailability,
   calculateWorkHours,
 };
+
+export { findNextTogetherWindow, rankTogetherWindows } from './together';
+export type { FindNextOptions, NextTogetherResult, RankedWindow, TogetherPreferences, TogetherReason } from './together';
