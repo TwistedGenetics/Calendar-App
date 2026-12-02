@@ -78,15 +78,9 @@ export function problemFromOcrReason(reason: string | undefined): ReadProblem | 
   return reason && Object.hasOwn(OCR_REASONS, reason) ? OCR_REASONS[reason as OcrFailureReason] : undefined;
 }
 
+/** An engine failure from its OcrFailureReason (contract v0.3); without one, from the code alone (never the message). */
 function engineProblem(error: ContractError): ReadProblem {
-  const typed = problemFromOcrReason(error.reason);
-  if (typed) return typed;
-  // FALLBACK for engines without v0.3 reasons (Stream D/E before their sprint 4 adoption): today's
-  // worker engine messages. Delete once every engine sets an OcrFailureReason.
-  if (/could not start|couldn.t start|not available|failed to load/i.test(error.message)) return 'engine-unavailable';
-  if (/took too long|timed out/i.test(error.message)) return 'timeout';
-  if (error.code === 'invalid') return 'unreadable';
-  return 'engine-failed';
+  return problemFromOcrReason(error.reason) ?? (error.code === 'invalid' ? 'unreadable' : 'engine-failed');
 }
 
 /** Checks an image before any decoding or recognition: size, real type and declared dimensions. */

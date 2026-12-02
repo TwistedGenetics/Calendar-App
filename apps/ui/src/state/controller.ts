@@ -288,7 +288,10 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   /** Household server mode: why sync is offline, for the status badge (null in the demo and when online). */
-  const syncProblem = (status: string) => (status === 'offline' && conn.diagnose ? conn.diagnose({ code: 'offline', message: '' }) : null);
+  // The sync state carries no transport reason; the transport's own rule applies: offline while the
+  // device has a network means the server could not be reached (sync-005 proposes the reason in SyncState).
+  const syncProblem = (status: string) =>
+    status === 'offline' && conn.diagnose ? conn.diagnose({ reason: (globalThis as { navigator?: { onLine?: boolean } }).navigator?.onLine === false ? 'device_offline' : 'network' }) : null;
 
   async function connect(): Promise<void> {
     detach();
@@ -474,13 +477,20 @@ export function createController(deps: ControllerDeps): Controller {
     dispatch({ type: 'toast', message: `Deleted “${existing.title}”`, undo: { kind: 'restore', events: [r.value] } });
   }
 
+  /**
+   * sync-005: a restore refused as `not_deleted` means the event is already back (restored
+   * elsewhere); `current` is the live event. That is the outcome asked for: success, no error.
+   */
+  const alreadyRestored = (r: Result<CalendarEvent>): Result<CalendarEvent> =>
+    !r.ok && r.error.code === 'conflict' && reasonOf(r.error) === 'not_deleted' && r.error.current ? ok(r.error.current as CalendarEvent) : r;
+
   async function undo(action: UndoAction): Promise<void> {
     if (action.kind === 'undoImport') return undoImport(action.id);
     const repo = requireRepo();
     if (!repo) return;
     dispatch({ type: 'dismissToast' });
     for (const tombstone of action.events) {
-      const r = await repo.restoreEvent(tombstone.id, { operationId: newId(), expectedRevision: tombstone.revision });
+      const r = alreadyRestored(await repo.restoreEvent(tombstone.id, { operationId: newId(), expectedRevision: tombstone.revision }));
       if (!r.ok) {
         // ADR-021: after the retention period a deleted entry is purged on the server.
         if (reasonOf(r.error) === 'restore_expired') return dispatch({ type: 'toast', message: restoreExpiredText(tombstone.title, getState().retentionDays), tone: 'error' });
@@ -673,7 +683,7 @@ export function createController(deps: ControllerDeps): Controller {
     else if (choice === 'remote') r = ok(conflict.remote);
     else if (conflict.local.kind === 'delete') r = await repo.deleteEvent(conflict.eventId, { operationId: newId(), expectedRevision: conflict.remote.revision });
     // v0.3 (sync-004): "keep mine" for a restore conflict restores at the current revision.
-    else if (conflict.local.kind === 'restore') r = await repo.restoreEvent(conflict.eventId, { operationId: newId(), expectedRevision: conflict.remote.revision });
+    else if (conflict.local.kind === 'restore') r = alreadyRestored(await repo.restoreEvent(conflict.eventId, { operationId: newId(), expectedRevision: conflict.remote.revision }));
     else {
       const patch = conflict.local.kind === 'update' ? conflict.local.patch : (({ id: _i, calendarId: _c, ...rest }) => rest)(conflict.local.draft);
       r = await repo.updateEvent(conflict.eventId, patch as EventPatch, { operationId: newId(), expectedRevision: conflict.remote.revision });

@@ -51,7 +51,7 @@ export interface AppConnection {
   openRepository(): Promise<Result<UiRepository>>;
   readonly demo?: DemoControls;
   /** Household servers: why `error` happened, when it was the connection rather than the server's answer. */
-  diagnose?(error: ContractError): ConnectionProblem | null;
+  diagnose?(error: Partial<Pick<ContractError, 'code' | 'reason' | 'status'>>): ConnectionProblem | null;
   close(): void;
 }
 

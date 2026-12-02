@@ -9,11 +9,10 @@
 // key and cache and queue in that server's own namespace, and moves a session saved under
 // the UI's sprint 3 key names once; the UI passes the platform's secure storage as it is.
 //
-//  * The fetch handed to @synclife/sync is observed, so a failure can be explained
-//    (ISS-032): the device is offline, the server can't be reached (DNS, TLS, refused,
-//    timed out, or blocked by the page's connect-src), or the server answered with an
-//    error. The transport itself reports all of the first group as `offline`.
-import { createRemoteConnection, STREAM_PATH } from '@synclife/sync';
+// Failures are explained from the transport's reasons (ui-008, ISS-032): device_offline,
+// network (DNS, TLS, refused, or blocked by the page's connect-src), timeout, server_error and
+// bad_response (an answer that is not the protocol's JSON).
+import { createRemoteConnection } from '@synclife/sync';
 import { err, ok } from '@synclife/contracts';
 import type { AuthAdapter, ContractError, PairingAdapter, RepositoryAdapter, Result, SecureStorage } from '@synclife/contracts';
 import type { AppConnection, ConnectionProblem } from './connection';
@@ -54,58 +53,18 @@ export function remoteConnectionAvailable(): boolean {
 
 // ---------------------------------------------------------------- failure diagnosis (ISS-032)
 
-/** What the last request to the server ended with (never the request or response content). */
-export type FetchOutcome = { kind: 'network' } | { kind: 'timeout' } | { kind: 'http'; status: number; json: boolean };
-
-export interface ObservedFetch {
-  fetch: typeof fetch;
-  last(): FetchOutcome | null;
-}
-
-/** Wraps fetch to remember how the last request ended. The realtime stream is not counted (it is stopped on purpose). */
-export function observeFetch(inner: typeof fetch): ObservedFetch {
-  let last: FetchOutcome | null = null;
-  const wrapped = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    const counted = !url.includes(STREAM_PATH);
-    try {
-      const res = await inner(input, init);
-      if (counted) last = { kind: 'http', status: res.status, json: /\bjson\b/i.test(res.headers.get('content-type') ?? '') };
-      return res;
-    } catch (e) {
-      if (counted) last = init?.signal?.aborted ? { kind: 'timeout' } : { kind: 'network' };
-      throw e;
-    }
-  }) as typeof fetch;
-  return { fetch: wrapped, last: () => last };
-}
-
 const deviceOffline = () => (globalThis as { navigator?: { onLine?: boolean } }).navigator?.onLine === false;
 
 /**
- * Why a request to a household server failed, or null when the error is the server's
- * own answer (wrong password, invalid input, conflict ...). `offline` from the transport
- * covers the device being offline and the server being unreachable; the observed fetch
- * and navigator.onLine tell them apart.
+ * Why a request to a household server failed, from the transport's own reason (ui-008), or
+ * null when the error is the server's answer (wrong password, invalid input, conflict ...)
+ * or carries no transport reason.
  */
-export function diagnose(error: ContractError, last: FetchOutcome | null, offline: boolean = deviceOffline()): ConnectionProblem | null {
-  // v0.3 (ui-008): the transport says why. Its reasons are used as they are.
+export function diagnose(error: Partial<Pick<ContractError, 'code' | 'reason' | 'status'>>, offline: boolean = deviceOffline()): ConnectionProblem | null {
   const fromReason = problemFromReason(error, offline);
   if (fromReason !== undefined) return fromReason;
-  // FALLBACK for a transport without ui-008 reasons (sync before Stream C's sprint 4 change):
-  // inferred from the observed fetch. Delete with observeFetch once every transport sets `reason`.
-  if (error.code === 'offline') {
-    if (offline) return 'device-offline';
-    return 'unreachable';
-  }
-  if (error.code !== 'unknown' || error.reason) return null;
-  if (last?.kind === 'network' || last?.kind === 'timeout') return offline ? 'device-offline' : 'unreachable';
-  if (last?.kind === 'http') {
-    if (last.status >= 500) return 'server-error';
-    // A SYNC LIFE server always answers JSON; anything else (a web page, a 404) is another kind of server.
-    if (!last.json || last.status === 404 || last.status === 405) return 'not-synclife';
-    return 'server-error';
-  }
+  // The server's own answer with no reason, but a 5xx status (v0.3 ContractError.status): it had a problem.
+  if (error.code === 'unknown' && !error.reason && (error.status ?? 0) >= 500) return 'server-error';
   return null;
 }
 
@@ -133,10 +92,9 @@ export function problemFromReason(error: Pick<ContractError, 'reason' | 'status'
 
 export function createServerConnection(baseUrl: string, secureStorage: SecureStorage, now: () => Date = () => new Date()): Result<AppConnection> {
   const factory = findFactory();
-  const observed = observeFetch((input, init) => globalThis.fetch(input, init));
   let remote: RemoteConnection;
   try {
-    remote = factory({ baseUrl, secureStorage, fetch: observed.fetch, now });
+    remote = factory({ baseUrl, secureStorage, now });
   } catch {
     return err('invalid', 'That server address can’t be used.');
   }
@@ -159,7 +117,7 @@ export function createServerConnection(baseUrl: string, secureStorage: SecureSto
       const session = await repo.getSession();
       return session.ok ? ok(repo) : session;
     },
-    diagnose: (error) => diagnose(error, observed.last()),
+    diagnose: (error) => diagnose(error),
     close() {
       repo?.dispose();
       remote.close();

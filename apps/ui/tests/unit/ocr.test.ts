@@ -44,7 +44,7 @@ function fakeEngine(behaviour: Behaviour) {
         case 'ignore-signal':
           return new Promise(() => {});
         case 'unavailable':
-          return err('unknown', 'Text recognition could not start.');
+          return err('unknown', 'Text recognition could not start.', { reason: 'engine_unavailable' });
         case 'unavailable-reason':
           return err('unknown', 'Worker blocked', { reason: 'engine_unavailable' });
         case 'invalid':
@@ -54,7 +54,7 @@ function fakeEngine(behaviour: Behaviour) {
         case 'error':
           return err('unknown', 'Something inside the engine failed.');
         case 'engine-timeout':
-          return err('unknown', 'Text recognition took too long.');
+          return err('unknown', 'Text recognition took too long.', { reason: 'timeout' });
       }
     },
   };
@@ -241,7 +241,7 @@ test('platformImageDecoder(): the canvas decoder where the runtime can decode im
   }
 });
 
-test('v0.3 OcrFailureReason (ui-008) is used as it is; message matching is only the fallback', async () => {
+test('v0.3 OcrFailureReason (ui-008) is used as it is; messages are never parsed', async () => {
   const { problemFromOcrReason } = await import('../../src/services/rotaReader');
   assert.deepEqual(
     ['engine_unavailable', 'engine_failed', 'timeout', 'cancelled', 'unreadable_image', 'image_too_large', 'image_too_small', 'unsupported_type', 'something_new', undefined].map(problemFromOcrReason),
@@ -253,7 +253,7 @@ test('v0.3 OcrFailureReason (ui-008) is used as it is; message matching is only 
     ['unsupported_type', 'unsupported-type'],
     ['unreadable_image', 'unreadable'],
   ] as const) {
-    // A message that the fallback would misread proves the reason wins.
+    // A message that says something else proves only the reason is read.
     const engine: OcrEngine = { name: 'typed-engine', recognize: async () => err('unknown', 'Text recognition could not start.', { reason }) };
     registerOcrEngine(engine);
     const h = await createHarness();
@@ -262,4 +262,16 @@ test('v0.3 OcrFailureReason (ui-008) is used as it is; message matching is only 
   }
   assert.equal(readProblemText('too-small', 'tiny.png'), '“tiny.png” is too small to read. Try a larger photo or screenshot of the rota.');
   assert.equal(readProblemText('unsupported-type', 'notes.txt'), '“notes.txt” isn’t an image this device can read. Use a PNG, JPEG, WebP or TIFF photo or screenshot of the rota.');
+});
+
+test('ui-008: an engine error without a reason is judged by its code only, never by its message', async () => {
+  for (const [code, problem] of [
+    ['invalid', 'unreadable'],
+    ['unknown', 'engine-failed'],
+  ] as const) {
+    registerOcrEngine({ name: 'reasonless', recognize: async () => err(code, 'Text recognition could not start.') });
+    const h = await createHarness();
+    const r = await h.controller.reader.read(image(), template, ctx);
+    assert.deepEqual(r.ok ? 'ok' : r.problem, problem, code);
+  }
 });

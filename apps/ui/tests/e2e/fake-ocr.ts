@@ -49,7 +49,7 @@ const engine: OcrEngine = {
     return new Promise((resolve) => {
       const onAbort = () => {
         control.aborted++;
-        resolve(err('unknown', 'Text recognition was cancelled.'));
+        resolve(err('unknown', 'Text recognition was cancelled.', { reason: 'cancelled' }));
       };
       signal?.addEventListener('abort', onAbort, { once: true });
       switch (control.mode) {
@@ -61,11 +61,11 @@ const engine: OcrEngine = {
         case 'hang':
           return;
         case 'unavailable':
-          return resolve(err('unknown', 'Text recognition could not start.'));
+          return resolve(err('unknown', 'Text recognition could not start.', { reason: 'engine_unavailable' }));
         case 'invalid':
-          return resolve(err('invalid', 'The image could not be read.'));
+          return resolve(err('invalid', 'The image could not be read.', { reason: 'unreadable_image' }));
         case 'engine-timeout':
-          return resolve(err('unknown', 'Text recognition took too long.'));
+          return resolve(err('unknown', 'Text recognition took too long.', { reason: 'timeout' }));
       }
     });
   },

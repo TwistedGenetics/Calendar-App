@@ -404,3 +404,27 @@ test('ADR-021: undo of an import older than the retention period is unavailable,
   assert.equal(h.state.toast?.message, 'Nothing was undone: this import removed entries that are no longer kept (deleted entries are kept for 30 days).');
   assert.equal(importUndoExpired(NOW, new Date(NOW.getTime() + 400 * 86_400_000), null), false, 'unknown retention never blocks undo on this device');
 });
+
+test('sync-005: undoing a delete that is already restored elsewhere (not_deleted) succeeds, with no error', async () => {
+  const h = await createHarness();
+  const id = uuid();
+  assert.deepEqual(
+    await h.commands.saveEvent({ calendarId: 'family', title: 'Cinema night', allDay: false, date: '2026-12-11', start: '19:00', end: '21:00', location: '', notes: '' }, id),
+    { ok: true },
+  );
+  const view = h.state.events.find((e) => e.eventId === id)!;
+  await h.commands.deleteEvent(view.id);
+  const undo = h.state.toast!.undo!;
+  // Sam brings it back first, on another device.
+  const sam = await h.demo().demo.asPartner(async (partner) => {
+    const tomb = await partner.listEvents({ window: { start: '2026-12-01T00:00:00Z', end: '2026-12-31T00:00:00Z' }, includeDeleted: true });
+    const t = tomb.ok ? tomb.value.find((e) => e.id === view.eventId)! : null;
+    return partner.restoreEvent(view.eventId, { operationId: uuid(), expectedRevision: t!.revision });
+  });
+  assert.ok(sam.ok && sam.value.ok);
+  await h.idle();
+  await h.commands.undo(undo);
+  assert.notEqual(h.state.toast?.tone, 'error');
+  assert.equal(h.state.toast?.message, 'Restored “Cinema night”');
+  assert.ok(!h.state.records[view.eventId]!.deletedAt, 'shown as back');
+});
