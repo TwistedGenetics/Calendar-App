@@ -42,6 +42,14 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           if grep -q -- "--browser" apps/ui/scripts/e2e.mjs; then node apps/ui/scripts/e2e.mjs --browser webkit; else echo "e2e.mjs has no --browser option yet (Stream A, sprint 4)"; fi
+      - name: Keep the WebKit results and screenshots
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: webkit-results
+          path: apps/ui/test-results/
+          retention-days: 14
+          if-no-files-found: ignore
 
   safari:
     name: Safari (macOS, safaridriver)
@@ -72,3 +80,15 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           if [ -f apps/ui/scripts/safari-smoke.mjs ]; then node apps/ui/scripts/safari-smoke.mjs --driver http://127.0.0.1:4444; else echo "apps/ui/scripts/safari-smoke.mjs not present yet (Stream A, sprint 4)"; fi
+      - name: Keep the Safari results, screenshot and driver log
+        if: ${{ always() }}
+        run: cp "$RUNNER_TEMP/safaridriver.log" apps/ui/test-results/ 2>/dev/null || true
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: safari-results
+          path: |
+            apps/ui/test-results/
+            test-results/
+          retention-days: 14
+          if-no-files-found: ignore
