@@ -1,13 +1,14 @@
 // Client <-> server transport. The client only ever talks to the backend through
-// this interface; a hosted backend would implement it over HTTPS with the token
-// attached by the transport (never by the caller). The in-process implementation
-// simulates the network: JSON on the wire, online/offline, lost responses and
-// server errors.
+// this interface; the token is attached by the transport (never by the caller).
+// Two implementations: createInProcessTransport (simulated network to an
+// in-process core: JSON on the wire, online/offline, lost responses, server
+// errors) and createHttpTransport (client/http-transport.ts, the self-hosted server).
 import { err } from '@synclife/contracts';
 import type {
   BatchResult,
   Calendar,
   CalendarEvent,
+  CalendarPatch,
   ChangeCursor,
   ChangeSet,
   EventDraft,
@@ -19,7 +20,7 @@ import type {
   Unsubscribe,
   WriteMeta,
 } from '@synclife/contracts';
-import type { AccessToken, BackendApi, MemoryBackend } from '../backend/types';
+import type { AccessToken, AccountInfo, AuthGrant, BackendApi, HouseholdBackup, InviteTicket, MemoryBackend, RestoreSummary } from '../backend/types';
 import type { WireBatch, WirePatch } from '../validation';
 
 export interface TransportMethods {
@@ -29,12 +30,29 @@ export interface TransportMethods {
   createEvent: { args: [EventDraft, WriteMeta]; result: CalendarEvent };
   updateEvent: { args: [EventId, WirePatch, RevisionedWriteMeta]; result: CalendarEvent };
   deleteEvent: { args: [EventId, RevisionedWriteMeta]; result: CalendarEvent };
+  restoreEvent: { args: [EventId, RevisionedWriteMeta]; result: CalendarEvent };
   applyBatch: { args: [WireBatch, WriteMeta]; result: BatchResult };
+  updateCalendar: { args: [string, CalendarPatch, RevisionedWriteMeta]; result: Calendar };
   pullChanges: { args: [ChangeCursor | null]; result: ChangeSet };
   signOut: { args: []; result: null };
+  // accounts and pairing (v0.2)
+  signUp: { args: [{ email: string; password: string; displayName: string }]; result: AuthGrant };
+  signIn: { args: [{ email: string; password: string }]; result: AuthGrant };
+  getAccount: { args: []; result: AccountInfo };
+  createHousehold: { args: [{ name: string; workCalendar: { name: string; color: string }; familyCalendar?: { name: string; color: string } }]; result: AccountInfo };
+  createInvite: { args: [{ ttlMinutes?: number }]; result: InviteTicket };
+  acceptInvite: { args: [{ code: string; workCalendar: { name: string; color: string } }]; result: Session };
+  revokeInvite: { args: [{ code: string }]; result: null };
+  leaveHousehold: { args: []; result: null };
+  removePartner: { args: []; result: null };
+  exportHousehold: { args: []; result: HouseholdBackup };
+  restoreHousehold: { args: [unknown, WriteMeta]; result: RestoreSummary };
 }
 
 export type TransportMethod = keyof TransportMethods;
+
+/** Methods that do not need (or send) a session token. */
+export const UNAUTHENTICATED_METHODS: readonly TransportMethod[] = ['signUp', 'signIn'];
 
 export interface SyncTransport {
   /** Results are untrusted until the client validates them. `offline` means the request may or may not have reached the server. */
@@ -63,11 +81,60 @@ export interface InProcessTransport extends SyncTransport {
 
 export interface InProcessTransportOptions {
   /** Supplies the current access token (from secure storage in a real app). */
-  getToken: () => AccessToken | null;
+  getToken: () => AccessToken | null | Promise<AccessToken | null>;
   online?: boolean;
 }
 
 const wire = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
+
+async function dispatch(api: BackendApi, token: AccessToken, method: TransportMethod, args: unknown[]): Promise<Result<unknown>> {
+  switch (method) {
+    case 'getSession':
+      return api.getSession(token);
+    case 'listCalendars':
+      return api.listCalendars(token);
+    case 'listEvents':
+      return api.listEvents(token, args[0]);
+    case 'createEvent':
+      return api.createEvent(token, args[0], args[1]);
+    case 'updateEvent':
+      return api.updateEvent(token, args[0], args[1], args[2]);
+    case 'deleteEvent':
+      return api.deleteEvent(token, args[0], args[1]);
+    case 'restoreEvent':
+      return api.restoreEvent(token, args[0], args[1]);
+    case 'applyBatch':
+      return api.applyBatch(token, args[0], args[1]);
+    case 'updateCalendar':
+      return api.updateCalendar(token, args[0], args[1], args[2]);
+    case 'pullChanges':
+      return api.pullChanges(token, args[0]);
+    case 'signOut':
+      return api.signOut(token);
+    case 'signUp':
+      return api.signUp(args[0]);
+    case 'signIn':
+      return api.signIn(args[0]);
+    case 'getAccount':
+      return api.getAccount(token);
+    case 'createHousehold':
+      return api.createHousehold(token, args[0]);
+    case 'createInvite':
+      return api.createInvite(token, args[0]);
+    case 'acceptInvite':
+      return api.acceptInvite(token, args[0]);
+    case 'revokeInvite':
+      return api.revokeInvite(token, args[0]);
+    case 'leaveHousehold':
+      return api.leaveHousehold(token);
+    case 'removePartner':
+      return api.removePartner(token);
+    case 'exportHousehold':
+      return api.exportHousehold(token);
+    case 'restoreHousehold':
+      return api.restoreHousehold(token, args[0], args[1]);
+  }
+}
 
 /** Connects a client to an in-process backend, simulating a JSON network hop. */
 export function createInProcessTransport(backend: MemoryBackend, options: InProcessTransportOptions): InProcessTransport {
@@ -75,29 +142,8 @@ export function createInProcessTransport(backend: MemoryBackend, options: InProc
   const faults: TransportFault[] = [];
   const connectivity = new Set<(online: boolean) => void>();
   const delivered: Record<string, number> = {};
-
-  function dispatch(api: BackendApi, token: AccessToken, method: TransportMethod, args: unknown[]): Result<unknown> {
-    switch (method) {
-      case 'getSession':
-        return api.getSession(token);
-      case 'listCalendars':
-        return api.listCalendars(token);
-      case 'listEvents':
-        return api.listEvents(token, args[0]);
-      case 'createEvent':
-        return api.createEvent(token, args[0], args[1]);
-      case 'updateEvent':
-        return api.updateEvent(token, args[0], args[1], args[2]);
-      case 'deleteEvent':
-        return api.deleteEvent(token, args[0], args[1]);
-      case 'applyBatch':
-        return api.applyBatch(token, args[0], args[1]);
-      case 'pullChanges':
-        return api.pullChanges(token, args[0]);
-      case 'signOut':
-        return api.signOut(token);
-    }
-  }
+  /** Last token seen by call(); used to scope realtime hints to the caller's household. */
+  let lastToken: AccessToken | null = null;
 
   return {
     async call(method, ...args) {
@@ -107,10 +153,11 @@ export function createInProcessTransport(backend: MemoryBackend, options: InProc
       const fault = faults.shift();
       if (fault === 'drop-request') return err('offline', 'Connection lost');
       if (fault === 'server-error') return err('unknown', 'Server error; will retry');
-      const token = options.getToken();
-      if (token === null) return err('unauthorized', 'Sign in again', { issues: [{ path: 'auth', message: 'invalid_token' }] });
+      const token = UNAUTHENTICATED_METHODS.includes(method) ? '' : await options.getToken();
+      if (token === null) return err('unauthorized', 'Sign in again', { reason: 'invalid_token', issues: [{ path: 'auth', message: 'invalid_token' }] });
+      if (token) lastToken = token;
       delivered[method] = (delivered[method] ?? 0) + 1;
-      const result = wire(dispatch(backend, token, method, wire(args)));
+      const result = wire(await dispatch(backend, token, method, wire(args)));
       if (fault === 'drop-response') return err('offline', 'Connection lost');
       return result;
     },
@@ -121,10 +168,14 @@ export function createInProcessTransport(backend: MemoryBackend, options: InProc
     },
     onServerChange(listener) {
       return backend.onChange((householdId) => {
-        const token = options.getToken();
-        if (!online || token === null) return;
-        const account = backend.getAccount(token);
-        if (account.ok && account.value.household?.id === householdId) listener();
+        void (async () => {
+          const token = (await options.getToken()) ?? lastToken;
+          if (!online || token === null) return;
+          const account = backend.getAccount(token);
+          if (account.ok && account.value.household?.id === householdId) listener();
+          // A removed partner hears about it too (their next call reports membership_revoked).
+          else if (!account.ok || account.value.household === null) listener();
+        })();
       });
     },
     setOnline(value) {

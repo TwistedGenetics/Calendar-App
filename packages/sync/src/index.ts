@@ -1,7 +1,10 @@
 // @synclife/sync - Stream C. Public API (documented in packages/sync/README.md).
 //
-//  Backend (authoritative, in-process simulation of the hosted server):
-//    createMemoryBackend({ seed, clock })   -> MemoryBackend (token-authenticated BackendApi)
+//  Shared domain core (one implementation of every rule, any SyncStore):
+//    createSyncCore({ store, clock, passwordHasher, sha256 }) -> SyncCore
+//    createMemoryStore()                     -> in-memory SyncStore (the server has a node:sqlite one)
+//  Backend (authoritative, in-process):
+//    createMemoryBackend({ seed, clock })   -> MemoryBackend = SyncCore over a memory store
 //    createFixtureSeed()                     -> BackendSeed built from @synclife/contracts/fixtures
 //  Client (implements RepositoryAdapter from @synclife/contracts):
 //    createSyncClient({ transport, store })  -> SyncClient
@@ -27,24 +30,38 @@ export type {
   AccessToken,
   AccountInfo,
   AuthFailureReason,
+  AuthGrant,
   BackendApi,
   BackendSeed,
   CalendarSetup,
   CreateHouseholdInput,
   CreateInviteInput,
+  HouseholdBackup,
   HouseholdStatus,
   InviteFailureReason,
   InviteTicket,
   MemoryBackend,
   MemoryBackendOptions,
+  Principal,
+  RestoreSummary,
   SeedHousehold,
   SeedInvite,
   SeedUser,
+  SyncCore,
+  SyncCoreOptions,
 } from './backend/types';
+
+export { createSyncCore } from './core/core';
+export { createMemoryStore } from './core/memory-store';
+export type { MemoryStore } from './core/memory-store';
+export type { CalendarRecord, EventRecord, HouseholdRow, InviteRow, MemberRow, OperationLogRow, SessionRow, SyncStore, UserRow } from './core/store';
+export { constantTimeEqual, createPbkdf2Hasher, newInviteCode, newSessionToken, normalizeInviteCode, sha256Hex } from './core/crypto';
+export type { PasswordHasher } from './core/crypto';
 
 export { createSyncClient } from './client/sync-client';
 export type { QueuedOperationKind, RejectedOperation, SyncClient, SyncClientOptions } from './client/sync-client';
 export { createInProcessTransport } from './client/transport';
+export { UNAUTHENTICATED_METHODS } from './client/transport';
 export type { InProcessTransport, InProcessTransportOptions, SyncTransport, TransportFault, TransportMethod, TransportMethods } from './client/transport';
 export { createMemoryKeyValueStore } from './client/kv';
 export type { KeyValueStore, MemoryKeyValueStore } from './client/kv';

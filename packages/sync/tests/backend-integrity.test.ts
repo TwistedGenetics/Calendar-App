@@ -21,7 +21,7 @@ describe('optimistic concurrency', () => {
     assert.equal(backend.inspect.event(dinner.id)?.deletedAt, undefined);
   });
 
-  test('tombstones: delete is idempotent, stale edits conflict, an edit at the tombstone revision restores', () => {
+  test('tombstones (v0.2): delete is idempotent; any update of a tombstone conflicts; restore is explicit', () => {
     const { backend, tokens } = setup();
     const dinner = EVENTS.familyDinner;
     const t = expectOk(backend.deleteEvent(tokens.jamie, dinner.id, rev(1)));
@@ -29,9 +29,17 @@ describe('optimistic concurrency', () => {
     assert.deepEqual(expectOk(backend.deleteEvent(tokens.sam, dinner.id, rev(1))), t, 'second delete returns the same tombstone');
     const c = expectErr(backend.updateEvent(tokens.sam, dinner.id, { title: 'Still on?' }, rev(1)), 'conflict');
     assert.ok((c.current as { deletedAt?: string }).deletedAt);
-    const restored = expectOk(backend.updateEvent(tokens.sam, dinner.id, { title: 'Back on' }, rev(2)));
+    const atTombstone = expectErr(backend.updateEvent(tokens.sam, dinner.id, { title: 'Back on' }, rev(2)), 'conflict');
+    assert.equal(atTombstone.reason, 'event_deleted', 'an update at the tombstone revision no longer revives it');
+    assert.ok(backend.inspect.event(dinner.id)?.deletedAt);
+    expectErr(backend.restoreEvent(tokens.sam, dinner.id, rev(1)), 'conflict');
+    expectErr(backend.restoreEvent(tokens.outsider, dinner.id, rev(2)), 'unauthorized');
+    const restored = expectOk(backend.restoreEvent(tokens.sam, dinner.id, rev(2)));
+    assert.equal(restored.id, dinner.id);
     assert.equal(restored.deletedAt, undefined);
     assert.equal(restored.revision, 3);
+    assert.equal(expectErr(backend.restoreEvent(tokens.sam, dinner.id, rev(3)), 'conflict').reason, 'not_deleted');
+    assert.equal(expectOk(backend.updateEvent(tokens.sam, dinner.id, { title: 'Back on' }, rev(3))).revision, 4);
   });
 });
 

@@ -11,6 +11,12 @@
 //    optimistic event and the operation replays on reconnect.
 //  * Conflicts (revision mismatch) become ConflictRecords and are never resolved
 //    silently. Other permanent failures become RejectedOperations.
+//  * Contract v0.2 rules (repository.ts): online writes return the server's
+//    result; offline single writes are optimistic and queued; applyBatch,
+//    pullChanges, resolveConflict, updateCalendar and restoreEvent need the server
+//    and return `offline`; an update of a tombstone is a conflict (restore is
+//    explicit); `null` clears optional fields; rejected optimistic creates are
+//    retracted with a tombstone.
 //  * Ordering is the queue sequence and the server's change cursor; client and
 //    server clocks are never used for ordering.
 import { err, ok, parseCalendar, parseCalendarEvent, parseEventDraft } from '@synclife/contracts';
@@ -18,6 +24,7 @@ import type {
   BatchResult,
   Calendar,
   CalendarEvent,
+  CalendarPatch,
   CalendarId,
   ChangeCursor,
   ChangeSet,
@@ -33,7 +40,8 @@ import type {
   Instant,
   Member,
   OperationId,
-  RepositoryAdapter,
+  RejectedOperation,
+  RepositoryAdapterV2,
   Result,
   RevisionedWriteMeta,
   Session,
@@ -43,7 +51,7 @@ import type {
   WriteBatch,
   WriteMeta,
 } from '@synclife/contracts';
-import { eventSortKey, materializeCreate, materializeDelete, materializeUpdate, overlapsWindow, redactTombstone } from '../events';
+import { eventSortKey, materializeCreate, materializeDelete, materializeRestore, materializeUpdate, overlapsWindow, redactTombstone } from '../events';
 import type { WriteContext } from '../events';
 import { clone, isPlainObject, isUuid, randomUuid, stableStringify, systemClock } from '../util';
 import {
@@ -52,6 +60,7 @@ import {
   decodePatch,
   invalid,
   isCursor,
+  parseCalendarPatch,
   parseEventId,
   parseEventQuery,
   parseRevisionedMeta,
@@ -81,18 +90,12 @@ export interface SyncClientOptions {
   clearOnRevocation?: boolean;
 }
 
-export type QueuedOperationKind = 'create' | 'update' | 'delete' | 'batch';
+export type QueuedOperationKind = RejectedOperation['kind'];
 
-/** A queued write the server permanently refused during background replay (not a conflict). */
-export interface RejectedOperation {
-  operationId: OperationId;
-  kind: QueuedOperationKind;
-  eventIds: EventId[];
-  error: Omit<ContractError, 'current'>;
-  rejectedAt: Instant;
-}
+/** v0.2: the contract's RejectedOperation (re-exported for v0.1 callers of this package). */
+export type { RejectedOperation };
 
-export interface SyncClient extends RepositoryAdapter {
+export interface SyncClient extends RepositoryAdapterV2 {
   /** Loads the cache and, when online, syncs. Safe to call more than once. */
   start(): Promise<Result<SyncState>>;
   /** Replays queued writes in order, then pulls authoritative changes (including deletes). */
@@ -136,6 +139,8 @@ type QueuedOp = QueuedBase &
     | { kind: 'create'; draft: EventDraft }
     | { kind: 'update'; id: EventId; patch: WirePatch; expectedRevision: number }
     | { kind: 'delete'; id: EventId; expectedRevision: number }
+    /** Revive a tombstone; with `patch` (conflict resolution) it is sent as an atomic restore + update batch. */
+    | { kind: 'restore'; id: EventId; expectedRevision: number; patch?: WirePatch; batchId?: string }
     | { kind: 'batch'; batch: WireBatch }
   );
 
@@ -146,16 +151,27 @@ interface StoredConflict {
   eventId: EventId;
   local: LocalIntent;
   remote: CalendarEvent;
+  /** The last server-confirmed version the local change started from, when known. */
+  base?: CalendarEvent;
   detectedAt: Instant;
 }
+
+type AuthProblem = NonNullable<SyncState['authProblem']>;
 
 const freshMeta = (): Meta => ({ v: 1, userId: null, householdId: null, cursor: null, seq: 0 });
 const RECENT_LIMIT = 200;
 const TIMING_KEYS = ['timing', 'start', 'end', 'startDate', 'endDate'];
 
-const authReason = (e: ContractError): string | null =>
-  e.code === 'unauthorized' ? (e.issues?.find((i) => i.path === 'auth')?.message ?? null) : null;
-const isInvalidCursor = (e: ContractError): boolean => e.code === 'invalid' && !!e.issues?.some((i) => i.path === 'cursor');
+const AUTH_REASONS = new Set(['invalid_token', 'membership_revoked', 'household_not_paired', 'not_a_member']);
+const authReason = (e: ContractError): string | null => {
+  if (e.code !== 'unauthorized') return null;
+  const r = e.reason ?? e.issues?.find((i) => i.path === 'auth')?.message ?? null;
+  return r && AUTH_REASONS.has(r) ? r : null;
+};
+const toAuthProblem = (reason: string | null): AuthProblem | null =>
+  reason === 'invalid_token' || reason === 'membership_revoked' ? reason : reason === 'household_not_paired' || reason === 'not_a_member' ? 'household_not_paired' : null;
+const isInvalidCursor = (e: ContractError): boolean => e.code === 'invalid' && (e.reason === 'invalid_cursor' || !!e.issues?.some((i) => i.path === 'cursor'));
+const MAX_PAGES = 10_000;
 const unreadable = (): Result<never> => err('unknown', 'The server sent data this app cannot read');
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -167,6 +183,8 @@ function requestOf(op: QueuedOp): unknown {
       return { kind: 'update', id: op.id, patch: op.patch, expectedRevision: op.expectedRevision };
     case 'delete':
       return { kind: 'delete', id: op.id, expectedRevision: op.expectedRevision };
+    case 'restore':
+      return op.patch ? { kind: 'restore', id: op.id, expectedRevision: op.expectedRevision, patch: op.patch } : { kind: 'restore', id: op.id, expectedRevision: op.expectedRevision };
     case 'batch':
       return { kind: 'batch', batch: op.batch };
   }
@@ -178,16 +196,20 @@ function eventIdsOf(op: QueuedOp): EventId[] {
       return [op.draft.id];
     case 'update':
     case 'delete':
+    case 'restore':
       return [op.id];
     case 'batch':
       return [...new Set(op.batch.operations.map((o) => (o.op === 'create' ? o.draft.id : o.id)))];
   }
 }
 
-function intentOf(op: Exclude<QueuedOp, { kind: 'batch' }>): LocalIntent {
+/** The user's intent behind a single-event operation (a restore with a patch is "keep my edit"). Null: not representable. */
+function intentOf(op: QueuedOp): LocalIntent | null {
   if (op.kind === 'create') return { kind: 'create', draft: op.draft };
   if (op.kind === 'update') return { kind: 'update', patch: op.patch };
-  return { kind: 'delete' };
+  if (op.kind === 'delete') return { kind: 'delete' };
+  if (op.kind === 'restore' && op.patch) return { kind: 'update', patch: op.patch };
+  return null;
 }
 
 function mergePatch(base: WirePatch, next: WirePatch): WirePatch {
@@ -199,6 +221,7 @@ function mergePatch(base: WirePatch, next: WirePatch): WirePatch {
 /** Folds a later queued operation on the same event into a conflict's local intent. */
 function foldIntent(intent: LocalIntent, op: QueuedOp): LocalIntent {
   if (op.kind === 'delete') return { kind: 'delete' };
+  if (op.kind === 'restore' && op.patch) return foldIntent(intent, { ...op, kind: 'update', patch: op.patch });
   if (op.kind !== 'update') return intent;
   if (intent.kind === 'update') return { kind: 'update', patch: mergePatch(intent.patch, op.patch) };
   if (intent.kind === 'delete') return { kind: 'update', patch: op.patch };
@@ -210,6 +233,17 @@ function foldIntent(intent: LocalIntent, op: QueuedOp): LocalIntent {
   }
   const parsed = parseEventDraft(draft);
   return parsed.ok ? { kind: 'create', draft: parsed.value } : intent;
+}
+
+/** The atomic restore + update a "keep my edit" resolution sends for a tombstoned event. */
+function restoreBatch(op: Extract<QueuedOp, { kind: 'restore' }>): WireBatch {
+  return {
+    batchId: op.batchId!,
+    operations: [
+      { op: 'restore', id: op.id, expectedRevision: op.expectedRevision },
+      { op: 'update', id: op.id, patch: op.patch!, expectedRevision: op.expectedRevision + 1 },
+    ],
+  };
 }
 
 /** Turns a conflicting create's draft into a full-replacement patch against the remote event. */
@@ -251,6 +285,17 @@ function parseQueuedOp(value: unknown): QueuedOp | null {
     }
     case 'delete':
       return isUuid(value.id) && revOk ? { ...base, kind: 'delete', id: value.id, expectedRevision: rev as number } : null;
+    case 'restore': {
+      if (!isUuid(value.id) || !revOk) return null;
+      const op: QueuedOp = { ...base, kind: 'restore', id: value.id, expectedRevision: rev as number };
+      if (value.patch !== undefined) {
+        const p = checkPatchShape(value.patch);
+        if (!p.ok || !isUuid(value.batchId)) return null;
+        op.patch = p.value;
+        op.batchId = value.batchId;
+      }
+      return op;
+    }
     case 'batch': {
       const b = parseWriteBatch(value.batch);
       return b.ok ? { ...base, kind: 'batch', batch: b.value } : null;
@@ -308,6 +353,8 @@ class SyncClientImpl implements SyncClient {
   private sessionVerified = false;
   private connectionLost = false;
   private lastError: ContractError | null = null;
+  /** v0.2 SyncState.authProblem; survives the cache wipe that `membership_revoked` triggers. */
+  private authProblem: AuthProblem | null = null;
   private flushing: Promise<void> | null = null;
   private flushAgain = false;
   private syncing: Promise<Result<SyncState>> | null = null;
@@ -396,6 +443,7 @@ class SyncClientImpl implements SyncClient {
   async clear(): Promise<void> {
     this.epoch += 1;
     this.resetMemory();
+    this.authProblem = null;
     this.loaded = Promise.resolve();
     const run = this.io.then(async () => {
       for (const key of await this.store.keys(this.prefix)) await this.store.delete(key);
@@ -493,8 +541,10 @@ class SyncClientImpl implements SyncClient {
       status: this.status(),
       pendingOperations: this.queue.length,
       conflicts: this.conflicts.map((c) => this.toRecord(c)),
+      rejected: clone(this.rejected),
     };
     if (this.meta.lastSyncedAt) state.lastSyncedAt = this.meta.lastSyncedAt;
+    if (this.authProblem) state.authProblem = this.authProblem;
     return state;
   }
 
@@ -511,6 +561,7 @@ class SyncClientImpl implements SyncClient {
     await this.ensureLoaded();
     this.rejected = this.rejected.filter((r) => r.operationId !== operationId);
     await this.write('rejected', this.rejected);
+    this.emitState();
   }
 
   getLastError(): ContractError | null {
@@ -531,7 +582,7 @@ class SyncClientImpl implements SyncClient {
     const perm = this.checkWrite(d.value.calendarId);
     if (!perm.ok) return perm;
     const existing = this.view(d.value.id);
-    if (existing) return err('conflict', 'An event with this ID already exists', { current: clone(existing) });
+    if (existing) return this.localConflict(m.value.operationId, { kind: 'create', draft: d.value }, existing, 'An event with this ID already exists', 'id_in_use');
     const local = materializeCreate(d.value, this.ctx());
     if (!local.ok) return local;
     return this.submit({ ...this.base(m.value.operationId), kind: 'create', draft: d.value }) as Promise<Result<CalendarEvent>>;
@@ -553,7 +604,9 @@ class SyncClientImpl implements SyncClient {
     if (!current) return err('not_found', 'Event not found');
     const perm = this.checkWrite(current.calendarId);
     if (!perm.ok) return perm;
-    if (current.revision !== m.value.expectedRevision) return err('conflict', 'This event has changed since you opened it', { current: clone(current) });
+    const intent: LocalIntent = { kind: 'update', patch: p.value };
+    if (current.deletedAt) return this.localConflict(m.value.operationId, intent, current, 'This event was deleted; restore it first', 'event_deleted');
+    if (current.revision !== m.value.expectedRevision) return this.localConflict(m.value.operationId, intent, current, 'This event has changed since you opened it');
     const local = materializeUpdate(current, p.value, this.ctx());
     if (!local.ok) return local;
     return this.submit({ ...this.base(m.value.operationId), kind: 'update', id: i.value, patch: p.value, expectedRevision: m.value.expectedRevision }) as Promise<
@@ -575,7 +628,7 @@ class SyncClientImpl implements SyncClient {
     const perm = this.checkWrite(current.calendarId);
     if (!perm.ok) return perm;
     if (current.deletedAt) return ok(clone(current));
-    if (current.revision !== m.value.expectedRevision) return err('conflict', 'This event has changed since you opened it', { current: clone(current) });
+    if (current.revision !== m.value.expectedRevision) return this.localConflict(m.value.operationId, { kind: 'delete' }, current, 'This event has changed since you opened it');
     return this.submit({ ...this.base(m.value.operationId), kind: 'delete', id: i.value, expectedRevision: m.value.expectedRevision }) as Promise<
       Result<CalendarEvent>
     >;
@@ -586,10 +639,17 @@ class SyncClientImpl implements SyncClient {
     if (!m.ok) return m;
     const b = parseWriteBatch(batch);
     if (!b.ok) return b;
+    await this.ensureLoaded();
+    if (!this.transport.isOnline()) return this.offline(); // v0.2: batches need the server to check them whole
     const ready = await this.ready();
     if (!ready.ok) return ready;
-    const dup = this.duplicate(m.value.operationId, { kind: 'batch', batch: b.value });
-    if (dup) return (await dup) as Result<BatchResult>;
+    const fingerprint = stableStringify({ kind: 'batch', batch: b.value });
+    const recent = this.recent.get(m.value.operationId);
+    if (recent) {
+      return recent.fingerprint === fingerprint
+        ? (clone(recent.result) as Result<BatchResult>)
+        : invalid('This operation ID was already used for a different request', [{ path: 'operationId', message: 'Reused' }], 'operation_id_reused');
+    }
     // Local dry run against the visible state: permissions, revisions and validity, all or nothing.
     const staged = new Map<EventId, CalendarEvent>();
     const get = (eid: EventId) => staged.get(eid) ?? this.view(eid);
@@ -602,7 +662,100 @@ class SyncClientImpl implements SyncClient {
       }
       staged.set(r.value.id, r.value);
     }
-    return this.submit({ ...this.base(m.value.operationId), kind: 'batch', batch: b.value }) as Promise<Result<BatchResult>>;
+    // Earlier queued writes go first, so the server sees them in call order.
+    await this.flush();
+    if (this.queue.length > 0) return err('offline', 'Earlier changes on this device have not been sent yet');
+    const epoch = this.epoch;
+    const res = await this.call(() => this.transport.call('applyBatch', b.value, { operationId: m.value.operationId }));
+    if (epoch !== this.epoch) return err('unknown', 'Sync was reset');
+    if (!res.ok) {
+      if (res.error.code === 'offline' || res.error.code === 'unknown' || authReason(res.error)) return this.handleFailure(res.error);
+      this.recent.set(m.value.operationId, { fingerprint, result: clone(res) });
+      return res; // conflicts are not recorded: the caller re-plans the batch
+    }
+    const v = res.value;
+    if (!isPlainObject(v) || v.batchId !== b.value.batchId || !Array.isArray(v.events)) return unreadable();
+    const events: CalendarEvent[] = [];
+    for (const raw of v.events as unknown[]) {
+      const e = this.validateEvent(raw);
+      if (!e) return unreadable();
+      events.push(e);
+    }
+    for (const e of events) this.applyServerEvent(e);
+    this.rebuildOverlay();
+    const result: Result<BatchResult> = ok({ batchId: b.value.batchId, events });
+    this.recent.set(m.value.operationId, { fingerprint, result: clone(result) });
+    this.emitChanges(events.map((e) => e.id));
+    this.emitState();
+    return clone(result);
+  }
+
+  async restoreEvent(id: EventId, meta: RevisionedWriteMeta): Promise<Result<CalendarEvent>> {
+    const i = parseEventId(id);
+    if (!i.ok) return i;
+    const m = parseRevisionedMeta(meta);
+    if (!m.ok) return m;
+    await this.ensureLoaded();
+    if (!this.transport.isOnline()) return this.offline();
+    const ready = await this.ready();
+    if (!ready.ok) return ready;
+    const dup = this.duplicate(m.value.operationId, { kind: 'restore', id: i.value, expectedRevision: m.value.expectedRevision });
+    if (dup) return (await dup) as Result<CalendarEvent>;
+    const current = this.view(i.value);
+    if (!current) return err('not_found', 'Event not found');
+    const perm = this.checkWrite(current.calendarId);
+    if (!perm.ok) return perm;
+    if (!current.deletedAt) return err('conflict', 'This event is not deleted', { current: clone(current), reason: 'not_deleted' });
+    if (current.revision !== m.value.expectedRevision) return err('conflict', 'This event has changed since you opened it', { current: clone(current), reason: 'revision_mismatch' });
+    return this.submit({ ...this.base(m.value.operationId), kind: 'restore', id: i.value, expectedRevision: m.value.expectedRevision }) as Promise<Result<CalendarEvent>>;
+  }
+
+  async updateCalendar(id: CalendarId, patch: CalendarPatch, meta: RevisionedWriteMeta): Promise<Result<Calendar>> {
+    if (!isUuid(id)) return invalid('Calendar id must be a UUID', [{ path: 'id', message: 'Expected UUID' }]);
+    const p = parseCalendarPatch(patch);
+    if (!p.ok) return p;
+    const m = parseRevisionedMeta(meta);
+    if (!m.ok) return m;
+    await this.ensureLoaded();
+    if (!this.transport.isOnline()) return this.offline();
+    const ready = await this.ready();
+    if (!ready.ok) return ready;
+    const fingerprint = stableStringify({ kind: 'calendar', id, patch: p.value, expectedRevision: m.value.expectedRevision });
+    const recent = this.recent.get(m.value.operationId);
+    if (recent) {
+      return recent.fingerprint === fingerprint
+        ? (clone(recent.result) as Result<Calendar>)
+        : invalid('This operation ID was already used for a different request', [{ path: 'operationId', message: 'Reused' }], 'operation_id_reused');
+    }
+    const cal = this.calendars.get(id);
+    if (!cal) return err('unauthorized', 'You do not have permission to change this calendar', { reason: 'forbidden' });
+    if (cal.kind === 'work' && cal.ownerId !== this.session?.userId) return err('unauthorized', 'Only the owner can rename this work calendar', { reason: 'forbidden' });
+    if (cal.revision !== m.value.expectedRevision) return err('conflict', 'This calendar has changed since you opened it', { current: clone(cal), reason: 'revision_mismatch' });
+    const epoch = this.epoch;
+    const res = await this.call(() => this.transport.call('updateCalendar', id, p.value, m.value));
+    if (epoch !== this.epoch) return err('unknown', 'Sync was reset');
+    if (!res.ok) {
+      if (res.error.code === 'offline' || res.error.code === 'unknown' || authReason(res.error)) return this.handleFailure(res.error);
+      if (res.error.code === 'conflict') {
+        const current = parseCalendar(res.error.current);
+        if (current.ok && current.value.householdId === this.session?.householdId) {
+          this.calendars.set(current.value.id, current.value);
+          void this.write('calendars', [...this.calendars.values()]);
+          this.emitChanges([], true);
+        }
+      }
+      this.recent.set(m.value.operationId, { fingerprint, result: clone(res) });
+      return res;
+    }
+    const c = parseCalendar(res.value);
+    if (!c.ok || c.value.id !== id || c.value.householdId !== this.session?.householdId) return unreadable();
+    this.calendars.set(id, c.value);
+    void this.write('calendars', [...this.calendars.values()]);
+    const result: Result<Calendar> = ok(c.value);
+    this.recent.set(m.value.operationId, { fingerprint, result: clone(result) });
+    this.emitChanges([], true);
+    this.emitState();
+    return ok(clone(c.value));
   }
 
   async resolveConflict(operationId: OperationId, resolution: ConflictResolution): Promise<Result<CalendarEvent>> {
@@ -623,13 +776,15 @@ class SyncClientImpl implements SyncClient {
       const visible = this.view(conflict.eventId);
       return ok(clone(visible ?? remote));
     }
+    // v0.2: writing a resolution needs the server (it must be checked against the current version).
+    if (!this.transport.isOnline()) return this.offline();
 
-    let op: QueuedOp;
-    const base = this.base(this.newOperationId());
+    let patch: WirePatch | null = null;
+    let deleteIt = false;
     if ('merged' in resolution && Object.keys(resolution).length === 1) {
       const p = checkPatchShape(resolution.merged);
       if (!p.ok) return p;
-      op = { ...base, kind: 'update', id: conflict.eventId, patch: p.value, expectedRevision: remote.revision };
+      patch = p.value;
     } else if ('choose' in resolution && resolution.choose === 'local' && Object.keys(resolution).length === 1) {
       const local = conflict.local;
       if (local.kind === 'delete') {
@@ -639,12 +794,12 @@ class SyncClientImpl implements SyncClient {
           this.emitState();
           return ok(clone(remote));
         }
-        op = { ...base, kind: 'delete', id: conflict.eventId, expectedRevision: remote.revision };
+        deleteIt = true;
       } else if (local.kind === 'update') {
-        op = { ...base, kind: 'update', id: conflict.eventId, patch: local.patch, expectedRevision: remote.revision };
+        patch = local.patch;
       } else {
         if (local.draft.calendarId !== remote.calendarId) return invalid('The conflicting event is in a different calendar; choose remote or merge');
-        op = { ...base, kind: 'update', id: conflict.eventId, patch: draftToPatch(local.draft, remote), expectedRevision: remote.revision };
+        patch = draftToPatch(local.draft, remote);
       }
     } else {
       return invalid('Resolution must be { choose: "local" }, { choose: "remote" } or { merged: patch }');
@@ -654,9 +809,21 @@ class SyncClientImpl implements SyncClient {
     if (!ready.ok) return ready;
     const perm = this.checkWrite(remote.calendarId);
     if (!perm.ok) return perm;
-    if (op.kind === 'update') {
-      const check = materializeUpdate(remote, op.patch, this.ctx());
+    const base = this.base(this.newOperationId());
+    let op: QueuedOp;
+    if (deleteIt) {
+      op = { ...base, kind: 'delete', id: conflict.eventId, expectedRevision: remote.revision };
+    } else if (remote.deletedAt) {
+      // "Keep my edit" after the partner deleted: restore, then apply the edit, atomically (v0.2: restore is explicit).
+      const revived = materializeRestore(remote, this.ctx());
+      if (!revived.ok) return revived;
+      const check = materializeUpdate(revived.value, patch!, this.ctx());
       if (!check.ok) return check;
+      op = { ...base, kind: 'restore', id: conflict.eventId, expectedRevision: remote.revision, patch: patch!, batchId: this.newOperationId() };
+    } else {
+      const check = materializeUpdate(remote, patch!, this.ctx());
+      if (!check.ok) return check;
+      op = { ...base, kind: 'update', id: conflict.eventId, patch: patch!, expectedRevision: remote.revision };
     }
     await removeRecord();
     return this.submit(op) as Promise<Result<CalendarEvent>>;
@@ -790,6 +957,11 @@ class SyncClientImpl implements SyncClient {
         return this.transport.call('updateEvent', op.id, op.patch, { ...meta, expectedRevision: op.expectedRevision });
       case 'delete':
         return this.transport.call('deleteEvent', op.id, { ...meta, expectedRevision: op.expectedRevision });
+      case 'restore':
+        if (!op.patch) return this.transport.call('restoreEvent', op.id, { ...meta, expectedRevision: op.expectedRevision });
+        return this.transport
+          .call('applyBatch', restoreBatch(op), meta)
+          .then((r) => (r.ok && isPlainObject(r.value) && Array.isArray(r.value.events) ? ok(r.value.events[r.value.events.length - 1]) : r));
       case 'batch':
         return this.transport.call('applyBatch', op.batch, meta);
     }
@@ -826,7 +998,9 @@ class SyncClientImpl implements SyncClient {
   }
 
   private recordConflict(op: QueuedOp, e: ContractError): void {
-    if (op.kind === 'batch') {
+    const intent = intentOf(op);
+    if (op.kind === 'batch' || !intent) {
+      // Batches are re-planned by the caller; a plain restore has no ConflictRecord form (see sync-003).
       this.rejectOp(op, e);
       return;
     }
@@ -836,12 +1010,15 @@ class SyncClientImpl implements SyncClient {
       this.rejectOp(op, e);
       return;
     }
+    const base = this.server.get(eventId);
     this.applyServerEvent(current);
-    let local = intentOf(op);
+    let local = intent;
     const followers = this.queue.slice(1).filter((q) => q.kind !== 'batch' && eventIdsOf(q)[0] === eventId);
     for (const f of followers) local = foldIntent(local, f);
     this.queue = this.queue.filter((q) => q !== op && !followers.includes(q));
-    this.conflicts.push({ operationId: op.operationId, eventId, local, remote: current, detectedAt: this.clock() });
+    const record: StoredConflict = { operationId: op.operationId, eventId, local, remote: current, detectedAt: this.clock() };
+    if (base && base.revision < current.revision && !base.deletedAt) record.base = clone(base);
+    this.conflicts.push(record);
     void this.write('queue', this.queue);
     void this.write('conflicts', this.conflicts);
     this.rebuildOverlay();
@@ -855,20 +1032,39 @@ class SyncClientImpl implements SyncClient {
   }
 
   private rejectOp(op: QueuedOp, e: ContractError): void {
+    const ids = eventIdsOf(op);
+    const before = new Map(ids.map((id) => [id, this.view(id)] as const));
     this.queue = this.queue.filter((q) => q !== op);
     void this.write('queue', this.queue);
     this.rebuildOverlay();
+    // An optimistic create that never existed on the server is retracted with a tombstone (v0.2 rule 3).
+    const retractions: CalendarEvent[] = [];
+    for (const [id, was] of before) {
+      if (was && !was.deletedAt && !this.view(id)) {
+        const now = this.clock();
+        retractions.push({ ...clone(was), revision: was.revision + 1, updatedAt: now, deletedAt: now });
+      }
+    }
     this.remember(op, { ok: false, error: e });
     if (this.awaiting.has(op.operationId)) {
       this.outcomes.set(op.operationId, { ok: false, error: e });
     } else {
       const error: Omit<ContractError, 'current'> = { code: e.code, message: e.message };
       if (e.issues) error.issues = e.issues;
-      this.rejected.push({ operationId: op.operationId, kind: op.kind, eventIds: eventIdsOf(op), error, rejectedAt: this.clock() });
+      if (e.reason) error.reason = e.reason;
+      this.rejected.push({ operationId: op.operationId, kind: op.kind, eventIds: ids, error, rejectedAt: this.clock() });
       void this.write('rejected', this.rejected);
     }
-    this.emitChanges(eventIdsOf(op));
+    this.emitChanges(ids, false, retractions);
     this.emitState();
+  }
+
+  /** A conflict detected against the local view (stale caller, tombstone, duplicate ID): recorded like a server conflict (v0.2 rule 1). */
+  private localConflict(operationId: OperationId, local: LocalIntent, current: CalendarEvent, message: string, reason = 'revision_mismatch'): Result<never> {
+    this.conflicts.push({ operationId, eventId: current.id, local, remote: clone(current), detectedAt: this.clock() });
+    void this.write('conflicts', this.conflicts);
+    this.emitState();
+    return err('conflict', message, { current: clone(current), reason });
   }
 
   private remember(op: QueuedOp, result: Result<unknown>): void {
@@ -912,7 +1108,10 @@ class SyncClientImpl implements SyncClient {
       if (!perm.ok) return perm;
     }
     if (op.op === 'delete' && current.deletedAt) return ok(current);
-    if (strict && current.revision !== op.expectedRevision) return err('conflict', 'This event has changed since you opened it', { current: clone(current) });
+    if (op.op === 'restore' && !current.deletedAt) return err('conflict', 'This event is not deleted', { current: clone(current), reason: 'not_deleted' });
+    if (op.op === 'update' && current.deletedAt) return err('conflict', 'This event was deleted; restore it first', { current: clone(current), reason: 'event_deleted' });
+    if (strict && current.revision !== op.expectedRevision) return err('conflict', 'This event has changed since you opened it', { current: clone(current), reason: 'revision_mismatch' });
+    if (op.op === 'restore') return materializeRestore(current, ctx);
     return op.op === 'update' ? materializeUpdate(current, op.patch, ctx) : ok(materializeDelete(current, ctx));
   }
 
@@ -929,7 +1128,11 @@ class SyncClientImpl implements SyncClient {
               ? [{ op: 'create', draft: op.draft }]
               : op.kind === 'update'
                 ? [{ op: 'update', id: op.id, patch: op.patch, expectedRevision: op.expectedRevision }]
-                : [{ op: 'delete', id: op.id, expectedRevision: op.expectedRevision }];
+                : op.kind === 'restore'
+                  ? op.patch
+                    ? restoreBatch(op).operations
+                    : [{ op: 'restore', id: op.id, expectedRevision: op.expectedRevision }]
+                  : [{ op: 'delete', id: op.id, expectedRevision: op.expectedRevision }];
         const staged = new Map<EventId, CalendarEvent>();
         const stagedGet = (id: EventId) => staged.get(id) ?? get(id);
         let applied = true;
@@ -966,6 +1169,7 @@ class SyncClientImpl implements SyncClient {
 
   private validateChangeSet(value: unknown): Result<ChangeSet> {
     if (!isPlainObject(value) || typeof value.cursor !== 'string' || !Array.isArray(value.events) || !Array.isArray(value.calendars)) return unreadable();
+    if (value.hasMore !== undefined && typeof value.hasMore !== 'boolean') return unreadable();
     const events: CalendarEvent[] = [];
     for (const raw of value.events as unknown[]) {
       const e = this.validateEvent(raw);
@@ -978,13 +1182,17 @@ class SyncClientImpl implements SyncClient {
       if (!c.ok || c.value.householdId !== this.session?.householdId) return unreadable();
       calendars.push(c.value);
     }
-    return ok({ cursor: value.cursor, events, calendars });
+    const set: ChangeSet = { cursor: value.cursor, events, calendars };
+    if (value.hasMore === true) set.hasMore = true;
+    return ok(set);
   }
 
   private toRecord(c: StoredConflict): ConflictRecord {
     const local: ConflictRecord['local'] =
       c.local.kind === 'update' ? { kind: 'update', patch: decodePatch(c.local.patch) } : c.local.kind === 'create' ? { kind: 'create', draft: clone(c.local.draft) } : { kind: 'delete' };
-    return { operationId: c.operationId, eventId: c.eventId, local, remote: clone(c.remote), detectedAt: c.detectedAt };
+    const record: ConflictRecord = { operationId: c.operationId, eventId: c.eventId, local, remote: clone(c.remote), detectedAt: c.detectedAt };
+    if (c.base) record.base = clone(c.base);
+    return record;
   }
 
   private status(): ConnectionStatus {
@@ -1006,9 +1214,10 @@ class SyncClientImpl implements SyncClient {
     }
   }
 
-  private emitChanges(ids: EventId[], calendarsChanged = false): void {
+  private emitChanges(ids: EventId[], calendarsChanged = false, extra: CalendarEvent[] = []): void {
     if (this.changeListeners.size === 0 || (ids.length === 0 && !calendarsChanged)) return;
-    const events = [...new Set(ids)].map((id) => this.view(id)).filter((e): e is CalendarEvent => !!e);
+    const replaced = new Map(extra.map((e) => [e.id, e]));
+    const events = [...new Set(ids)].map((id) => replaced.get(id) ?? this.view(id)).filter((e): e is CalendarEvent => !!e);
     const set: ChangeSet = { cursor: this.meta.cursor ?? '', events, calendars: calendarsChanged ? [...this.calendars.values()] : [] };
     for (const l of [...this.changeListeners]) {
       try {
@@ -1033,6 +1242,7 @@ class SyncClientImpl implements SyncClient {
       if (r.ok) {
         this.connectionLost = false;
         this.lastError = null;
+        this.authProblem = null;
       }
       return r;
     } finally {
@@ -1049,7 +1259,10 @@ class SyncClientImpl implements SyncClient {
   private async handleFailure(e: ContractError): Promise<Result<never>> {
     if (e.code === 'offline') this.connectionLost = true;
     else this.lastError = e;
-    if (authReason(e) === 'membership_revoked' && this.clearOnRevocation) await this.clear();
+    const reason = authReason(e);
+    if (reason === 'membership_revoked' && this.clearOnRevocation) await this.clear();
+    const problem = toAuthProblem(reason);
+    if (problem) this.authProblem = problem;
     this.emitState();
     return { ok: false, error: e };
   }
@@ -1074,6 +1287,8 @@ class SyncClientImpl implements SyncClient {
     await this.flush();
     let p = await this.pullChanges(this.meta.cursor);
     if (!p.ok && isInvalidCursor(p.error)) p = await this.pullChanges(null);
+    // v0.2 paging: keep pulling from the stored cursor until the server has nothing more.
+    for (let pages = 1; p.ok && p.value.hasMore && pages < MAX_PAGES; pages++) p = await this.pullChanges(this.meta.cursor);
     if (!p.ok) return p;
     await this.io; // the cache is durable before sync() reports success
     return ok(this.getSyncState());
@@ -1186,7 +1401,10 @@ class SyncClientImpl implements SyncClient {
         const remote = parseCalendarEvent(raw.remote);
         const local = parseIntent(raw.local);
         if (remote.ok && local && remote.value.householdId === meta.householdId) {
-          conflicts.push({ operationId: raw.operationId, eventId: raw.eventId, local, remote: remote.value, detectedAt: raw.detectedAt });
+          const record: StoredConflict = { operationId: raw.operationId, eventId: raw.eventId, local, remote: remote.value, detectedAt: raw.detectedAt };
+          const base = raw.base === undefined ? null : parseCalendarEvent(raw.base);
+          if (base?.ok && base.value.id === raw.eventId) record.base = base.value;
+          conflicts.push(record);
         }
       }
     }

@@ -96,9 +96,11 @@ describe('writes', () => {
     assert.deepEqual(backend.inspect.event(d.id), created);
     const updated = expectOk(await client.updateEvent(d.id, { title: 'Renamed', location: 'Park' }, rev(1)));
     assert.equal(updated.revision, 2);
-    const cleared = expectOk(await client.updateEvent(d.id, { location: undefined }, rev(2)));
-    assert.ok(!('location' in cleared), 'undefined clears an optional field (sent as null)');
-    const tomb = expectOk(await client.deleteEvent(d.id, rev(3)));
+    const kept = expectOk(await client.updateEvent(d.id, { title: 'Renamed again', location: undefined }, rev(2)));
+    assert.equal(kept.location, 'Park', 'v0.2: undefined leaves a field unchanged');
+    const cleared = expectOk(await client.updateEvent(d.id, { location: null }, rev(3)));
+    assert.ok(!('location' in cleared), 'v0.2: null clears an optional field');
+    const tomb = expectOk(await client.deleteEvent(d.id, rev(4)));
     assert.ok(tomb.deletedAt);
     assert.equal(client.getSyncState().pendingOperations, 0);
   });
@@ -395,34 +397,33 @@ describe('batches through the client', () => {
     assert.equal(backend.inspect.event(EVENTS.samNight.id)?.notes, 'Swap?');
   });
 
-  test('a queued batch that conflicts on replay is rejected whole and the view reverts', async () => {
+  test('v0.2: applyBatch needs the server: offline returns offline and queues nothing; an online conflict is returned, not recorded', async () => {
     const { backend } = setup();
     const phone = clientFor(backend, IDS.sam);
     const laptop = clientFor(backend, IDS.sam);
     await phone.client.start();
     await laptop.client.start();
-    phone.transport.setOnline(false);
     const d = draft(IDS.samWork, { title: 'Imported early' });
-    expectOk(
-      await phone.client.applyBatch(
-        { batchId: uuid(), operations: [{ op: 'create', draft: d }, { op: 'update', id: EVENTS.samEarly.id, patch: { title: 'Early (import)' }, expectedRevision: 1 }] },
-        op(),
-      ),
-    );
-    assert.ok((await visible(phone.client)).has(d.id));
+    const batch = { batchId: uuid(), operations: [{ op: 'create' as const, draft: d }, { op: 'update' as const, id: EVENTS.samEarly.id, patch: { title: 'Early (import)' }, expectedRevision: 1 }] };
+    phone.transport.setOnline(false);
+    expectErr(await phone.client.applyBatch(batch, op()), 'offline');
+    assert.equal(phone.client.getSyncState().pendingOperations, 0);
+    assert.ok(!(await visible(phone.client)).has(d.id));
     expectOk(await laptop.client.updateEvent(EVENTS.samEarly.id, { title: 'Early (laptop)' }, rev(1)));
     phone.transport.setOnline(true);
     await phone.client.whenIdle();
-    const rejected = phone.client.getRejectedOperations();
-    assert.equal(rejected.length, 1);
-    assert.equal(rejected[0]!.kind, 'batch');
-    assert.equal(rejected[0]!.error.code, 'conflict');
+    const meta = op();
+    const e = expectErr(await phone.client.applyBatch(batch, meta), 'conflict');
+    assert.equal(e.issues?.[0]?.path, 'operations.1');
+    assert.equal(phone.client.getSyncState().conflicts.length, 0, 'batch conflicts are not recorded');
+    assert.equal(phone.client.getSyncState().rejected?.length, 0);
     assert.equal(backend.inspect.event(d.id), undefined, 'no partial batch on the server');
-    const view = await visible(phone.client);
-    assert.ok(!view.has(d.id));
-    assert.equal(view.get(EVENTS.samEarly.id)?.title, 'Early (laptop)');
-    await phone.client.dismissRejected(rejected[0]!.operationId);
-    assert.equal(phone.client.getRejectedOperations().length, 0);
+    // The caller re-plans with the current revision; a retry with the same operation ID returns the same outcome.
+    expectErr(await phone.client.applyBatch(batch, meta), 'conflict');
+    const replanned = { ...batch, batchId: uuid(), operations: [batch.operations[0]!, { ...batch.operations[1]!, expectedRevision: 2 }] };
+    const r = expectOk(await phone.client.applyBatch(replanned, op()));
+    assert.deepEqual(r.events.map((x) => x.revision), [1, 3]);
+    assert.equal((await visible(phone.client)).get(EVENTS.samEarly.id)?.title, 'Early (import)');
   });
 });
 

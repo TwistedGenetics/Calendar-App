@@ -33,7 +33,7 @@ describe('pairing', () => {
     assert.equal(reason(expectErr(backend.listEvents(ava, { window: WINDOW }), 'unauthorized'), 'auth'), 'household_not_paired');
 
     const ticket = expectOk(backend.createInvite(ava));
-    assert.match(ticket.code, /^[0-9a-f]{32}$/, '128-bit random code');
+    assert.match(ticket.code, /^[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){3}$/, '100-bit random code, readable groups');
     assert.equal(Date.parse(ticket.expiresAt) - Date.parse(clock.now()), DAY, 'default 24 h expiry');
 
     const session = expectOk(backend.acceptInvite(ben, { code: ticket.code, ...benSetup }));
@@ -88,16 +88,16 @@ describe('pairing', () => {
   test('third member is rejected, even with a still-valid invite', () => {
     const seed = createFixtureSeed();
     seed.users.push({ id: CLEO, displayName: 'Cleo', initials: 'C' });
-    seed.invites = [{ code: 'synthetic-third-member-code', householdId: IDS.household, createdBy: IDS.jamie, expiresAt: '2027-01-01T00:00:00Z' }];
+    seed.invites = [{ code: 'TH1RD-MEMBR-C0DE5-00000', householdId: IDS.household, createdBy: IDS.jamie, expiresAt: '2027-01-01T00:00:00Z' }];
     const { backend, tokens } = setup({ seed });
     const cleo = backend.auth.issueToken(CLEO);
-    const e = expectErr(backend.acceptInvite(cleo, { code: 'synthetic-third-member-code', ...benSetup }), 'unauthorized');
+    const e = expectErr(backend.acceptInvite(cleo, { code: 'TH1RD-MEMBR-C0DE5-00000', ...benSetup }), 'unauthorized');
     assert.equal(reason(e, 'invite'), 'household_full');
     assert.equal(expectOk(backend.getSession(tokens.jamie)).members.length, 2);
     // A paired household cannot issue new invites.
     assert.equal(reason(expectErr(backend.createInvite(tokens.jamie), 'unauthorized'), 'invite'), 'household_not_pending');
     // Someone already in a household cannot join another.
-    assert.equal(reason(expectErr(backend.acceptInvite(tokens.outsider, { code: 'synthetic-third-member-code', ...benSetup }), 'unauthorized'), 'invite'), 'already_member');
+    assert.equal(reason(expectErr(backend.acceptInvite(tokens.outsider, { code: 'TH1RD-MEMBR-C0DE5-00000', ...benSetup }), 'unauthorized'), 'invite'), 'already_member');
   });
 
   test('unknown, superseded and revoked invites are rejected', () => {
