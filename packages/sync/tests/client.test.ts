@@ -343,7 +343,7 @@ describe('conflicts are surfaced, never silently overwritten', () => {
 });
 
 describe('deletes propagate as tombstones', () => {
-  test('the partner’s client receives the tombstone; cached tombstones drop deleted content', async () => {
+  test('the partner’s client receives the tombstone; cached tombstones keep every field (SL-DATA-001)', async () => {
     const { backend } = setup();
     const jamie = clientFor(backend, IDS.jamie);
     const sam = clientFor(backend, IDS.sam);
@@ -356,9 +356,9 @@ describe('deletes propagate as tombstones', () => {
     assert.ok(!(await visible(sam.client)).has(EVENTS.jamieOffice.id));
     const tomb = (await visible(sam.client, true)).get(EVENTS.jamieOffice.id)!;
     assert.ok(tomb.deletedAt);
-    assert.equal(tomb.location, undefined, 'location of a deleted event is not cached');
+    assert.equal(tomb.location, 'Canal Street office', 'a cached tombstone keeps its content, so a restore is exact');
     assert.ok(seen.some((e) => e.id === EVENTS.jamieOffice.id && e.deletedAt), 'subscribers were notified');
-    assert.ok(!JSON.stringify(sam.store.snapshot()).includes('Canal Street office'));
+    assert.ok(JSON.stringify(sam.store.snapshot()).includes('Canal Street office'), 'persisted whole (cleared on sign-out)');
   });
 
   test('realtime hint: the partner pulls automatically when the server reports changes', async () => {

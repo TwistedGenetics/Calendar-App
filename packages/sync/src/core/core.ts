@@ -138,6 +138,18 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
 
   const later = (ms: number): Instant => new Date(Date.parse(clock()) + ms).toISOString();
 
+  /** Hash used for unknown e-mail addresses. A failed attempt (for example a busy hasher) is not cached. */
+  function dummy(): Promise<string> {
+    if (!dummyHash) {
+      const pending = hasher.hash(randomSecret(16));
+      dummyHash = pending;
+      pending.catch(() => {
+        if (dummyHash === pending) dummyHash = null;
+      });
+    }
+    return dummyHash;
+  }
+
   // ---- transactions and notifications --------------------------------------------
 
   function atomic<T>(fn: () => Result<T>): Result<T> {
@@ -545,10 +557,12 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
       const issues: { path: string; message: string }[] = [];
       const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
       if (email.length > 254 || !EMAIL.test(email)) issues.push({ path: 'email', message: 'Enter a valid e-mail address' });
-      const password = typeof input.password === 'string' ? input.password.normalize('NFC') : '';
+      // SL-SEC-003: bound the input before any work on it (normalising, counting, hashing).
+      const raw = typeof input.password === 'string' ? input.password : '';
+      const password = raw.length > MAX_PASSWORD_LENGTH * 4 ? '' : raw.normalize('NFC');
       const length = [...password].length;
-      if (length < PASSWORD_MIN_LENGTH) issues.push({ path: 'password', message: `Use at least ${PASSWORD_MIN_LENGTH} characters` });
-      if (length > MAX_PASSWORD_LENGTH) issues.push({ path: 'password', message: `Use at most ${MAX_PASSWORD_LENGTH} characters` });
+      if (raw.length > MAX_PASSWORD_LENGTH * 4 || length > MAX_PASSWORD_LENGTH) issues.push({ path: 'password', message: `Use at most ${MAX_PASSWORD_LENGTH} characters` });
+      else if (length < PASSWORD_MIN_LENGTH) issues.push({ path: 'password', message: `Use at least ${PASSWORD_MIN_LENGTH} characters` });
       const displayName = typeof input.displayName === 'string' ? input.displayName.trim() : '';
       if (displayName.length < 1 || displayName.length > 40 || CONTROL.test(displayName)) issues.push({ path: 'displayName', message: 'Use 1-40 characters' });
       if (issues.length > 0) return invalid('Check the highlighted fields', issues);
@@ -573,18 +587,26 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
       const fail = authFail('invalid_credentials', 'E-mail or password is incorrect');
       if (!isPlainObject(input) || Object.keys(input).some((k) => k !== 'email' && k !== 'password')) return invalid('Sign-in details must be e-mail and password');
       if (typeof input.email !== 'string' || typeof input.password !== 'string') return invalid('Sign-in details must be e-mail and password');
+      // SL-SEC-003: over-long input is refused before normalising or hashing it.
+      if (input.email.length > 254 * 4 || input.password.length > MAX_PASSWORD_LENGTH * 4) return fail;
       const email = input.email.trim().toLowerCase();
       const password = input.password.normalize('NFC');
-      if (email.length > 254 || password.length > MAX_PASSWORD_LENGTH * 4) return fail;
+      if (email.length > 254 || [...password].length > MAX_PASSWORD_LENGTH) return fail;
       const user = store.getUserByEmail(email);
       if (!user || user.passwordHash === null) {
         // Same work as a real check, so an unknown e-mail is not faster.
-        dummyHash ??= hasher.hash(randomSecret(16));
-        await hasher.verify(password, await dummyHash);
+        await hasher.verify(password, await dummy());
         return fail;
       }
       if (!(await hasher.verify(password, user.passwordHash))) return fail;
-      const rehash = hasher.needsRehash?.(user.passwordHash) ? await hasher.hash(password) : null;
+      let rehash: string | null = null;
+      if (hasher.needsRehash?.(user.passwordHash)) {
+        try {
+          rehash = await hasher.hash(password);
+        } catch {
+          rehash = null; // best effort (for example a busy server): the next sign-in upgrades it
+        }
+      }
       return ok(
         store.transaction(() => {
           const fresh = store.getUser(user.id);

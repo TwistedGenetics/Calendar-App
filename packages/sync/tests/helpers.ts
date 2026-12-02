@@ -1,6 +1,6 @@
 // Shared test helpers for the sync stream (synthetic data only).
 import assert from 'node:assert/strict';
-import type { ContractError, ErrorCode, EventDraft, Instant, Result } from '@synclife/contracts';
+import type { CalendarEvent, ContractError, ErrorCode, EventDraft, Instant, Result } from '@synclife/contracts';
 import { FIXTURE_NOW, FIXTURE_ZONE, IDS } from '@synclife/contracts/fixtures';
 import { createFixtureSeed, createMemoryBackend } from '@synclife/sync';
 import type { BackendSeed, MemoryBackend } from '@synclife/sync';
@@ -72,4 +72,11 @@ export function expectErr(result: Result<unknown>, code: ErrorCode, label = `exp
 
 export function reason(error: ContractError, path: 'auth' | 'invite' | 'household' | 'cursor'): string | undefined {
   return error.issues?.find((i) => i.path === path)?.message;
+}
+
+/** An event's content: everything except what a write moves on (revision, editor, edit time) and the tombstone. */
+export function content(e: CalendarEvent | undefined): Record<string, unknown> {
+  assert.ok(e, 'event exists');
+  const { revision: _r, updatedAt: _u, updatedBy: _b, deletedAt: _d, ...rest } = e as CalendarEvent & Record<string, unknown>;
+  return rest;
 }

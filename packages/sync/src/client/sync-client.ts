@@ -51,7 +51,7 @@ import type {
   WriteBatch,
   WriteMeta,
 } from '@synclife/contracts';
-import { eventSortKey, materializeCreate, materializeDelete, materializeRestore, materializeUpdate, overlapsWindow, redactTombstone } from '../events';
+import { eventSortKey, materializeCreate, materializeDelete, materializeRestore, materializeUpdate, overlapsWindow } from '../events';
 import type { WriteContext } from '../events';
 import { clone, isPlainObject, isUuid, randomUuid, stableStringify, systemClock } from '../util';
 import {
@@ -124,6 +124,11 @@ interface Meta {
   lastSyncedAt?: Instant;
   /** Last local queue sequence number issued. */
   seq: number;
+  /**
+   * Cache content format. 2 (sprint 3, SL-DATA-001): tombstones keep every field. Absent: an older
+   * cache whose tombstones lost notes and location; it is re-pulled from the start once.
+   */
+  format?: typeof CACHE_FORMAT;
 }
 
 interface QueuedBase {
@@ -158,7 +163,8 @@ interface StoredConflict {
 
 type AuthProblem = NonNullable<SyncState['authProblem']>;
 
-const freshMeta = (): Meta => ({ v: 1, userId: null, householdId: null, cursor: null, seq: 0 });
+const CACHE_FORMAT = 2;
+const freshMeta = (): Meta => ({ v: 1, userId: null, householdId: null, cursor: null, seq: 0, format: CACHE_FORMAT });
 const RECENT_LIMIT = 200;
 const TIMING_KEYS = ['timing', 'start', 'end', 'startDate', 'endDate'];
 
@@ -340,7 +346,7 @@ class SyncClientImpl implements SyncClient {
   private meta: Meta = freshMeta();
   private session: Session | null = null;
   private calendars = new Map<CalendarId, Calendar>();
-  /** Last server-confirmed version of each event (tombstones redacted). */
+  /** Last server-confirmed version of each event. Tombstones keep every field, so a restore is exact (SL-DATA-001). */
   private server = new Map<EventId, CalendarEvent>();
   /** Optimistic versions derived from the queue. */
   private overlay = new Map<EventId, CalendarEvent>();
@@ -1001,6 +1007,10 @@ class SyncClientImpl implements SyncClient {
     const intent = intentOf(op);
     if (op.kind === 'batch' || !intent) {
       // Batches are re-planned by the caller; a plain restore has no ConflictRecord form (see sync-003).
+      // The server's current version (for example the partner's edit after the delete) is
+      // authoritative: cache it now, so nothing waits for the next pull to show it.
+      const current = this.validateEvent(e.current);
+      if (current && eventIdsOf(op).includes(current.id)) this.applyServerEvent(current);
       this.rejectOp(op, e);
       return;
     }
@@ -1154,9 +1164,10 @@ class SyncClientImpl implements SyncClient {
   private applyServerEvent(event: CalendarEvent): boolean {
     const existing = this.server.get(event.id);
     if (existing && existing.revision > event.revision) return false;
-    const stored = redactTombstone(event);
-    this.server.set(event.id, stored);
-    void this.write(`event:${event.id}`, stored);
+    // SL-DATA-001: tombstones are cached whole (notes, location and every other field), so an
+    // undo, a queued restore or a restore after a restart brings the event back exactly.
+    this.server.set(event.id, event);
+    void this.write(`event:${event.id}`, event);
     return true;
   }
 
@@ -1351,9 +1362,11 @@ class SyncClientImpl implements SyncClient {
       for (const key of await this.store.keys(this.prefix)) await this.store.delete(key);
       return;
     }
-    const meta: Meta = { v: 1, userId: rawMeta.userId, householdId: rawMeta.householdId, cursor: rawMeta.cursor, seq: rawMeta.seq };
+    const meta: Meta = { v: 1, userId: rawMeta.userId, householdId: rawMeta.householdId, cursor: rawMeta.cursor, seq: rawMeta.seq, format: CACHE_FORMAT };
     if (typeof rawMeta.lastSyncedAt === 'string') meta.lastSyncedAt = rawMeta.lastSyncedAt;
-    let corrupt = false;
+    // A cache written before SL-DATA-001 holds tombstones without notes or location: pull the whole
+    // feed again once, so every cached tombstone is replaced by the server's complete one.
+    let corrupt = rawMeta.format !== CACHE_FORMAT;
 
     const session = parseSession(await this.readJson('session'));
     const validSession = session && session.userId === meta.userId && session.householdId === meta.householdId ? session : null;
