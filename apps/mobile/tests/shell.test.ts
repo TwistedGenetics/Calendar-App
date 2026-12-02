@@ -194,3 +194,56 @@ test('native engines state the v0.3 fields and failure reasons (OcrFailureReason
   assert.equal(await reason(vision.recognize({ bytes: huge, mimeType: 'image/png' })), 'image_too_large');
   assert.ok((await vision.recognize({ bytes: PNG, mimeType: 'image/png' })).ok);
 });
+
+// ------------------------------------------------------------------ device-test diagnostics
+
+test('diagnostics (device-test builds only): content-free events on window.synclifeDiagnostics; off by default', async () => {
+  const { startNativeShell, DIAGNOSTICS_GLOBAL } = await import('../src/native-shell');
+  const page = (diagnostics: boolean) => {
+    const vision = { width: 1000, height: 400, observations: [{ text: 'SECRET-WORD Day', confidence: 0.9, box: { x: 0.1, y: 0.5, width: 0.5, height: 0.1 }, words: [{ text: 'SECRET-WORD', box: { x: 0.1, y: 0.5, width: 0.2, height: 0.1 } }, { text: 'Day', box: { x: 0.35, y: 0.5, width: 0.1, height: 0.1 } }] }] };
+    const answers: Record<string, (o: Record<string, unknown>) => unknown> = {
+      'Filesystem.writeFile': (o) => ({ uri: `file:///synthetic/${o.path as string}` }),
+      'VisionTextRecognition.recognizeText': () => vision,
+    };
+    const headers = [
+      { name: 'Filesystem', methods: ['writeFile', 'deleteFile'] },
+      { name: 'VisionTextRecognition', methods: ['recognizeText'] },
+      { name: 'SecureStorage', methods: ['internalSetItem', 'internalGetItem', 'internalRemoveItem', 'internalClearItemsWithPrefix'] },
+    ].map((h) => ({ name: h.name, methods: h.methods.map((name) => ({ name, rtype: 'promise' })) }));
+    return {
+      document: { querySelector: (s: string) => (diagnostics && s === 'meta[name="synclife-diagnostics"]' ? { getAttribute: () => '1' } : null) },
+      Capacitor: {
+        isNativePlatform: () => true,
+        getPlatform: () => 'ios',
+        PluginHeaders: headers,
+        nativePromise: async (p: string, m: string, o: Record<string, unknown>) => answers[`${p}.${m}`]?.(o),
+      },
+    } as Record<string, unknown>;
+  };
+  const off = page(false);
+  assert.equal(startNativeShell(off), null);
+  assert.equal(DIAGNOSTICS_GLOBAL in off, false);
+  const on = page(true);
+  const events = startNativeShell(on)!;
+  assert.deepEqual({ ...events[0], at: 'x' }, { at: 'x', event: 'shell', platform: 'ios', storage: 'native hardware', ocr: 'apple-vision (accurate)' });
+  const engine = (on.synclifeNativeOcr as { recognize(i: unknown): Promise<{ ok: boolean }> });
+  assert.ok((await engine.recognize({ bytes: PNG, mimeType: 'image/png' })).ok);
+  const ocr = events.find((e) => e.event === 'ocr')!;
+  assert.equal(ocr.event === 'ocr' && ocr.words, 2);
+  const json = JSON.stringify((on[DIAGNOSTICS_GLOBAL] as { events(): unknown[] }).events());
+  assert.doesNotMatch(json, /SECRET-WORD|Day|file:|synthetic/, 'no text, paths or content in diagnostics');
+  assert.ok(Object.isFrozen(on[DIAGNOSTICS_GLOBAL]));
+});
+
+test('mobile web build --diagnostics adds the meta tag; the default build does not', async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'synclife-mobile-diag-'));
+  try {
+    const ui = await fakeUi(tmp);
+    const diag = await buildMobileWeb({ uiDist: ui, outDir: path.join(tmp, 'diag'), ocr: false, diagnostics: true, quiet: true });
+    assert.match(await readFile(path.join(diag.outDir, 'index.html'), 'utf8'), /<meta name="synclife-diagnostics" content="1" \/>/);
+    const plain = await buildMobileWeb({ uiDist: ui, outDir: path.join(tmp, 'plain'), ocr: false, quiet: true });
+    assert.doesNotMatch(await readFile(path.join(plain.outDir, 'index.html'), 'utf8'), /synclife-diagnostics/);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+});

@@ -1,5 +1,5 @@
 // Builds the web folder the Capacitor shell loads (capacitor.config.ts webDir):
-//   node --import tsx apps/mobile/scripts/build-web.ts [--ui-dist <dir>] [--out <dir>] [--no-ocr] [--connect-src https://host[,https://host2]]
+//   node --import tsx apps/mobile/scripts/build-web.ts [--ui-dist <dir>] [--out <dir>] [--no-ocr] [--connect-src https://host[,https://host2]] [--diagnostics]
 // Input: apps/ui/dist (run `npm run build` first). Output: apps/mobile/dist/web with
 //   app.js, app.css     the UI bundle, byte for byte (appearance unchanged)
 //   native-shell.js     registers what the native app provides, each part feature-detected
@@ -10,6 +10,8 @@
 //   index.html          the UI page with, right after <meta charset>: the CSP (src/csp.ts) and,
 //                       in OCR builds, the synclife-ocr meta tag; native-shell.js before app.js
 // The household server origin for connect-src is set at build time (--connect-src).
+// --diagnostics (device-test builds only) adds <meta name="synclife-diagnostics" content="1">:
+// native-shell.js then records content-free events on window.synclifeDiagnostics.
 import * as esbuild from 'esbuild';
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -31,6 +33,8 @@ export interface MobileWebOptions {
   /** Ship the WebAssembly OCR fallback (default true). */
   ocr?: boolean;
   connectSrc?: string[];
+  /** Device-test builds: content-free diagnostics on window.synclifeDiagnostics. */
+  diagnostics?: boolean;
   quiet?: boolean;
 }
 
@@ -44,7 +48,7 @@ export interface MobileWebBuild {
 const escapeAttr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 /** Inserts the CSP (and OCR) meta tags after the charset and native-shell.js before app.js. */
-export function transformMobileIndexHtml(html: string, options: { csp: string; ocrMeta?: string | null }): string {
+export function transformMobileIndexHtml(html: string, options: { csp: string; ocrMeta?: string | null; diagnostics?: boolean }): string {
   for (const anchor of [CHARSET_ANCHOR, APP_SCRIPT_ANCHOR]) {
     if (html.split(anchor).length !== 2) throw new Error(`UI index.html: expected exactly one ${anchor}`);
   }
@@ -57,6 +61,7 @@ export function transformMobileIndexHtml(html: string, options: { csp: string; o
   // (Capacitor's fallback inline bridge, if any, is placed directly after <head>, before it).
   const tags = [`<meta http-equiv="Content-Security-Policy" content="${escapeAttr(options.csp)}" />`];
   if (options.ocrMeta) tags.push(`<meta name="synclife-ocr" content="${escapeAttr(options.ocrMeta)}" />`);
+  if (options.diagnostics) tags.push('<meta name="synclife-diagnostics" content="1" />');
   return html
     .replace(CHARSET_ANCHOR, () => `${CHARSET_ANCHOR}\n    ${tags.join('\n    ')}`)
     .replace(APP_SCRIPT_ANCHOR, () => `${NATIVE_SHELL_SCRIPT_TAG}\n    ${APP_SCRIPT_ANCHOR}`);
@@ -96,14 +101,15 @@ export async function buildMobileWeb(options: MobileWebOptions = {}): Promise<Mo
     plugins: [sideEffectFreeWorkspacePackages()],
   });
   await writeFile(path.join(outDir, 'native-shell.js'), script.outputFiles[0]!.contents);
-  const html = transformMobileIndexHtml(await readFile(path.join(uiDist, 'index.html'), 'utf8'), { csp, ocrMeta: bundle?.meta ?? null });
+  const html = transformMobileIndexHtml(await readFile(path.join(uiDist, 'index.html'), 'utf8'), { csp, ocrMeta: bundle?.meta ?? null, diagnostics: options.diagnostics === true });
   await writeFile(path.join(outDir, 'index.html'), html);
   files.push('native-shell.js', 'index.html');
   if (bundle) files.push(...(await writeOcrBundle(outDir, bundle)).map((f) => path.relative(outDir, f)));
   if (!options.quiet) {
     console.log(
       `mobile web build: ${path.relative(process.cwd(), outDir) || '.'} (UI bundle unchanged + native-shell.js; ` +
-        (bundle ? "WebAssembly OCR fallback in ocr/, 'wasm-unsafe-eval' on)" : 'strict build without OCR)'),
+        (bundle ? "WebAssembly OCR fallback in ocr/, 'wasm-unsafe-eval' on" : 'strict build without OCR') +
+        (options.diagnostics ? '; DIAGNOSTICS on: device tests only)' : ')'),
     );
   }
   return { outDir, files: files.sort(), csp, ocrMeta: bundle?.meta ?? null };
@@ -121,6 +127,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     ...(argValue('--out') ? { outDir: argValue('--out')! } : {}),
     ocr: !process.argv.includes('--no-ocr'),
     connectSrc: connect ? connect.split(',') : [],
+    diagnostics: process.argv.includes('--diagnostics'),
   }).catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);

@@ -34,8 +34,19 @@ export type NativeOcrStatus =
   | { registered: true; platform: 'ios' | 'android'; engine: string }
   | { registered: false; reason: 'not-native' | 'unsupported-platform' | 'plugin-missing' | 'already-registered' };
 
+/** One recognition, without content: for device-test diagnostics (native-shell.ts). */
+export interface OcrObservation {
+  engine: string;
+  ms: number;
+  /** Encoded image size, rounded to 100 KB. */
+  kb: number;
+  ok: boolean;
+  words: number;
+  reason: string | null;
+}
+
 /** Installs the native engine when this is the iOS/Android app and its plugins exist. */
-export function registerNativeOcr(globalObject: object = globalThis): NativeOcrStatus {
+export function registerNativeOcr(globalObject: object = globalThis, observe?: (o: OcrObservation) => void): NativeOcrStatus {
   const native = nativePlatform(globalObject);
   if (!native.ok) return { registered: false, reason: native.reason };
   const { cap, platform } = native;
@@ -60,7 +71,23 @@ export function registerNativeOcr(globalObject: object = globalThis): NativeOcrS
     ...(engine.acceptsMimeTypes ? { acceptsMimeTypes: engine.acceptsMimeTypes } : {}),
     async recognize(image, options) {
       await purged;
-      return engine.recognize(image, options?.signal ? { signal: options.signal } : {});
+      const started = Date.now();
+      const result = await engine.recognize(image, options?.signal ? { signal: options.signal } : {});
+      if (observe) {
+        try {
+          observe({
+            engine: engine.name,
+            ms: Date.now() - started,
+            kb: Math.round((image?.bytes?.length ?? 0) / 102_400) * 100,
+            ok: result.ok,
+            words: result.ok ? result.value.words.length : 0,
+            reason: result.ok ? null : (result.error.reason ?? result.error.code),
+          });
+        } catch {
+          /* diagnostics never affect reading */
+        }
+      }
+      return result;
     },
   };
   if (!installNativeOcrEngine(globalObject, facade)) return { registered: false, reason: 'already-registered' };
