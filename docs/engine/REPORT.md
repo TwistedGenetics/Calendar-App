@@ -68,3 +68,87 @@ Branch `feature/calendar-engine` from `9ea9369`. Commits: `18bade0` CalendarEngi
 **Limitations:** an ICS series starting at the second 01:30 of the autumn change returns on the first; other apps may show overnight series on clock-change nights an hour different; ordinal rules, BYSETPOS and RDATE import only the first occurrence (with a warning); imported drafts carry no `source` (no ICS source type in the contract yet).
 
 **Proposal engine-003:** `CalendarEngineV3`; `EventSource.type: 'ics-import'`; document rest/leave never block; record `X-SYNCLIFE-*` names; later make `DayAvailability.wake` required; predictions never become events without user confirmation.
+
+---
+
+# Sprint 3 (2 Dec 2026)
+
+Written by the Stream B agent. Branch `feature/calendar-engine` from integration `70eda15`. Scope: ISS-043 (ChatGPT ruling in Review 01), the ISS-022 semantics re-confirmed by name, engine input for contract v0.3 (ISS-035), and a seeded property test.
+
+**Commits:**
+- `e4afdb4`: timed absences free time only with confirmed coverage (ISS-043), plus 24 tests;
+- `4bdab84`: named ISS-022 tests;
+- `1a41087`: seeded property test;
+- `d176905`: tidy-up, no behaviour change;
+- a docs commit with this report, the README and proposal engine-004.
+
+**Files:** `src/availability.ts` (rewritten classification and busy blocks, instant coverage cut-off, `explainAbsences`), `src/intervals.ts` (new), `src/kinds.ts` (comment), `src/index.ts` (exports), `tests/absence.test.ts`, `tests/iss-022.test.ts`, `tests/absence-property.test.ts` (new), `README.md`, `docs/contract-proposals/engine-004-absence-semantics-and-v03.md`.
+
+## Semantics (ISS-043)
+The full statement is in the package README, under "Absence semantics".
+1. **Absence.** Kind `rest` or `leave`, on a work calendar. The owner is the absent person. Titles and codes are never read.
+2. **All-day absence.** Never blocks and never frees (unchanged).
+3. **Timed absence.** Split at the owner's coverage cut-off, which is local midnight after `knownUntil`.
+   - The trusted part is not busy. It removes its overlap from `shift`/`work` occurrences on the same calendar only.
+   - The untrusted part is an ordinary busy event.
+4. **Overlaps.** Overlapping absences act as their union.
+5. **Buffers.** Travel goes around each remaining work piece. Rest follows a piece that ends on a later local day than its occurrence began.
+6. **Unknown days.** A day whose waking hours reach into anyone's unknown period is unknown, whatever absences exist.
+
+## Behaviour changes from sprint 2
+These were measured by running the sprint 2 and sprint 3 functions side by side on the same inputs (Europe/London, default rules).
+
+| # | Situation | Sprint 2 | Sprint 3 |
+| --- | --- | --- | --- |
+| 1 | Office 08:00-17:00 + timed AL 13:00-17:00, same work calendar, confirmed | 17:30-22:30 | 13:30-22:30 |
+| 2 | Office 08:00-17:00 + timed AL 10:00-14:00 | 17:30-22:30, 1 busy block | 10:30-13:30, 17:30-22:30, 2 busy blocks |
+| 3 | Night Mon 21:00 → Tue 07:30 + timed leave over all of it | Mon 08:00-20:30, Tue 14:00-22:30 | both days 08:00-22:30 |
+| 4 | Timed leave after the owner's `knownUntil` (or owner without coverage) | unknown, leave not in `busy` | unknown, leave in `busy` |
+| 5 | Waking hours 10:00-01:00, Sam known until 13 Dec | 13 Dec `good`, window 10:00-01:00 | 13 Dec `unknown` |
+
+Unchanged:
+- timed absence with no overlapping work;
+- office 08:00-13:00 + AL 13:00-17:00;
+- `other`/`holiday` coded "AL" (busy);
+- leave on the family calendar (busy);
+- all-day markers;
+- ordinary unknown days;
+- every pre-existing test: all 123 earlier engine and contract tests still pass, none edited.
+
+## UI impact
+- **No approved screen can change.** The demo seed (`apps/ui/src/data/seed.ts`) writes only all-day rest and leave markers. Settings require `wakeEnd > wakeStart`, so changes 1-5 cannot occur.
+- **UI unit tests:** 95/95 pass, both on the baseline engine source and on this branch. The outcomes are identical line for line.
+- **Wording (Stream A, future data).** `describeReason` shows the stored start or end of a non-recurring event. For office 08:00-17:00 with AL 13:00-17:00, it would say "Jamie's Office ends 17:00 (+30 min travel)" for a window starting at 13:30. Recurring events read correctly. engine-004 §2 B proposes the fix.
+- **Creating timed leave (Stream A).** The event editor cannot create timed leave. `draftFromEditor` sets `kind: 'work'` on work calendars, so a typed "AL 13:00-17:00" is busy work with travel. That is conservative, but it over-blocks (engine-004 §1).
+
+## Tests
+All commands run from the worktree root (`/home/claude/wt/engine`).
+
+| Command | Result |
+| --- | --- |
+| `npx tsc --noEmit -p tsconfig.json` | 0 errors |
+| `node --import tsx --disable-warning=ExperimentalWarning --test "packages/calendar-engine/tests/**/*.test.ts" "packages/contracts/tests/*.test.ts"` | **153 passed, 0 failed** (engine 139 = 109 before + 24 absence + 4 ISS-022 + 2 property; contracts 14), 46 s |
+| `node --import tsx --disable-warning=ExperimentalWarning --test "apps/ui/tests/unit/*.test.ts"` | 95 passed, 0 failed (identical on the baseline engine) |
+
+**Property test** (`tests/absence-property.test.ts`):
+- **Scale:** 80 rounds with `prng(20261203 + round)`, about 0.6 s, covering 360 windows, 239 unknown days and 858 absences.
+- **Find Next:** it also steps Find Next through 12 random weeks.
+- **Mutation check:** six wrong engines were tried. Each was caught, by the property test, by the named tests, or by both:
+  - absences ignore coverage;
+  - absences never trim work;
+  - rest judged on the remaining piece;
+  - the old day-level unknown rule;
+  - leave frees the owner's other calendars;
+  - the untrusted part is not busy.
+
+## Contract proposal engine-004 (summary)
+- **No type change needed.** The rules rely on `EventKind` and calendar ownership; no `absence` flag (it would duplicate the kind). New comment text is proposed for `RotaCoverage`, `restAfterNightMinutes` and `EventKind`, which supersedes engine-003 item 3.
+- **Optional, additive:** `explainAbsences` / `AbsenceEffect` in `CalendarEngineV3`, so the UI can show "free because of leave" and "leave not counted". Optional `eventTime` and `absenceEventId` on the `event-starts` and `event-ends` reasons.
+- **Unknown and busy:** need nothing new.
+- **engine-003 items:** 1, 2, 4, 5 and 6 are still proposed; item 3 is superseded.
+
+## Open issues
+1. **Owner or reviewer decision:** should an all-day `leave` free a work occurrence recorded on the same day? Today it does not, because the data conflicts and the engine stays conservative.
+2. **Stream A:** add a kind (Leave) choice for work-calendar events, and fix reason wording for trimmed work (see above).
+3. **ChatGPT:** confirm the rest rule for partial night leave. Rest follows any remaining piece that ends after midnight, even a short one, which is conservative.
+4. **ChatGPT:** confirm the stricter unknown-day rule for waking hours past midnight.
