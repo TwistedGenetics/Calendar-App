@@ -5,28 +5,47 @@
 // The bundle is served with a strict Content-Security-Policy (no 'unsafe-inline', no
 // style hash), as the desktop shell does, to prove the static token stylesheet
 // (platform-002) works: any violation fails the "no console errors" checks.
-import { chromium } from 'playwright';
+//
+// Browsers (ISS-061): `--browser chromium` (default; the visual baseline's renderer) or
+// `--browser webkit` (Playwright WebKit: the functional and accessibility checks only, since
+// the approved screens were rendered by Chromium). WebKit must be installed
+// (`npx playwright install webkit`); without it the run stops with exit code 2.
+// Accessibility (ISS-061, scripts/a11y-lib.mjs) runs in both; `--no-a11y` skips it.
+import { chromium, webkit } from 'playwright';
 import * as esbuild from 'esbuild';
 import http from 'node:http';
 import { copyFile, readFile, mkdir, writeFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CHANNEL_THRESHOLD, MAX_DIFF_RATIO, comparePng, encodePng } from './visual-lib.mjs';
+import { CHANNEL_THRESHOLD, MAX_DIFF_RATIO, comparePng, decodePng, encodePng } from './visual-lib.mjs';
+import { auditContrast, auditMotion, auditNames, auditStructure, contrastOfHex, focusInfo, pixelBackground } from './a11y-lib.mjs';
 import { buildOptions } from './build.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 // UI screenshots live with the repository docs (Phase 1 evidence stays frozen in docs/phase-1/).
 const shotsDir = path.resolve(root, '../../docs/ui/screenshots');
-const takeShots = process.argv.includes('--screenshots');
+const argValue = (flag) => {
+  const i = process.argv.indexOf(flag);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+};
+const browserName = argValue('--browser') ?? 'chromium';
+if (!['chromium', 'webkit'].includes(browserName)) {
+  console.error(`--browser must be chromium or webkit (got "${browserName}")`);
+  process.exit(2);
+}
+const onChromium = browserName === 'chromium';
+const takeShots = onChromium && process.argv.includes('--screenshots');
+const runA11y = !process.argv.includes('--no-a11y');
 // Visual regression (docs/ui/VISUAL-REGRESSION.md): every screenshot step is compared
 // with the approved baseline. A pending proposal in docs/ui/baseline-proposals/ is
 // accepted instead (reported as "proposal") unless --strict-visual is given.
 const approvedDir = path.resolve(root, '../../docs/design/approved');
 const proposalsDir = path.resolve(root, '../../docs/ui/baseline-proposals');
 const visualOut = path.join(root, 'test-results/visual');
-const runVisual = !process.argv.includes('--no-visual');
+// The approved screens were rendered by Chromium: other engines run the functional checks only.
+const runVisual = onChromium && !process.argv.includes('--no-visual');
 const strictVisual = process.argv.includes('--strict-visual');
 const FIXED_NOW = new Date('2026-12-01T10:30:00Z'); // GMT in December, so 10:30 London time
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'";
@@ -66,12 +85,27 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
 async function launch() {
+  if (browserName === 'webkit') {
+    try {
+      return await webkit.launch();
+    } catch (err) {
+      console.error(
+        `\nPlaywright WebKit is not available here, so the WebKit run cannot start.\n` +
+          `  Install it with \`npx playwright install --with-deps webkit\` (needs the network), then run\n` +
+          `  \`node apps/ui/scripts/e2e.mjs --browser webkit\` again.\n` +
+          `  Playwright said: ${String(err?.message ?? err).split('\n')[0]}\n`,
+      );
+      server.close();
+      process.exit(2);
+    }
+  }
   try {
     return await chromium.launch();
   } catch {
     return await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
   }
 }
+console.log(`Browser: ${browserName}${onChromium ? '' : ' (functional and accessibility checks; visual comparison is Chromium-only)'}`);
 const browser = await launch();
 
 const results = [];
@@ -156,7 +190,10 @@ async function compareVisual(name, png) {
 }
 
 async function shot(page, name) {
-  if (!takeShots && !runVisual) return;
+  if (!takeShots && !runVisual) {
+    if (runA11y) await auditScreen(page, name, null);
+    return;
+  }
   await page.waitForTimeout(120);
   // Toasts are transient confirmations from earlier test steps; keep them out of the reference
   // images. Hidden through the CSSOM: Playwright's `style` option injects a <style>, which the
@@ -185,6 +222,44 @@ async function shot(page, name) {
     shots.push(path.relative(root, file));
   }
   if (runVisual) await compareVisual(name, png);
+  // After the capture, so the audits can never change a pixel of it.
+  if (runA11y) await auditScreen(page, name, png);
+}
+
+// ---------------------------------------------------------------- accessibility (ISS-061)
+// Known findings: reported, not failing (each with its reason). Anything not listed fails.
+const knownA11y = JSON.parse(await readFile(path.join(root, 'scripts/a11y-known.json'), 'utf8'));
+const a11yReport = { browser: browserName, screens: {}, keyboard: [], reflow: [] };
+const known = (kind, screen, f) =>
+  knownA11y[kind]?.find((k) => new RegExp(k.screens).test(screen) && (k.selector === undefined || f.selector?.startsWith(k.selector)) && (k.fg === undefined || k.fg === f.fg) && (k.bg === undefined || k.bg === f.bg));
+
+/** Names, landmarks and headings, reduced motion and AA contrast of one approved screen. */
+async function auditScreen(page, name, png) {
+  const names = await auditNames(page);
+  const structure = await auditStructure(page);
+  const motion = await auditMotion(page);
+  const contrast = await auditContrast(page);
+  for (const f of contrast.failures) {
+    if (png && onChromium) {
+      f.pixelBg = pixelBackground(png, f.box, decodePng);
+      f.pixelRatio = contrastOfHex(f.fg.slice(0, 7), f.pixelBg);
+    }
+    const k = known('contrast', name, f);
+    if (k) f.known = k.reason;
+  }
+  a11yReport.screens[name] = { names, structure, motion, contrast };
+  await check(`a11y: ${name}: names, landmarks and headings, reduced motion`, async () => {
+    const problems = [
+      ...names.unnamed.map((l) => `unnamed ${l}${names.candidates.length ? ` (${names.candidates.slice(0, 3).join('; ')})` : ''}`),
+      ...structure.issues.filter((i) => !known('structure', name, { selector: i })),
+      ...(motion.reduce ? motion.moving.map((m) => `moves under reduced motion: ${m}`) : ['prefers-reduced-motion: reduce is not in effect']),
+    ];
+    assert(problems.length === 0, problems.join(' | '));
+  });
+  await check(`a11y: ${name}: text contrast meets WCAG AA (${contrast.checked} text nodes)`, async () => {
+    const unknown = contrast.failures.filter((f) => !f.known);
+    assert(unknown.length === 0, unknown.map((f) => `${f.selector} "${f.text}" ${f.ratio}:1 < ${f.required}:1 (${f.fg} on ${f.bg}${f.pixelBg ? `; pixels ${f.pixelBg} ${f.pixelRatio}:1` : ''})`).join(' | '));
+  });
 }
 
 async function nav(page, label) {
@@ -1164,6 +1239,167 @@ for (const scheme of ['dark', 'light']) {
   await context.close();
 }
 
+// ---------------------------------------------------------------- Accessibility: keyboard, dialogs, reflow (ISS-061)
+if (runA11y) {
+  console.log('\nAccessibility: auditor self-test, keyboard, dialogs, reflow');
+  {
+    const context = await browser.newContext({ viewport: { width: 800, height: 600 }, reducedMotion: 'reduce' });
+    const page = await context.newPage();
+    await check('[a11y] the auditors detect planted defects (so a clean result means something)', async () => {
+      await page.setContent(`<!doctype html><html><body style="background:#ffffff">
+        <main><h1>Title</h1><h3>Skipped a level</h3>
+        <p style="color:#777777;background:#888888">low contrast</p>
+        <p style="color:#ffffff;background-image:linear-gradient(#000000,#ffffff)">white on a gradient that ends white</p>
+        <p style="color:#111111">fine text</p>
+        <button></button><button aria-label="Named"></button>
+        <div style="transition:opacity 2s">moves</div>
+        <button disabled style="color:#cccccc">disabled is exempt</button></main></body></html>`);
+      const c = await auditContrast(page);
+      const s = await auditStructure(page);
+      const n = await auditNames(page);
+      const m = await auditMotion(page);
+      assert(c.failures.some((f) => f.text === 'low contrast' && f.ratio < 1.5), JSON.stringify(c.failures));
+      assert(c.failures.some((f) => f.text.startsWith('white on a gradient')), 'gradient worst case');
+      assert(!c.failures.some((f) => f.text === 'fine text' || f.text.startsWith('disabled')), 'no false positives');
+      assert(s.issues.some((i) => /skips from h1/.test(i)), s.issues.join('|'));
+      assert(n.unnamed.length === 1 && n.unnamed[0] === '- button', n.unnamed.join('|'));
+      assert(m.moving.some((x) => /transition 2s/.test(x)), m.moving.join('|'));
+      await page.setContent(`<!doctype html><html><body style="background:#fff"><main><h1>x</h1><p style="color:#eeeeee">behind the dialog</p>
+        <dialog id="d"><p style="color:#111">inside</p></dialog></main></body></html>`);
+      await page.evaluate(() => document.getElementById('d').showModal());
+      assert((await auditContrast(page)).failures.length === 0, 'content behind a modal dialog is not audited');
+    });
+    await context.close();
+  }
+
+  const { page, context, errors } = await newPage({ width: 1440, height: 900, scheme: 'dark' });
+  const stops = [];
+  /** Presses Tab until `match(focus)`; every stop on the way must show a focus indicator. */
+  const tabTo = async (match, max = 90, key = 'Tab') => {
+    for (let i = 0; i < max; i++) {
+      await page.keyboard.press(key);
+      const f = await focusInfo(page);
+      if (f.tag !== 'body') stops.push(f);
+      if (match(f)) return f;
+    }
+    throw new Error(`not reached in ${max} presses`);
+  };
+  const toast = (text) => page.locator('.toast').filter({ hasText: text });
+  await check('[keyboard] the first Tab shows "Skip to main content", which moves focus to the main area', async () => {
+    const f = await tabTo(() => true, 1);
+    assert(f.label === 'Skip to main content', f.label);
+    const box = await page.locator('.skip-link').boundingBox();
+    assert(box && box.width > 40 && box.height > 20 && box.x >= 0 && box.y >= 0, `visible while focused: ${JSON.stringify(box)}`);
+    await page.keyboard.press('Enter');
+    assert((await page.evaluate(() => document.activeElement?.id)) === 'main', 'focus moved to main');
+    assert((await page.evaluate(() => location.hash)) === '#/calendar/month', 'the route is unchanged');
+  });
+  await check('[keyboard] New Event: open, type, save and get focus back, without a mouse', async () => {
+    await page.evaluate(() => document.activeElement?.blur());
+    await tabTo((f) => f.label === 'New Event');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('dialog.sheet[open]');
+    const inside = await focusInfo(page);
+    assert(inside.inDialog, `focus moved into the dialog (${inside.selector})`);
+    await tabTo((f) => /Title/.test(f.label) || f.selector.includes('input'), 10);
+    await page.keyboard.type('Keyboard plan');
+    await tabTo((f) => f.label === 'Add event', 30);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+    await toast('Added “Keyboard plan”').waitFor({ timeout: 5000 });
+    assert((await focusInfo(page)).label === 'New Event', 'focus returned to New Event');
+  });
+  await check('[keyboard] event dialog: focus stays inside while open (no trap: Escape closes), then returns to the event', async () => {
+    await page.evaluate(() => document.activeElement?.blur());
+    const opener = await tabTo((f) => f.selector.includes('button.pill') && /Sam – Late Shift/.test(f.label));
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('dialog.sheet[open]');
+    const seen = new Set();
+    for (let i = 0; i < 20; i++) {
+      await page.keyboard.press(i < 14 ? 'Tab' : 'Shift+Tab');
+      const f = await focusInfo(page);
+      if (f.tag === 'body') continue;
+      assert(f.inDialog, `focus left the open dialog: ${f.selector}`);
+      assert(f.indicator && f.visible, `no visible focus on ${f.selector} "${f.label}"`);
+      seen.add(f.selector + f.label);
+    }
+    assert(seen.size >= 2, 'Tab moves between the dialog’s controls');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+    const back = await focusInfo(page);
+    assert(back.label === opener.label, `focus returned to "${back.label}"`);
+  });
+  await check('[keyboard] Rota Import sample: read, import and undo by keyboard alone', async () => {
+    await page.evaluate(() => document.activeElement?.blur());
+    await tabTo((f) => f.label === 'Rota Import');
+    await page.keyboard.press('Enter');
+    await tabTo((f) => f.label === 'Try the sample rota');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.rv-list', { timeout: 10_000 });
+    await tabTo((f) => f.label === 'Import 5 Shifts', 120);
+    await page.keyboard.press('Enter');
+    await page.getByText(/Rota imported into Jamie Work/).waitFor({ timeout: 5000 });
+    await tabTo((f) => f.label === 'Undo import', 60);
+    await page.keyboard.press('Enter');
+    await toast('Import undone. Your calendar is back as it was.').waitFor({ timeout: 5000 });
+  });
+  await check('[keyboard] every focus stop on these paths draws a visible focus indicator', async () => {
+    const bad = stops.filter((f) => !(f.indicator && f.visible)).map((f) => `${f.selector} "${f.label}"`);
+    a11yReport.keyboard.push({ stops: stops.length, withoutIndicator: [...new Set(bad)] });
+    assert(stops.length > 50 && bad.length === 0, `${stops.length} stops; without a visible indicator: ${[...new Set(bad)].join(' | ')}`);
+  });
+  await check('[keyboard] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));
+  await context.close();
+
+  // Mobile: the menu sheet traps nothing and gives focus back; text at 200% reflows without sideways scrolling.
+  {
+    const { page, context, errors } = await newPage({ width: 390, height: 844, scheme: 'light', mobile: true });
+    await page.getByRole('button', { name: 'Sign in or Create Account' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('button', { name: 'Continue as Jamie' }).click();
+    await page.locator('.m-topbar-title').waitFor({ timeout: 5000 });
+    await check('[keyboard mobile] the menu keeps focus inside while open, closes with Escape, and focus returns to Menu', async () => {
+      await page.getByRole('button', { name: 'Menu' }).focus();
+      await page.keyboard.press('Enter');
+      await page.getByRole('dialog', { name: 'Menu' }).waitFor();
+      for (let i = 0; i < 9; i++) {
+        await page.keyboard.press(i < 7 ? 'Tab' : 'Shift+Tab');
+        const f = await focusInfo(page);
+        assert(f.inDialog, `Tab left the open menu: ${f.selector} "${f.label}"`);
+        assert(f.indicator && f.visible, `no visible focus on ${f.selector}`);
+      }
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog', { name: 'Menu' }).waitFor({ state: 'hidden' });
+      assert((await focusInfo(page)).label === 'Menu', 'focus back on Menu');
+    });
+    // 200 % text (the operating system's largest text sizes) at a phone width: every rem doubles.
+    const sheet = await page.evaluateHandle(() => [...document.styleSheets].find((s) => s.href?.endsWith('app.css')));
+    await page.evaluate((s) => s.insertRule(':root, :root[data-text-size] { font-size: 200% !important; }', s.cssRules.length), sheet);
+    const overflow = () => page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, width: window.innerWidth }));
+    const screens = [
+      ['month', async () => setView(page, 'Month')],
+      ['agenda', async () => setView(page, 'Agenda')],
+      ['availability', async () => setView(page, 'Availability')],
+      ['menu', async () => page.getByRole('button', { name: 'Menu' }).click()],
+      ['import rota', async () => { await page.keyboard.press('Escape'); await mnav(page, 'Rota Import'); }],
+      ['review shifts', async () => { await page.getByRole('button', { name: 'Try the sample rota' }).click(); await page.waitForSelector('.rv-list', { timeout: 10_000 }); }],
+      ['settings', async () => { await page.getByRole('button', { name: 'Back to Import Rota' }).click(); await page.getByRole('button', { name: 'Back to calendar' }).click(); await mnav(page, 'Settings'); }],
+      ['calendars', async () => { await page.getByRole('button', { name: 'Back to calendar' }).click(); await mnav(page, 'Calendars'); }],
+    ];
+    for (const [name, go] of screens) {
+      await check(`[reflow 200% text, 390 px] ${name}: no sideways scrolling`, async () => {
+        await go();
+        await page.waitForTimeout(100);
+        const o = await overflow();
+        a11yReport.reflow.push({ screen: name, ...o });
+        assert(o.scroll <= o.width, `page is ${o.scroll} px wide in a ${o.width} px viewport`);
+      });
+    }
+    await check('[reflow] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));
+    await context.close();
+  }
+}
+
 // ---------------------------------------------------------------- Theme: System follows the OS live; choice kept per device
 {
   console.log('\nTheme (System / Day / Night)');
@@ -1197,9 +1433,15 @@ for (const scheme of ['dark', 'light']) {
 await browser.close();
 server.close();
 
-const report = { ranAt: new Date().toISOString(), fixedClock: FIXED_NOW.toISOString(), passed: results.filter((r) => r.ok).length, failed: failures, results, screenshots: shots };
+const report = { ranAt: new Date().toISOString(), browser: browserName, fixedClock: FIXED_NOW.toISOString(), passed: results.filter((r) => r.ok).length, failed: failures, results, screenshots: shots };
+if (runA11y) {
+  await mkdir(path.join(root, 'test-results'), { recursive: true });
+  await writeFile(path.join(root, `test-results/a11y-report${onChromium ? '' : `-${browserName}`}.json`), JSON.stringify(a11yReport, null, 2));
+  const all = Object.values(a11yReport.screens).flatMap((s) => s.contrast.failures);
+  console.log(`\nAccessibility: ${Object.keys(a11yReport.screens).length} screens audited; contrast findings: ${all.filter((f) => !f.known).length} new, ${all.filter((f) => f.known).length} known (test-results/a11y-report${onChromium ? '' : `-${browserName}`}.json)`);
+}
 await mkdir(path.join(root, 'test-results'), { recursive: true });
-await writeFile(path.join(root, 'test-results/e2e-report.json'), JSON.stringify(report, null, 2));
+await writeFile(path.join(root, `test-results/e2e-report${onChromium ? '' : `-${browserName}`}.json`), JSON.stringify(report, null, 2));
 if (runVisual) {
   const count = (s) => visual.filter((v) => v.status === s).length;
   const visualReport = { ranAt: report.ranAt, channelThreshold: CHANNEL_THRESHOLD, maxDiffRatio: MAX_DIFF_RATIO, strict: strictVisual, match: count('match'), proposal: count('proposal'), fail: count('fail'), noBaseline: count('no-baseline'), screens: visual };
