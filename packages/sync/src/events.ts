@@ -28,14 +28,13 @@ export function materializeCreate(draft: EventDraft, ctx: WriteContext): Result<
 }
 
 /**
- * Merge a (shape-checked) wire patch into an event and re-validate the result.
- * Changing `timing` drops the previous timing fields, so the patch must supply the
- * new ones in full. Updating a tombstone restores it (callers enforce the revision
- * check first, so this only happens when the client has seen the deletion).
+ * Merge a (shape-checked) patch into an event and re-validate the result. `null`
+ * clears a clearable field. Changing `timing` drops the previous timing fields, so
+ * the patch must supply the new ones in full. v0.2: callers refuse to update a
+ * tombstone (`conflict`); bringing an event back is an explicit restore.
  */
 export function materializeUpdate(current: CalendarEvent, patch: WirePatch, ctx: Omit<WriteContext, 'householdId'>): Result<CalendarEvent> {
   const next: Record<string, unknown> = { ...current };
-  delete next.deletedAt;
   if ('timing' in patch && patch.timing !== current.timing) {
     for (const k of TIMING_KEYS) delete next[k];
   }
@@ -51,6 +50,13 @@ export function materializeUpdate(current: CalendarEvent, patch: WirePatch, ctx:
 
 export function materializeDelete(current: CalendarEvent, ctx: Omit<WriteContext, 'householdId'>): CalendarEvent {
   return { ...current, revision: current.revision + 1, updatedBy: ctx.userId, updatedAt: ctx.now, deletedAt: ctx.now };
+}
+
+/** v0.2: revives a tombstone, keeping its ID (callers check authorisation and the revision first). */
+export function materializeRestore(current: CalendarEvent, ctx: Omit<WriteContext, 'householdId'>): Result<CalendarEvent> {
+  const next: Record<string, unknown> = { ...current, revision: current.revision + 1, updatedBy: ctx.userId, updatedAt: ctx.now };
+  delete next.deletedAt;
+  return parseCalendarEvent(next);
 }
 
 /** Cached tombstones keep only what sync needs: deleted content (notes, location) is dropped. */

@@ -66,3 +66,25 @@ No HTTPS/Supabase transport yet; no automatic retry timer (retries on reconnect,
 
 ## Owner decisions needed
 Hosting provider; revocation policy (a removed partner's work calendar stays readable to the remaining partner, and the household cannot re-pair); operation-log retention period.
+
+---
+
+# Sprint 2 (2 Dec 2026)
+
+Written by the lead from the agent's hand-back; "lead re-run" figures were reproduced independently.
+
+Branch `feature/sync` from `9ea9369`. Commits: `7af5099` one shared domain core, contract v0.2 in the client · `bff5a1d` self-hosted sync server (node:http + node:sqlite) and `createRemoteConnection` · `0aead88` SSE resume, stream caps, third member over HTTP · `096be7e` Postgres migration 0002 for v0.2, RLS suite 24 -> 29 · `a8e4bda` malformed path escapes are 400, `createLocalConnection` tested · `1333667` server README, sync v0.2 API, proposal sync-003.
+
+**Tests (lead re-run):** typecheck (root and `backend/`) 0 errors; `packages/sync/tests` **85/85**; `node --import tsx --disable-warning=ExperimentalWarning --test "backend/tests/server-*.test.ts"` **44/44** (real HTTP, random port, temporary SQLite); `backend/tests/rls.test.ts` **29/29** on a throwaway PostgreSQL 16 cluster. Agent mutation check: removing the tombstone rule and the calendar-rename owner rule failed 2 RLS tests; restored, 29/29.
+
+**Public API:** new `createRemoteConnection({ baseUrl, secureStorage, fetch?, now? })` -> `{ auth, pairing, repository, close }` (plus `backup`), `createLocalConnection`, `createMemorySecureStorage`, `createSyncCore`, `createMemoryStore`, `createHttpTransport`, `createEventStream`, `createIndexedDbKeyValueStore`, `ROUTES`. Kept: `createMemoryBackend`, `createSyncClient`, `createInProcessTransport`, `connectLocalClient`. Behaviour: `null` clears; updating a tombstone is a `conflict` (restore is explicit); offline `applyBatch`/`restoreEvent`/`updateCalendar`/`resolveConflict` return `offline`; invite codes `XXXXX-XXXXX-XXXXX-XXXXX`.
+
+**Security (implemented and tested; lead spot-checked scrypt, constant-time compare and SQL parameterisation):** scrypt N=2^17, r=8, p=1, per-user salt (about 0.33 s per sign-up here); 256-bit session tokens stored as SHA-256, 30-day expiry, revoked on sign-out; hashed single-use expiring invites; identity and household from the token only; strict validation; parameterised SQL; per-IP and per-account rate limits on sign-in, sign-up and invites plus a per-IP ceiling; per-route body limits (413), 400 for malformed JSON, 415 for wrong content type; CORS allow-list (no wildcard, no credentials mode); security headers; logs carry only route template, status and duration; generic auth errors; database and backups created 0600; binds to 127.0.0.1 by default.
+
+**Decisions:** one core on a synchronous transactional `SyncStore` (maps to SQLite and Durable Objects; README describes snapshot plus compare-and-swap for D1/Postgres); batches never queued; all single-write conflicts recorded; "keep my edit" after a partner's delete is an atomic restore + update; rate limiting reported as `unknown` with reason `rate_limited`; realtime allowed while waiting for the partner; backup restore is owner-scoped, never deletes, never takes author/timestamps/revision from the file.
+
+**Limitations:** one server process per database (rate limits and streams in memory); IndexedDB cache untested (no IndexedDB in Node); no e-mail verification, password reset/change or account deletion; tokens not rotated within 30 days; plain HTTP on a home network exposes tokens unless TLS is added; browser origins must be listed exactly (a `null` origin cannot be allowed, so shells need real origins); offline sign-out cannot revoke the server token; restore only into the same household.
+
+**Proposal sync-003:** `BackupAdapter`, a catalogue of `reason` values, a `restore` form of `ConflictRecord.local`, later account-lifecycle methods.
+
+**Owner decisions:** hosting (self-host on the Mac with Caddy or Tailscale for HTTPS; Cloudflare Workers Free has a 10 ms CPU limit, too low for this scrypt cost; Supabase free is 0.5 GB and pauses after a week of low activity — figures from provider pages, see `backend/server/README.md`); account lifecycle (password reset needs an e-mail provider; deletion and retention); session lifetime and refresh tokens; whether a removed partner's work-calendar history stays readable.
