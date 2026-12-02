@@ -190,3 +190,34 @@ Plan: `rota.js` (IIFE) registers on a global; the main bundle keeps the upload s
 - Photo preprocessing runs on the main thread (0.5–2 s per phone photo, per Stream D); "Preparing the photo on this device." is shown first, but Cancel only takes effect when it finishes.
 - Stream B, recorded as asked (no approved screen affected, the demo has no timed leave): (1) with timed leave over part of a one-off shift, `describeReason` words the window from the event's stored end ("Office ends 17:00 (+30 min travel)" for a window starting 13:30); (2) the event editor can't create timed leave (`draftFromEditor` always sets kind `work` on work calendars).
 - ISS-011: the mobile @2x difference above; OFL-1.1 policy; the PWA build would need to copy `fonts/`.
+
+# Sprint 4 (2 Dec 2026)
+
+Written by the Stream A agent. Branch `feature/ui`, fast-forwarded to `integration` `26a345d`, then to `36010a1` (contract v0.3). `integration` was merged again at `35745f6` (sync-004). Code is final at `f667a8b`.
+
+| SHA | Subject |
+| --- | --- |
+| 6dc917c | Accessibility suite in the e2e harness; --browser webkit; two focus fixes (ISS-061) |
+| eb4ddb7 | Safari smoke test over raw WebDriver, no dependencies (ISS-061) |
+| 35745f6 | Merge integration (sync-004 offline restore, 64936d7) into feature/ui |
+| 0e34a32 | Offline restore and retention in the UI (sync-004, ADR-021; ISS-031 todo enabled) |
+| a79dcc9 | Rota review: template times come from FieldEvidence.source, not note text (v0.3) |
+| 862ad13 | ui-008: map v0.3 transport and OCR reasons directly; inference only as a marked fallback |
+| e55c517 | Persistent sign-in UI, start-up without the server, ended sessions (ISS-058, ISS-055) |
+| 9b4492f | Editor: leave on work calendars and the explicit "replaces my shifts" confirmation (ISS-049, ISS-060) |
+| c84b213 | Baseline proposals for four new screen states; a test build for account states |
+| f667a8b | Accessibility: reflow measured against the device width; four 200% text findings recorded |
+
+## Tests (agent run on the final code)
+| Command | Result |
+| --- | --- |
+| `npm run typecheck` | exit 0, no errors |
+| `npm test` | 779 tests: 777 pass, 0 fail, 2 skipped (rota-import pdf.js tests, optional tools missing) |
+| UI unit tests (`node --import tsx --disable-warning=ExperimentalWarning --test "apps/ui/tests/unit/*.test.ts"`) | 143 tests: 143 pass, 0 fail, 0 todo |
+| `npm run build` | `app.js` 744.2 KB, `app.css` 59.5 KB |
+| `node apps/ui/scripts/e2e.mjs` | **372 passed, 0 failed**; visual: 60 approved match, 7 proposals match, 0 differ |
+| `node apps/ui/scripts/visual.mjs --strict` | **60 match**, 7 pending proposals (listed in `docs/ui/baseline-proposals/README.md`), 0 differ; exit 1 only because of the proposals |
+| `node apps/ui/scripts/e2e.mjs --browser webkit` | Not runnable here (WebKit not installed): stops with exit 2 and the install command, as designed |
+| `node apps/ui/scripts/safari-smoke.mjs` against Chrome 158 through chromedriver 147 | 9 passed, 0 failed (real Safari: CI only) |
+
+Details: `docs/ui/ACCESSIBILITY.md` (accessibility findings) and `docs/ui/baseline-proposals/README.md` (new states).
