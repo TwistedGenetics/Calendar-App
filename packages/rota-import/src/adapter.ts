@@ -4,7 +4,7 @@ import { approveProposal, undoReceipt } from './approve';
 import { DEFAULT_THRESHOLDS, type Thresholds } from './cells';
 import { compareBatch } from './compare';
 import { extractDetailed, extractDraftBatch, type ExtractDetails, type PreprocessPass } from './extract';
-import type { ImageDecoder, ImageLimits } from './image/index';
+import type { ImageDecoder, ImageLimits, ImagePreparer } from './image/index';
 import { suggestFromLegend, type TemplateSuggestion } from './legend';
 import type { PdfSource } from './pdf';
 import { randomUuid } from './ids';
@@ -22,6 +22,11 @@ export interface RotaAdapterOptions {
   imageDecoder?: ImageDecoder | 'auto';
   /** Budgets for untrusted images (see DEFAULT_IMAGE_LIMITS). */
   limits?: Partial<ImageLimits>;
+  /**
+   * Prepares photos (decode, straighten, clean). Browsers: createBrowserImagePreparer() runs it
+   * in a worker (ISS-050). Default: on the calling thread with `imageDecoder`, in short steps.
+   */
+  imagePreparer?: ImagePreparer;
   /** false: send images to the engine as they are. */
   preprocess?: false | { passes?: PreprocessPass[] };
   /** PDF reader (text layer; rendering for scans). Without one, PDFs are rejected with a typed `invalid` error. */
@@ -33,6 +38,10 @@ export interface RotaAdapterOptions {
   thresholds?: Thresholds;
 }
 
+export interface ReadOptions {
+  signal?: AbortSignal;
+}
+
 export interface RotaImportDetails extends ExtractDetails {
   /** Suggestions for the user's template from the rota's key (confirm before applying). */
   suggestions: TemplateSuggestion[];
@@ -40,7 +49,9 @@ export interface RotaImportDetails extends ExtractDetails {
 
 export interface RotaImportAdapter extends RotaAdapter {
   /** extract() plus the page the evidence refers to, the rota's key and template suggestions. */
-  extractDetailed(input: RotaInput, template: RotaTemplate, ctx: { calendarId: CalendarId; now: Instant }): Promise<Result<RotaImportDetails>>;
+  extractDetailed(input: RotaInput, template: RotaTemplate, ctx: { calendarId: CalendarId; now: Instant }, options?: ReadOptions): Promise<Result<RotaImportDetails>>;
+  /** extract() with cancellation: an aborted signal stops reading (reason `cancelled`). */
+  extract(input: RotaInput, template: RotaTemplate, ctx: { calendarId: CalendarId; now: Instant }, options?: ReadOptions): Promise<Result<DraftBatch>>;
   /** Makes a template known to compare() (extract() registers its template automatically). */
   registerTemplate(template: RotaTemplate): void;
   /** Applies the user's answers/corrections to one draft and re-validates the batch. */
@@ -53,7 +64,7 @@ export function createRotaAdapter(options: RotaAdapterOptions = {}): RotaImportA
   const newId = options.newId ?? randomUuid;
   const thresholds = options.thresholds ?? DEFAULT_THRESHOLDS;
 
-  const extractOptions = () => ({
+  const extractOptions = (read?: ReadOptions) => ({
     newId,
     thresholds,
     ...(options.ocrEngine ? { ocrEngine: options.ocrEngine } : {}),
@@ -61,16 +72,18 @@ export function createRotaAdapter(options: RotaAdapterOptions = {}): RotaImportA
     ...(options.preprocess !== undefined ? { preprocess: options.preprocess } : {}),
     ...(options.pdf ? { pdf: options.pdf } : {}),
     ...(options.limits ? { limits: options.limits } : {}),
+    ...(options.imagePreparer ? { imagePreparer: options.imagePreparer } : {}),
+    ...(read?.signal ? { signal: read.signal } : {}),
   });
 
   return {
-    async extract(input, template, ctx) {
-      const result = await extractDraftBatch(input, template, ctx, extractOptions());
+    async extract(input, template, ctx, read?: ReadOptions) {
+      const result = await extractDraftBatch(input, template, ctx, extractOptions(read));
       if (result.ok) templates.set(template.id, template);
       return result;
     },
-    async extractDetailed(input, template, ctx) {
-      const result = await extractDetailed(input, template, ctx, extractOptions());
+    async extractDetailed(input, template, ctx, read?: ReadOptions) {
+      const result = await extractDetailed(input, template, ctx, extractOptions(read));
       if (!result.ok) return result;
       templates.set(template.id, template);
       return { ok: true, value: { ...result.value, suggestions: suggestFromLegend(template, result.value.legend) } };

@@ -8,6 +8,8 @@ import type { OcrEngine } from '../ocr';
 import { wasmSimdSupported } from './tesseract-wasm';
 import { createTesseractWorkerEngine, type WorkerLike } from './tesseract-worker-client';
 import { vendoredCoreFiles } from './vendor-manifest';
+import { createWorkerPreparer } from './prepare-client';
+import type { ImagePreparer } from '../image/preparer';
 
 export const OCR_WORKER_FILE = 'rota-ocr-worker.js';
 
@@ -45,4 +47,29 @@ export function createBrowserOcrEngine(options: BrowserOcrEngineOptions): OcrEng
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   });
   return inner;
+}
+
+export interface BrowserImagePreparerOptions {
+  /** Same folder as for createBrowserOcrEngine: the preparer runs the same rota-ocr-worker.js. */
+  assetBase: string;
+  /** Creates the classic worker from its URL. Default: `new Worker(url)`. */
+  createWorker?: (url: string) => WorkerLike;
+}
+
+/**
+ * Photo preparation (decode, straighten, clean) in its own instance of the OCR worker script,
+ * so the page's thread stays free (ISS-050). No new file to serve. Falls back to decoding on
+ * the page when the worker cannot (no OffscreenCanvas); pass the result to
+ * createRotaAdapter({ imagePreparer }).
+ */
+export function createBrowserImagePreparer(options: BrowserImagePreparerOptions): ImagePreparer {
+  const base = options.assetBase.endsWith('/') ? options.assetBase : `${options.assetBase}/`;
+  const makeWorker =
+    options.createWorker ??
+    ((url: string) => {
+      const W = (globalThis as { Worker?: new (u: string) => WorkerLike }).Worker;
+      if (!W) throw new Error('Web Workers are not available');
+      return new W(url);
+    });
+  return createWorkerPreparer({ createWorker: () => makeWorker(`${base}${OCR_WORKER_FILE}`) });
 }

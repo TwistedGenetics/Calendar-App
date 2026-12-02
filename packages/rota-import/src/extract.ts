@@ -8,23 +8,20 @@ import { fingerprintBytes, fingerprintOcr } from './fingerprint';
 import { uuidFromSeed } from './ids';
 import { analyseLayout, rowIsCoherent, type Block, type TableRow } from './layout';
 import {
+  applySteps,
+  cancelled,
   checkImageHeader,
-  checkSize,
   createCanvasImageDecoder,
-  defaultClock,
+  createInThreadPreparer,
   encodePng,
-  expired,
-  imageError,
-  preprocessRota,
   resolveLimits,
   type Clock,
-  type Deadline,
   type GrayImage,
   type ImageDecoder,
   type ImageLimits,
+  type ImagePreparer,
   type PreprocessOptions,
   type PreprocessReport,
-  type RgbaImage,
 } from './image/index';
 
 /** The browser canvas decoder when this runtime can decode images itself. */
@@ -51,6 +48,13 @@ export interface ExtractOptions {
   limits?: Partial<ImageLimits>;
   /** Clock for the time budgets (tests). */
   clock?: Clock;
+  /**
+   * Prepares photos (decode + preprocess). Default: on the calling thread with `imageDecoder`.
+   * Browsers: createBrowserImagePreparer() runs it in a worker (ISS-050).
+   */
+  imagePreparer?: ImagePreparer;
+  /** Cancels reading (reason `cancelled`). */
+  signal?: AbortSignal;
   /** false: send images to the engine as they are. Default: the passes in DEFAULT_PASSES. */
   preprocess?: false | { passes?: PreprocessPass[] };
   /** Reads PDFs (text layer, or rendered pages for OCR). */
@@ -93,14 +97,16 @@ export interface PageInfo {
 }
 
 
-async function recognise(engine: OcrEngine, image: OcrImage, preprocessed: boolean): Promise<Result<OcrDocument>> {
+async function recognise(engine: OcrEngine, image: OcrImage, preprocessed: boolean, signal?: AbortSignal): Promise<Result<OcrDocument>> {
+  if (signal?.aborted) return cancelled();
   let recognised: Result<OcrDocument>;
   try {
-    recognised = await engine.recognize(image, { preprocessed });
+    recognised = await engine.recognize(image, { preprocessed, ...(signal ? { signal } : {}) });
   } catch {
     return err('unknown', 'Text recognition failed.');
   }
-  if (!recognised.ok) return err(recognised.error.code === 'invalid' ? 'invalid' : 'unknown', 'Text recognition failed.');
+  if (signal?.aborted) return cancelled();
+  if (!recognised.ok) return err(recognised.error.code === 'invalid' ? 'invalid' : 'unknown', 'Text recognition failed.', recognised.error.reason ? { reason: recognised.error.reason } : {});
   const doc = validateOcrDocument(recognised.value);
   if (!doc.ok) return err('unknown', 'Text recognition returned an unusable result.', doc.error.issues ? { issues: doc.error.issues } : {});
   return doc;
@@ -139,43 +145,32 @@ async function prepareSource(input: RotaInput, opts: ExtractOptions): Promise<Re
       const header = checkImageHeader(bytes, checked.value, limits);
       if (!header.ok) return header;
       const decoder = opts.imageDecoder === 'auto' ? autoImageDecoder() : opts.imageDecoder;
-      if (!decoder || opts.preprocess === false) {
+      const preparer = opts.imagePreparer ?? (decoder ? createInThreadPreparer(decoder, opts.clock ? { clock: opts.clock } : {}) : undefined);
+      if (!preparer || opts.preprocess === false) {
         return ok({
           fingerprint,
           attempts: [
             async () => {
-              const doc = await recognise(engine, { bytes, mimeType: checked.value }, false);
+              const doc = await recognise(engine, { bytes, mimeType: checked.value }, false, opts.signal);
               return doc.ok ? ok({ doc: doc.value, page: null }) : doc;
             },
           ],
         });
       }
-      const clock = opts.clock ?? defaultClock;
-      const deadline: Deadline = { at: clock() + limits.prepareTimeoutMs, now: clock };
-      let decoded: Result<RgbaImage>;
-      try {
-        decoded = await decoder.decode(bytes, checked.value, { maxPixels: limits.maxDecodedPixels, timeoutMs: limits.decodeTimeoutMs, limits });
-      } catch {
-        return imageError('image_unreadable', 'The image could not be read.');
-      }
-      if (!decoded.ok) return decoded.error.reason ? decoded : imageError('image_unreadable', 'The image could not be read.');
-      const fits = checkSize(decoded.value.width, decoded.value.height, limits);
-      if (!fits.ok) return fits;
-      if (expired(deadline)) return imageError('image_timeout', 'Preparing the image took too long.');
-      const rgba = decoded.value;
       const passes = opts.preprocess?.passes ?? DEFAULT_PASSES;
       return ok({
         fingerprint,
         attempts: passes.map((pass) => async () => {
-          const pre = preprocessRota(rgba, { maxWorkingPixels: limits.maxDecodedPixels, ...pass.options, deadline });
+          const pre = await preparer.prepare({ bytes, mimeType: checked.value, preprocess: { maxWorkingPixels: limits.maxDecodedPixels, ...pass.options }, limits, ...(opts.signal ? { signal: opts.signal } : {}) });
           if (!pre.ok) return pre;
-          const doc = await recognise(engine, preprocessedImage(pre.value.image), true);
+          const doc = await recognise(engine, preprocessedImage(pre.value.image), true, opts.signal);
           if (!doc.ok) return doc;
           const image = pre.value.image;
+          const transforms = pre.value.transforms;
           let png: Uint8Array | null = null;
           return ok({
             doc: doc.value,
-            page: { width: image.width, height: image.height, png: () => (png ??= encodePng(image)), toSource: pre.value.toSource, report: pre.value.report, pass: `photo: ${pass.label}` },
+            page: { width: image.width, height: image.height, png: () => (png ??= encodePng(image)), toSource: (p: { x: number; y: number }) => applySteps(transforms, p), report: pre.value.report, pass: `photo: ${pass.label}` },
           });
         }),
       });
@@ -253,7 +248,9 @@ export async function extractDetailed(input: RotaInput, template: RotaTemplate, 
   let lastError: Result<never> | null = null;
   const passes: ExtractDetails['passes'] = [];
   for (const attempt of source.value.attempts) {
+    if (opts.signal?.aborted) return cancelled();
     const read = await attempt();
+    if (!read.ok && read.error.reason === 'cancelled') return read;
     if (!read.ok) {
       lastError = read;
       continue;

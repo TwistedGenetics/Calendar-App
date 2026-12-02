@@ -1,10 +1,12 @@
-// Web Worker entry for the WebAssembly OCR engine. The app bundles this file as a
-// classic worker script (see scripts/bundle-worker.ts) and serves it together with the
-// vendored tesseract-core-*.js. The worker loads the core only from the app's own origin
+// Web Worker entry for the WebAssembly OCR engine and for photo preparation (ISS-050: decode,
+// straighten and clean off the page's thread). The app bundles this file as a classic worker
+// script (see scripts/bundle-worker.ts) and serves it together with the vendored
+// tesseract-core-*.js; one instance reads text, another can prepare photos. The worker loads the core only from the app's own origin
 // (never a CDN), refuses wasm and language data whose SHA-256 is not the vendored one,
 // sends nothing anywhere but back to the page, and writes no logs.
 import { err } from '@synclife/contracts';
 import { TesseractWasmSession, type TesseractCoreFactory } from './tesseract-wasm';
+import { handlePrepare } from './prepare-worker';
 import { isLocalScriptUrl, type FromWorker, type ToWorker } from './worker-protocol';
 
 interface WorkerScope {
@@ -36,6 +38,7 @@ export function installTesseractWorker(scope: WorkerScope): void {
       session = created.value;
       return scope.postMessage({ type: 'ready' });
     }
+    if (msg.type === 'prepare') return handlePrepare(msg, (m, transfer) => scope.postMessage(m, transfer));
     if (msg.type === 'recognize') {
       if (!session) return scope.postMessage({ type: 'result', id: msg.id, result: err('unknown', 'Text recognition is not ready.') });
       const input = msg.pixels

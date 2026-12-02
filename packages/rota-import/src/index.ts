@@ -5,7 +5,7 @@
 export const ROTA_IMPORT_PACKAGE_STATUS = 'v0.2-implementation' as const;
 
 export { createRotaAdapter } from './adapter';
-export type { RotaAdapterOptions, RotaImportAdapter, RotaImportDetails } from './adapter';
+export type { RotaAdapterOptions, RotaImportAdapter, RotaImportDetails, ReadOptions } from './adapter';
 export { reviseDraft } from './revise';
 export type { DraftChanges } from './revise';
 export { compareBatch, eventIdFor, isDayMarker } from './compare';
@@ -24,8 +24,8 @@ export { looksSuspicious } from './text';
 export { resolveLocal } from './dates';
 
 // Image pipeline (pure TypeScript) and the browser image decoder.
-export { preprocessRota, DEFAULT_PREPROCESS, createCanvasImageDecoder, checkImageHeader, encodePng, imageDimensions, grayOf, DEFAULT_IMAGE_LIMITS, resolveLimits } from './image/index';
-export type { PreprocessOptions, PreprocessReport, PreprocessResult, ImageDecoder, DecodeOptions, ImageLimits, ImageErrorReason, RgbaImage, GrayImage } from './image/index';
+export { preprocessRota, preprocessRotaAsync, createInThreadPreparer, applySteps, DEFAULT_PREPROCESS, createCanvasImageDecoder, checkImageHeader, encodePng, imageDimensions, grayOf, DEFAULT_IMAGE_LIMITS, resolveLimits } from './image/index';
+export type { PreprocessOptions, PreprocessReport, PreprocessResult, ImagePreparer, PreparedPage, PrepareRequest, TransformStep, ImageDecoder, DecodeOptions, ImageLimits, ImageErrorReason, RgbaImage, GrayImage } from './image/index';
 
 // OCR engines: WebAssembly Tesseract (in a worker or in-thread).
 export { createTesseractWasmEngine, TesseractWasmSession, wasmSimdSupported, verifyAsset, toPgm } from './engines/tesseract-wasm';
@@ -33,8 +33,10 @@ export type { TesseractCoreFactory, TesseractCoreModule, TesseractWasmAssets, Te
 export { createTesseractWorkerEngine } from './engines/tesseract-worker-client';
 export type { TesseractWorkerEngineOptions, WorkerLike } from './engines/tesseract-worker-client';
 export { installTesseractWorker } from './engines/tesseract-worker';
-export { createBrowserOcrEngine, OCR_WORKER_FILE } from './engines/browser-engine';
-export type { BrowserOcrEngineOptions } from './engines/browser-engine';
+export { createBrowserOcrEngine, createBrowserImagePreparer, OCR_WORKER_FILE } from './engines/browser-engine';
+export type { BrowserOcrEngineOptions, BrowserImagePreparerOptions } from './engines/browser-engine';
+export { createWorkerPreparer } from './engines/prepare-client';
+export type { WorkerPreparerOptions } from './engines/prepare-client';
 export { VENDORED_TESSERACT, vendoredCoreFiles } from './engines/vendor-manifest';
 export { parseTesseractTsv } from './engines/tesseract-tsv';
 export { isLocalScriptUrl } from './engines/worker-protocol';
