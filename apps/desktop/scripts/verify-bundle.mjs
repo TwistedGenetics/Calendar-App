@@ -160,12 +160,14 @@ async function main() {
       assert.equal(rec.sandbox, true);
     });
     const win = rec.windows[0];
-    check('one hardened window loading app://synclife/index.html', () => {
+    check('one hardened window loading app://synclife/index.html; secure-storage protection os passed to the preload', () => {
       assert.equal(rec.windows.length, 1);
       assert.equal(win.loadedUrl, 'app://synclife/index.html');
       const w = win.options.webPreferences;
       assert.equal(w.contextIsolation && w.sandbox && w.webSecurity && !w.nodeIntegration && !w.devTools, true);
       assert.equal(w.preload, path.join(dist, 'preload.cjs'));
+      // safeStorage can encrypt (fake Keychain): the preload is told 'os' through argv (ADR-020).
+      assert.deepEqual(w.additionalArguments, ['--synclife-secure-protection=os']);
       assert.equal(win.options.titleBarStyle, 'hiddenInset');
     });
     check('navigation, window.open and webviews are blocked', () => {
