@@ -1,38 +1,11 @@
 // ICS export per calendar (RFC 5545). Pure: the same calendar and events always
 // give byte-identical output (DTSTAMP comes from the event's updatedAt, never the clock).
-import type { Calendar, CalendarEvent, EventId, Recurrence } from '@synclife/contracts';
+import type { Calendar, CalendarEvent, IcsExportOptions, IcsExportResult, Recurrence } from '@synclife/contracts';
 import { MS_DAY, parseInstant, parseLocalDate, timeOfWall, wallAtDay } from '../civil';
 import { ABSENCE_KINDS } from '../kinds';
 import { isKnownZone, resolveWall, toWall, wallToInstantCompatible } from '../tz';
 import { escapeText, paramValue, serialise } from './text';
 import { formatUtc, formatWall, vtimezoneLines } from './vtimezone';
-
-export interface IcsExportOptions {
-  /**
-   * 'tzid' (default): local times with TZID and one VTIMEZONE per zone used.
-   * 'utc': single timed events use UTC ("Z") times. Recurring timed events always
-   * use TZID, because RRULE expansion in UTC would drift by an hour across DST.
-   */
-  timeFormat?: 'tzid' | 'utc';
-  /** PRODID value (default "-//SYNC LIFE//Calendar Engine//EN"). */
-  prodId?: string;
-  /**
-   * Add X-SYNCLIFE-KIND, X-SYNCLIFE-SHIFT-CODE, X-SYNCLIFE-BREAK-MINUTES,
-   * X-SYNCLIFE-ZONE (when DTSTART carries no TZID: all-day or UTC) and, on moved
-   * occurrences, X-SYNCLIFE-EVENT-ID (default true). Other clients ignore them;
-   * importIcs uses them for a lossless round trip.
-   */
-  extensions?: boolean;
-}
-
-export interface IcsExportResult {
-  /** The iCalendar stream: CRLF line endings, folded at 75 octets. */
-  text: string;
-  /** Number of VEVENT components written. */
-  eventCount: number;
-  /** Live events of this calendar that could not be written (malformed; use validateEvent). */
-  skipped: { eventId: EventId; reason: 'invalid_zone' | 'invalid_time' | 'invalid_date' }[];
-}
 
 export const DEFAULT_PROD_ID = '-//SYNC LIFE//Calendar Engine//EN';
 

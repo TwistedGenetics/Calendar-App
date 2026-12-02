@@ -2,6 +2,7 @@
 import type { AllDayEvent, CalendarEvent, EventId, ExpandOptions, ExpansionResult, Occurrence, TimeWindow } from '@synclife/contracts';
 import { MS_DAY, dayOfWall, formatInstant, formatLocalDate, parseInstant, parseLocalDate, timeOfWall, wallAtDay } from './civil';
 import { ruleDays, toRuleSpec } from './recurrence';
+import { leaveCoversWork } from './leaveFlag';
 import { isKnownZone, toWall, wallToInstantCompatible } from './tz';
 
 /**
@@ -38,6 +39,8 @@ function occurrence(e: CalendarEvent, span: Span, day: number, seriesId: string 
   if (e.breakMinutes !== undefined) o.breakMinutes = e.breakMinutes;
   if (e.shiftCode !== undefined) o.shiftCode = e.shiftCode;
   if (e.location !== undefined) o.location = e.location;
+  // v0.3 (ISS-060): copied only when true, so other occurrences are unchanged.
+  if (leaveCoversWork(e)) (o as Occurrence & { leaveCoversWork?: boolean }).leaveCoversWork = true;
   return o;
 }
 

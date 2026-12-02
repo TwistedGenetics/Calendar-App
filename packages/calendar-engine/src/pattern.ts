@@ -7,117 +7,11 @@
 // period P the days P apart are compared; agreement is corrected for chance
 // (Cohen's kappa, from the label frequencies) so that "mostly OFF" rotas do not
 // look periodic by accident, then scaled by how many whole cycles were seen.
-import type { CalendarId, DateRange, EventDraft, EventKind, IanaZone, LocalDate, LocalTime, Occurrence } from '@synclife/contracts';
+import type { CalendarId, DateRange, DetectOptions, EventDraft, LocalDate, Occurrence, PatternDay, PatternDetection, PatternShift, ProjectOptions, Projection, ShiftPattern } from '@synclife/contracts';
 import { MS_MINUTE, dayOfWall, formatInstant, formatLocalDate, formatLocalTime, parseLocalDate, parseLocalTime, timeOfWall, wallAtDay } from './civil';
 import { stableUuid } from './ids';
 import { WORK_KINDS } from './kinds';
 import { isKnownZone, resolveWall, toWall } from './tz';
-
-export interface PatternShift {
-  title: string;
-  kind: EventKind;
-  shiftCode?: string;
-  /** Wall-clock times in the pattern zone. */
-  startTime: LocalTime;
-  endTime: LocalTime;
-  /** Local days after the start day on which the shift ends (1 for a night shift). */
-  endDayOffset: number;
-  breakMinutes?: number;
-  location?: string;
-}
-
-export interface PatternDay {
-  /** Day in the cycle: its dates are anchorDate + offset + k * periodDays. */
-  offset: number;
-  /** The usual shifts starting on this cycle day; empty = rest day. */
-  shifts: PatternShift[];
-  /** Days observed at this offset (leave excluded). 0 = never seen: nothing is predicted. */
-  observed: number;
-  /** Share of those days that match `shifts` (0..1). */
-  agreement: number;
-}
-
-export interface ShiftPattern {
-  calendarId: CalendarId;
-  zone: IanaZone;
-  periodDays: number;
-  /** First observed day; cycle day 0. */
-  anchorDate: LocalDate;
-  days: PatternDay[];
-  /** 0..1: chance-corrected agreement times an evidence factor for the number of cycles seen. */
-  confidence: number;
-  evidence: {
-    observedFrom: LocalDate;
-    /** Inclusive. */
-    observedUntil: LocalDate;
-    cycles: number;
-    comparedDays: number;
-    matchedDays: number;
-    agreement: number;
-    chanceAgreement: number;
-    kappa: number;
-    /** Days that differ from the usual shifts for their cycle day (swaps, overtime, sickness...). */
-    mismatches: LocalDate[];
-    /** Leave days, ignored when comparing. */
-    leaveDays: LocalDate[];
-  };
-  /** Next best periods, for "did you mean" UI. */
-  alternatives: { periodDays: number; confidence: number }[];
-}
-
-export type PatternDetection =
-  | { status: 'found'; pattern: ShiftPattern }
-  | {
-      status: 'none';
-      reason: 'no_shifts' | 'not_enough_data' | 'no_repeating_cycle';
-      observedDays: number;
-      /** Best confidence seen when the reason is `no_repeating_cycle`. */
-      bestConfidence?: number;
-      bestPeriodDays?: number;
-    };
-
-export interface DetectOptions {
-  /** Shortest and longest cycle to consider (defaults 1 and 56 days). */
-  minPeriodDays?: number;
-  maxPeriodDays?: number;
-  /** Whole cycles that must be observed (default 2, minimum 2). */
-  minCycles?: number;
-  /** Below this the result is `no_repeating_cycle` (default 0.5). */
-  minConfidence?: number;
-  /** Zone for wall-clock times and local days (default: the most common occurrence zone). */
-  zone?: IanaZone;
-  /** Only look at days in this range (start inclusive, end exclusive). */
-  range?: DateRange;
-}
-
-export interface ProjectOptions {
-  /** Existing occurrences: a date with a shift, work, rest or leave entry on the pattern's calendar gets no prediction. */
-  existing?: Occurrence[];
-  /** Nothing is proposed from a pattern below this confidence (default 0.5). */
-  minConfidence?: number;
-  /** Cycle days observed less consistently than this are skipped (default 0.5). */
-  minDayAgreement?: number;
-  /** Longest range accepted (default 366 days). */
-  maxDays?: number;
-}
-
-/** A proposed shift. Never saved automatically: the user reviews and confirms each draft. */
-export interface PredictedShift {
-  prediction: true;
-  date: LocalDate;
-  cycleDay: number;
-  /** pattern.confidence x the cycle day's agreement. */
-  confidence: number;
-  draft: EventDraft;
-  /** True when a wall-clock time fell in a DST gap and was moved forward. */
-  adjusted: boolean;
-}
-
-export interface Projection {
-  status: 'ok' | 'low_confidence';
-  predictions: PredictedShift[];
-  skipped: { date: LocalDate; reason: 'existing' | 'low_agreement' | 'unobserved' }[];
-}
 
 const WILDCARD = '*';
 const OFF = 'OFF';
