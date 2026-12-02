@@ -8,6 +8,15 @@
   flex-direction: column;
   overflow: hidden;
 }
+/* The decorative arcs belong to the phone welcome; on wide windows they would cross the title bar. */
+.app.acct[data-layout='desktop']::before,
+.app.acct[data-layout='desktop']::after {
+  display: none;
+}
+.app.acct .titlebar {
+  position: relative;
+  z-index: 2;
+}
 .acct-body {
   position: relative;
   z-index: 1;

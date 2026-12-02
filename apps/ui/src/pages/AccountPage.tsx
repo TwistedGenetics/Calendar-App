@@ -53,13 +53,13 @@ function Field({ label, error, hint, children, id }: { label: string; error?: st
       </label>
       {children({ id: fid, 'aria-invalid': !!error, ...(describedBy ? { 'aria-describedby': describedBy } : {}) })}
       {error ? (
-        <span className="error-text" id={`${fid}-err`}>
+        <p className="error-text" id={`${fid}-err`}>
           {error}
-        </span>
+        </p>
       ) : hint ? (
-        <span className="hint" id={`${fid}-hint`}>
+        <p className="hint" id={`${fid}-hint`}>
           {hint}
-        </span>
+        </p>
       ) : null}
     </div>
   );
@@ -80,7 +80,7 @@ const FrameContext = createContext<{ titlebar: ReactNode; mobile: boolean }>({ t
 function Shell({ title, sub, children, onBack, backLabel }: { title: string; sub?: ReactNode; children: ReactNode; onBack?: () => void; backLabel?: string }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const { titlebar, mobile } = useContext(FrameContext);
-  useEffect(() => heading.current?.focus(), [title]);
+  useEffect(() => heading.current?.focus({ preventScroll: true }), [title]);
   return (
     <div className="app welcome acct" data-layout={mobile ? 'mobile' : 'desktop'} aria-busy="false">
       {titlebar}
@@ -133,11 +133,11 @@ function ChooseConnection({ onBack }: { onBack?: () => void }) {
               { value: 'server', label: 'Household server', icon: <LuServer aria-hidden="true" /> },
             ]}
           />
-          <span className="hint">
+          <p className="hint">
             {mode === 'demo'
               ? 'Runs on this device with a synthetic household. Nothing leaves this device, and it resets when you close the app.'
               : 'Your own SYNC LIFE server. Your partner connects to the same address.'}
-          </span>
+          </p>
         </div>
         {mode === 'server' ? (
           <Field label="Server address" error={form.errors.serverUrl} hint={!remoteConnectionAvailable() ? 'Household servers aren’t available in this version yet.' : 'For example https://calendar.example.org'}>
