@@ -91,7 +91,7 @@ Set these:
 | `SYNCLIFE_HOST` | The `100.x.y.z` address from 2.3. The server listens only on Tailscale. |
 | `SYNCLIFE_PORT` | `8787` (default) |
 | `SYNCLIFE_TLS_CERT`, `SYNCLIFE_TLS_KEY` | The two files from 2.3 |
-| `SYNCLIFE_ALLOW_ORIGINS` | `capacitor://localhost https://localhost` (the iOS and Android apps), plus the PWA's https address if you host one |
+| `SYNCLIFE_ALLOW_ORIGINS` | `capacitor://localhost https://localhost` (the iOS and Android apps), plus `app://synclife` for the desktop app (to be confirmed on a Mac) and the PWA's https address if you host one |
 | `SYNCLIFE_NODE` | The full path of `node` if launchd cannot find it (Homebrew: `/opt/homebrew/bin/node`) |
 | The commented lifetimes and retention | Leave them unset for the defaults (SESSIONS.md §1), or set the values you decide |
 
@@ -185,7 +185,7 @@ Each app may only connect to the origins in its Content-Security-Policy. The hou
 | --- | --- | --- |
 | iOS and Android (Capacitor) | `node --import tsx apps/mobile/scripts/build-web.ts --connect-src https://synclife-home.example-tailnet.ts.net:8787`. In the candidates workflow, set the repository variable **`SYNCLIFE_SERVER_ORIGIN`** to the same origin (a workflow run needs owner approval) | `capacitor://localhost` (iOS), `https://localhost` (Android) |
 | PWA | `node --import tsx apps/web/scripts/build.ts --connect-src https://synclife-home.example-tailnet.ts.net:8787`, then host `apps/web/dist` at an https address (**not covered by this kit**) | That https address |
-| Desktop (Electron) | **Not possible yet.** `apps/desktop/src/main.ts` has `CONNECT_ORIGINS = []` "until hosting is approved", and there is no build flag (Stream E) | `app://synclife` once it is |
+| Desktop (Electron, the DMG) | `node apps/desktop/scripts/build.mjs --connect-src https://synclife-home.example-tailnet.ts.net:8787` (Stream E, `a5129aa`): the origin goes into the CSP and the main process's request filter | `app://synclife` (Stream E's finding; **still to be confirmed on a Mac**: check `server.log` for `origin_not_allowed` at the first sign-in) |
 
 ## 5. Create the household and pair (in the app)
 
@@ -238,6 +238,6 @@ While the server is down, the apps keep working from their own copy and queue ch
 ## 8. Limits of this kit (for the owner and the lead)
 
 - **One process per database.** Rate limits, the proof replay cache and realtime streams are in memory, and reset at restart.
-- **PWA hosting is not included.** The desktop app cannot reach a household server yet (section 4).
+- **PWA hosting is not included.** The desktop app's origin (`app://synclife`) has not been confirmed against a running server on a Mac (section 4).
 - **Not tested on a real Mac or phone here.** The script, the launchd and systemd files and the restore path are tested on Linux in CI-like conditions only. That includes the property lists, which are parsed with Python's `plistlib`. `caffeinate`, `launchctl` and `tailscale cert` on macOS are not exercised by the tests. The first run on the Mac is the real test: start with `check`, then `serve` in the foreground.
 - **No device test that "stay signed in" survives an app restart** in the real iOS or Android WebView (SESSION-VERIFICATION.md, gap G3). Check it during the beta: sign in, force-quit, reopen 20 minutes later.
