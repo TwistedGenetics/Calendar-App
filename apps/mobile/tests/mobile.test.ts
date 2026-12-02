@@ -144,3 +144,13 @@ test('native projects are not generated or committed by this stream', () => {
   assert.equal(existsSync(path.join(root, 'ios')), false);
   assert.equal(existsSync(path.join(root, 'android')), false);
 });
+
+test('android versionCode patch: Groovy and Kotlin DSL, validated', async () => {
+  const { patchAndroidVersionCode } = await import('../src/native-config');
+  const groovy = 'android {\n    defaultConfig {\n        applicationId "com.example.synclife"\n        versionCode 1\n        versionName "1.0"\n    }\n}\n';
+  assert.match(patchAndroidVersionCode(groovy, 42), /versionCode 42\n/);
+  assert.equal(patchAndroidVersionCode(patchAndroidVersionCode(groovy, 42), 43), patchAndroidVersionCode(groovy, 43));
+  assert.match(patchAndroidVersionCode('android { defaultConfig { versionCode = 1 } }', 7), /versionCode = 7/);
+  for (const bad of [0, -1, 1.5, Number.NaN, 2_100_000_001]) assert.throws(() => patchAndroidVersionCode(groovy, bad), Error, String(bad));
+  assert.throws(() => patchAndroidVersionCode('plugins {}', 2));
+});

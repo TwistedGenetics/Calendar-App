@@ -82,3 +82,15 @@ export function patchInfoPlist(xml: string, strings: Readonly<Record<string, str
   }
   return out;
 }
+
+/**
+ * Sets defaultConfig.versionCode in android/app/build.gradle (Groovy or Kotlin DSL).
+ * Android only installs an update over an existing app when the versionCode does not
+ * go down and the signing key is the same; CI passes its run number here.
+ */
+export function patchAndroidVersionCode(gradle: string, versionCode: number): string {
+  if (!Number.isInteger(versionCode) || versionCode < 1 || versionCode > 2_100_000_000) throw new Error('versionCode must be an integer from 1 to 2100000000');
+  const pattern = /(\bversionCode\s*=?\s*)\d+/;
+  if (!pattern.test(gradle) || !/defaultConfig\s*\{/.test(gradle)) throw new Error('Unrecognised build.gradle (no defaultConfig versionCode)');
+  return gradle.replace(pattern, (_m, prefix: string) => `${prefix}${versionCode}`);
+}
