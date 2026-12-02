@@ -49,7 +49,7 @@ Every adapter passes the same conformance suite (`tests/secure-storage-conforman
 | `sign(bytes)` | Raw `r‖s` (64 bytes) as JWS ES256 uses; input 1 byte to 64 KiB, else `invalid_argument` |
 | `reset()` | Forgets the key pair; the next use makes a new one (sign-out, revocation) |
 
-The private key is generated non-extractable and stays in IndexedDB as a `CryptoKey`: `exportKey` fails for every format (checked in Chrome by `tests/web-secure-storage.browser.test.ts`), so page script can use it while the page is open but cannot copy it. Native shells do not offer `deviceKey`; their sessions use the Keychain/Keystore.
+The private key is generated non-extractable and stays in IndexedDB as a `CryptoKey`: `exportKey` fails (checked in Chrome for pkcs8 and jwk, and for the AES key's raw and jwk, by `tests/web-secure-storage.browser.test.ts`), so page script can use it while the page is open but cannot copy it. Native shells do not offer `deviceKey`; their sessions use the Keychain/Keystore.
 
 ## Install and update service (PWA, contract v0.3 `PlatformServices.install`; for Stream A)
 
