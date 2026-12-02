@@ -29,6 +29,7 @@ Sprint 2 functions that are not (yet) in the contract are exported by name; thei
 | `detectShiftPattern` | `(occurrences, calendarId, { minPeriodDays?, maxPeriodDays?, minCycles?, minConfidence?, zone?, range? }) => PatternDetection` |
 | `projectPattern` | `(pattern, range: DateRange, { existing?, minConfidence?, minDayAgreement?, maxDays? }) => Projection` |
 | `stableUuid` | `(...parts: string[]) => string` (deterministic version-8 UUID; not a security primitive) |
+| `explainAbsences` | `(input: AvailabilityInput) => AbsenceEffect[]` (sprint 3; proposal [engine-004](../../docs/contract-proposals/engine-004-absence-semantics-and-v03.md)) |
 
 The package also exports these constants:
 
@@ -39,7 +40,7 @@ The package also exports these constants:
 | `GOOD_DAY_MINUTES` | 180 |
 | `LIMITS` | Field limits; they mirror the contract's zod schemas |
 | `WORK_KINDS` | `shift`, `work` |
-| `ABSENCE_KINDS` | `rest`, `leave` (never block on work calendars) |
+| `ABSENCE_KINDS` | `rest`, `leave`: the only absence kinds, and only on work calendars (see [Absence semantics](#absence-semantics-sprint-3-iss-043)) |
 | `MAX_ICS_LENGTH` | 10,000,000 characters |
 | `DEFAULT_PROD_ID` | `-//SYNC LIFE//Calendar Engine//EN` |
 
@@ -117,15 +118,47 @@ This is a presentation-level check, not a security boundary (ADR-004).
 ### `calculateAvailability(input)`
 Produces one entry per local date in `[startDate, endDate)` in `input.zone`.
 
-- **Waking hours:** taken from `rules`. A `wakeEnd` at or before `wakeStart` means the next day.
-- **Busy time:** every timed occurrence on a known calendar is busy. All-day occurrences never block, so rota day markers never block. `rest` and `leave` occurrences on work calendars never block either, timed or not (they mark absence from work).
+- **Waking hours:** taken from `rules`. A `wakeEnd` at or before `wakeStart` means the next day. A time in a DST gap moves forward; an ambiguous time takes the earlier instant.
 - **Waking window:** every day (unknown days too) has `wake: { start, end }` as instants, correct on DST days.
-- **Buffers:** `shift` and `work` occurrences on work calendars get travel time before and after, unless their location matches `travelExemptPattern`. If they end on a later local day than they start, they also get rest time after.
+- **Coverage:** a partner's rota is *confirmed* up to local midnight (in `input.zone`) at the end of their `knownUntil`, and *unknown* from then on. `knownUntil: null` is always confirmed. A work-calendar owner with no coverage entry, or with an unparsable date, is never confirmed. With duplicate entries the earliest date wins.
+- **Unknown days:** a day is `unknown` for every partner whose unknown period starts before the day's waking hours end. It has no windows and is never free, whatever events or absences it contains (busy blocks are still listed). With waking hours that end by midnight this is simply "every day after `knownUntil`". With waking hours that run past midnight, the last confirmed day is unknown too, because its last hours are on an unknown date (sprint 3).
+- **Busy time:** only timed occurrences on calendars in `calendars` count.
+  - All-day occurrences never block and never free, so rota day markers change nothing.
+  - Explicit absences (timed `rest`/`leave` on a work calendar) follow the [absence semantics](#absence-semantics-sprint-3-iss-043) below.
+  - `shift` and `work` occurrences on work calendars are busy where no trusted absence on the same calendar covers them, plus buffers.
+  - Every other timed occurrence is busy as it stands, with no buffers. That includes family plans, meetings, a `holiday` or `other` event coded "AL", and `rest`/`leave` on the family calendar.
+- **Buffers:** each remaining piece of a `shift`/`work` occurrence gets `travelMinutes` before and after, unless the occurrence's location matches `travelExemptPattern` (case-insensitive; an invalid pattern exempts nothing). It also gets `restAfterNightMinutes` after it when the piece ends on a later local day than the occurrence began (ending exactly at local midnight is not later). Without absences the piece is the whole occurrence, which is the sprint 1 rule.
 - **Windows and status:** windows shorter than `minWindowMinutes` are dropped. Status is `good` (at least 180 minutes), `limited` or `none`.
-- **Unknown days:** a day after a partner's `knownUntil` is `unknown`, with no windows. So is every day for a work-calendar owner who has no coverage entry: missing coverage is never free.
-- **Reasons and busy blocks:** reasons are structured `WindowReason` codes. Busy blocks include their buffers.
-- **Input:** pass occurrences expanded at least one day beyond each end of the range.
+- **Reasons and busy blocks:** reasons are structured `WindowReason` codes. Busy blocks include their buffers. A work occurrence trimmed by an absence is listed as one busy block per remaining piece: two for leave in the middle, none when it is wholly on leave. The reasons at its boundaries carry the work event's id and that piece's own travel and rest.
+- **Input:** pass occurrences expanded at least one day beyond each end of the range. The same occurrence (event id and start) passed twice counts once.
 - **Errors:** an invalid zone, dates, times, negative minutes, or a range of more than 3,660 days throws `RangeError`.
+
+### Absence semantics (sprint 3, ISS-043)
+Ruling (ChatGPT review 01): *"Unknown rota coverage stays unknown. Timed absence may count as free only with confirmed coverage and absence semantics."*
+
+1. **What is an absence.** It must have kind `rest` or `leave` (`ABSENCE_KINDS`) and be on a work calendar. The absent person is that calendar's owner. The engine never infers an absence from a title or shift code.
+2. **All-day absences** (rota day markers) never block and never free. Work recorded on the same day stays busy. That data conflicts, so the engine stays conservative; rota import never writes both (ADR-015).
+3. **Timed absences** are split at the owner's coverage cut-off:
+   - the **trusted** part (inside confirmed coverage) is not busy. It removes its overlap from `shift`/`work` occurrences **on the same calendar** and nothing else. Meetings and other kinds on that calendar, the owner's other work calendars, family plans and the partner's events all stay busy;
+   - the **untrusted** part (from the cut-off on) is an ordinary busy event, with no buffers.
+4. **Overlapping absences** act as their union. Touching absences join up.
+5. **Remaining work** is split into pieces, and each piece gets its buffers as above. Leave at the end of an office day moves the travel to the new end. Leave over a whole night shift removes the shift, its travel and its post-night rest. Leave over only part of a night keeps rest after any remaining piece that ends after midnight.
+6. **Unknown coverage wins.** A day that is unknown for anyone stays unknown, whatever absences exist. An absence never turns unknown time into free time.
+
+| Example (Wed 2 Dec, GMT, default rules, both rotas confirmed) | Free windows |
+| --- | --- |
+| Office 08:00-17:00 | 17:30-22:30 |
+| Office 08:00-17:00 + timed `leave` 13:00-17:00 on the same work calendar | 13:30-22:30 |
+| Office 08:00-17:00 + timed `leave` 10:00-14:00 | 10:30-13:30, 17:30-22:30 |
+| Office 08:00-17:00 + timed `leave` 11:00-12:00 (travel fills the gap) | 17:30-22:30 |
+| Timed `leave` 13:00-17:00, no work that day | 08:00-22:30 |
+| Office 08:00-17:00 + `other` "AL" 13:00-17:00, or `leave` on the family calendar | 17:30-22:30 |
+| Office 08:00-17:00 + all-day `leave` marker | 17:30-22:30 |
+| Sam's night Mon 21:00 → Tue 07:30 + timed leave for the whole night | Mon 08:00-22:30, Tue 08:00-22:30 |
+| Same night + leave Tue 03:00-07:30 (work 21:00-03:00 remains) | Mon 08:00-20:30, Tue 09:30-22:30 |
+| Sam's rota known until Sun 13; timed leave on Mon 14 | Mon 14 `unknown`; the leave is listed in `busy` |
+
+`explainAbsences(input)` lists each explicit timed absence, in input order. Each entry gives a status (`applied`, `partly-applied` or `not-applied`), the trusted part, and the work time it removes per work occurrence, before buffers. The UI can use it to say "free because Jamie is on leave" or "leave not counted: Sam's rota isn't confirmed". The function validates `range` but does not use it.
 
 ### `calculateWorkHours(occurrences, calendarId, window, { kinds? })`
 - Counts occurrences of `kinds` (default `shift` and `work`) whose start is in the window. Each is counted whole, so an overnight shift counts once.
@@ -206,7 +239,10 @@ Proposes shifts for `[startDate, endDate)`; **never creates anything**. Each ite
 - Post-night rest applies to `work` blocks as well as `shift`.
 - A work-calendar owner with no coverage entry is unknown on every day.
 - Results are UTC instants with structured reasons instead of local `Date` values and English strings.
-- Sprint 2: `rest` and `leave` on work calendars never block Together Time, timed or all-day (the contract only says all-day markers never block; a timed "AL 13:00-17:00" also means the partner is free).
+- Sprint 2: `rest` and `leave` on work calendars never blocked Together Time, timed or all-day. **Replaced in sprint 3 (ISS-043):** a timed absence counts only inside the owner's confirmed coverage. There it frees only its overlap with the owner's own work on the same calendar, and buffers are recomputed from the work that remains. Outside confirmed coverage it is busy. All-day markers are unchanged.
+- Sprint 3: a day whose waking hours reach into an unknown date (waking hours past midnight) is unknown, so no window ever runs into unknown coverage.
+
+The tests that pin each of these are named `ISS-022 (1)` to `(3)` (`tests/iss-022.test.ts`) and `ISS-043 ...` (`tests/absence.test.ts`).
 
 ## Known limitations
 - tz data comes from the runtime's ICU.
@@ -215,8 +251,9 @@ Proposes shifts for `[startDate, endDate)`; **never creates anything**. Each ite
 - ICS: a recurring series whose first start is the second of two identical wall times (fall back) comes back on the first one, because RFC 5545 TZID times cannot say which. Other apps may show overnight series 1 h longer or shorter on the two clock-change nights (RFC 5545 keeps the exact duration; the engine keeps wall-clock end times). Unknown non-IANA TZIDs are rejected rather than evaluated from their VTIMEZONE.
 - Rota patterns: shifts are compared by code and wall-clock times, so a rota whose shift times drift is not periodic. Leave is ignored, so a cycle day seen only on leave is never predicted.
 - Validation and ICS issue messages are English. Key on `code` and `path`.
+- Absences: an all-day `leave` on a day that also has a recorded shift does not free the shift, because the data conflicts. Remove the shift, or record the leave with times. A work reason at a boundary cut by an absence names the work event; the contract has no field yet for the absence or for the piece's own start or end (proposal engine-004).
 
-Contract proposals: [engine-001](../../docs/contract-proposals/engine-001-expansion-limits.md), [engine-002](../../docs/contract-proposals/engine-002-semantics-and-options.md) (both adopted in v0.2.0), [engine-003](../../docs/contract-proposals/engine-003-sprint2-apis.md).
+Contract proposals: [engine-001](../../docs/contract-proposals/engine-001-expansion-limits.md), [engine-002](../../docs/contract-proposals/engine-002-semantics-and-options.md) (both adopted in v0.2.0), [engine-003](../../docs/contract-proposals/engine-003-sprint2-apis.md), [engine-004](../../docs/contract-proposals/engine-004-absence-semantics-and-v03.md) (absence semantics and v0.3 input; supersedes engine-003 item 3).
 
 ## Tests
 ```sh
@@ -227,6 +264,9 @@ node --import tsx --test "packages/contracts/tests/*.test.ts"
 The suite covers:
 - shared fixtures (`DST_CASES`, `RECURRENCE_CASES`, `COVERAGE`, `MARKER_EVENTS`, overnight and DST shifts, `AUTHZ_MATRIX`);
 - other zones;
+- absence semantics (`tests/absence.test.ts`): overlap at the start, middle and end, overlapping absences, absences longer than the shift, absences spanning midnight and the coverage cut-off, absences with no work, all-day versus timed, ambiguous kinds and calendars, unknown coverage, travel and rest buffers, and DST days in Europe/London;
+- the ISS-022 decisions, one named test each (`tests/iss-022.test.ts`);
+- a seeded property test for availability (`tests/absence-property.test.ts`). It runs 80 rounds, using `prng(20261203 + round)`, and a failure message names its seed. Random events, coverage and absences must never give a window inside unknown coverage, over a blocking event, negative or overlapping, or outside waking hours. Windows and busy lists must also equal a minute-by-minute reference. It takes about 0.6 s;
 - property-style checks with fixed seeds against brute-force references (resolution, expansion, availability, clash filters, Find Next stepping, seven-zone ICS round trips, rota recovery with and without noise);
 - VTIMEZONE output against the tz database for nine zones, 2025-2028;
 - performance sanity tests (timings printed as diagnostics).
