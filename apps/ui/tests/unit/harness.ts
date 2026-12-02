@@ -19,6 +19,7 @@ export async function createHarness(
     /** Builds "Household server" connections (the demo is built by the harness). */
     server?: (config: ConnectionConfig) => Result<AppConnection>;
     imageDecoder?: ControllerDeps['imageDecoder'];
+    imagePreparer?: ControllerDeps['imagePreparer'];
     /** A clock the test can move (defaults to the fixed `now`). */
     clock?: () => Date;
     platform?: ControllerDeps['platform'];
@@ -42,6 +43,7 @@ export async function createHarness(
     newId: sequentialUuids('c000'),
     zone: () => 'Europe/London',
     ...(options.imageDecoder !== undefined ? { imageDecoder: options.imageDecoder } : {}),
+    ...(options.imagePreparer !== undefined ? { imagePreparer: options.imagePreparer } : {}),
     ...(options.platform ? { platform: options.platform } : {}),
     createConnection:
       options.createConnection ??

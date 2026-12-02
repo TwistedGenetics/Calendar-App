@@ -7,7 +7,10 @@
 //                     texts; index.html gets the synclife-ocr meta tag (app.js is unchanged)
 //                     and main.cjs adds 'wasm-unsafe-eval' to the CSP. --no-ocr builds the
 //                     strict variant: no ocr/, no tag, script-src 'self'.
-// Usage: node apps/desktop/scripts/build.mjs [--ui-dist <dir>] [--out <dir>] [--no-ocr]
+//   --connect-src https://host[,https://host2]  the household server: added to the CSP's
+//                     connect-src and to the main process's request filter (bare https
+//                     origins only). Without it the app reaches only itself (demo data).
+// Usage: node apps/desktop/scripts/build.mjs [--ui-dist <dir>] [--out <dir>] [--no-ocr] [--connect-src <origins>]
 // Run `npm run build` at the repository root first to produce apps/ui/dist.
 import * as esbuild from 'esbuild';
 import { cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -17,6 +20,7 @@ import { tsImport } from 'tsx/esm/api';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OCR_TOOLING = path.resolve(root, '../../packages/platform/tooling/ocr-assets.ts');
+const CSP_MODULE = path.resolve(root, 'src/security/csp.ts');
 
 /**
  * The desktop CSP is hash-free (`script-src 'self'; style-src 'self'`): the UI
@@ -37,7 +41,7 @@ export function assertNoInlineCode(html) {
 /** Drops unused @synclife/rota-import code from main and preload (see the plugin's notes). */
 const { sideEffectFreeWorkspacePackages } = await tsImport(path.resolve(root, '../../packages/platform/tooling/esbuild-plugins.ts'), import.meta.url);
 
-const common = (outdir, ocr) => ({
+const common = (outdir, ocr, connect) => ({
   bundle: true,
   format: 'cjs',
   external: ['electron'],
@@ -48,15 +52,19 @@ const common = (outdir, ocr) => ({
   minify: false,
   legalComments: 'none',
   logLevel: 'info',
-  define: { 'process.env.NODE_ENV': '"production"', __SYNCLIFE_DESKTOP_OCR__: JSON.stringify(ocr) },
+  define: { 'process.env.NODE_ENV': '"production"', __SYNCLIFE_DESKTOP_OCR__: JSON.stringify(ocr), __SYNCLIFE_DESKTOP_CONNECT__: JSON.stringify(connect) },
   plugins: [sideEffectFreeWorkspacePackages()],
 });
 
 /**
- * Builds the shell. Returns { outDir, ocr } where ocr is null for the strict build,
- * else { meta, files } (the files written to dist/ui/ocr).
+ * Builds the shell. Returns { outDir, ocr, connectSrc } where ocr is null for the strict
+ * build, else { meta, files } (the files written to dist/ui/ocr), and connectSrc lists the
+ * household server origins compiled in.
  */
-export async function buildDesktop({ uiDist = path.join(root, '../ui/dist'), outDir = path.join(root, 'dist'), ocr = true, quiet = false } = {}) {
+export async function buildDesktop({ uiDist = path.join(root, '../ui/dist'), outDir = path.join(root, 'dist'), ocr = true, connectSrc = [], quiet = false } = {}) {
+  // Same rule as the app applies at start-up: bare https origins only, checked before anything is written.
+  const { connectOriginsFromBuild } = await tsImport(CSP_MODULE, import.meta.url);
+  const connect = connectOriginsFromBuild(connectSrc);
   uiDist = path.resolve(uiDist);
   outDir = path.resolve(outDir);
   try {
@@ -72,14 +80,14 @@ export async function buildDesktop({ uiDist = path.join(root, '../ui/dist'), out
   await mkdir(outDir, { recursive: true });
   const logLevel = quiet ? 'silent' : 'info';
   await esbuild.build({
-    ...common(outDir, Boolean(bundle)),
+    ...common(outDir, Boolean(bundle), connect),
     logLevel,
     entryPoints: { main: path.join(root, 'src/main.ts') },
     platform: 'node',
     target: 'node22',
   });
   await esbuild.build({
-    ...common(outDir, Boolean(bundle)),
+    ...common(outDir, Boolean(bundle), connect),
     logLevel,
     entryPoints: { preload: path.join(root, 'src/preload.ts') },
     platform: 'browser',
@@ -99,10 +107,11 @@ export async function buildDesktop({ uiDist = path.join(root, '../ui/dist'), out
   if (!quiet) {
     console.log(
       `desktop build: ${path.relative(process.cwd(), outDir) || '.'} (ui from ${path.relative(process.cwd(), uiDist)}; hash-free CSP; ` +
-        (bundle ? `on-device OCR in ui/ocr, 'wasm-unsafe-eval' on)` : 'strict build without OCR)'),
+        (bundle ? `on-device OCR in ui/ocr, 'wasm-unsafe-eval' on` : 'strict build without OCR') +
+        `; household server: ${connect.length ? connect.join(', ') : 'none (demo only)'})`,
     );
   }
-  return { outDir, ocr: bundle ? { meta: bundle.meta, files } : null };
+  return { outDir, ocr: bundle ? { meta: bundle.meta, files } : null, connectSrc: connect };
 }
 
 function argValue(flag) {
@@ -114,6 +123,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   buildDesktop({
     ...(argValue('--ui-dist') ? { uiDist: argValue('--ui-dist') } : {}),
     ...(argValue('--out') ? { outDir: argValue('--out') } : {}),
+    ...(argValue('--connect-src') ? { connectSrc: argValue('--connect-src').split(',') } : {}),
     ocr: !process.argv.includes('--no-ocr'),
   }).catch((error) => {
     console.error(error instanceof Error ? error.message : error);

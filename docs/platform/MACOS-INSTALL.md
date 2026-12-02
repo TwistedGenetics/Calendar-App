@@ -16,7 +16,7 @@
 ## Build
 
 - **CI:** `.github/workflows/platform-candidates.yml`, job *macOS arm64 DMG*. It packages the DMG and checks `codesign --verify --deep --strict`, `Signature=adhoc`, no Team ID, an arm64 executable, `app.asar`, the Electron fuses and `hdiutil verify`. A push to a `candidate/**` branch uploads only the manifest (size, SHA-256, checks); the DMG is uploaded (artifact `installer-macos`, kept 3 days) only when the owner runs the workflow by hand with **upload_installers** ticked. Standard macOS runners are free for public repositories (ISS-024 applies only if the repository becomes private).
-- **On a Mac:** `npm ci && npm run build && node apps/desktop/scripts/build.mjs && cd apps/desktop && npx electron-builder --config electron-builder.json --mac dmg --arm64 --publish never`.
+- **On a Mac:** `npm ci && npm run build && node apps/desktop/scripts/build.mjs --connect-src https://your-server.example && cd apps/desktop && npx electron-builder --config electron-builder.json --mac dmg --arm64 --publish never`. Without `--connect-src` the app can reach no server and shows the demo only (the candidate workflow passes `SYNCLIFE_SERVER_ORIGIN`).
 
 Check the download (GitHub delivers the artifact as a zip; unzip it first): `shasum -a 256 SYNC-LIFE-*-arm64-adhoc.dmg` must print the SHA-256 listed for *macos* in the run's `candidate-manifest`.
 

@@ -20,10 +20,12 @@ const tool = manifestTool as {
   parseChecks(text: string): Part['checks'];
   parseJobs(text: string | undefined): Record<string, string>;
   makePart(input: { platform: string; file: string; checksText: string; started: number; finished: number; runner: string }): Promise<Part>;
-  mergeParts(parts: Part[], meta?: { commit?: string; ref?: string; uploaded?: boolean; jobs?: Record<string, string> }): {
-    ok: boolean; missing: string[]; failed: string[]; jobsNotSucceeded: string[]; installersUploaded: boolean; platforms: Part[]; minutes: { total: number; macos: number };
+  mergeParts(parts: Part[], meta?: { commit?: string; ref?: string; uploaded?: boolean; jobs?: Record<string, string>; serverOrigin?: string | null; advisory?: string[] }): {
+    ok: boolean; missing: string[]; failed: string[]; jobsNotSucceeded: string[]; installersUploaded: boolean; platforms: Part[]; minutes: { total: number; macos: number }; serverOrigin: string | null; advisory: string[];
   };
   summaryMarkdown(manifest: ReturnType<typeof tool.mergeParts>): string;
+  normaliseServerOrigin(value: string | undefined): string | null;
+  checkCandidateSettings(input: { upload?: boolean; diagnostics?: boolean; server?: string }): { ok: boolean; errors: string[]; notes: string[]; serverOrigin: string | null };
 };
 
 async function tempDir(): Promise<string> {
@@ -156,6 +158,61 @@ test('pwa-zip.sh: every file checksummed (the list itself excluded), the same fo
     assert.equal(await hash('a.zip'), await hash('b.zip'));
     const { stdout } = await run('unzip', ['-Z1', path.join(dir, 'a.zip')]);
     assert.deepEqual(stdout.trim().split('\n'), ['SHA256SUMS.txt', 'index.html', 'ocr/worker.js']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('settings: installers for everyday use need the household server; device-test and verification runs may be demo-only', () => {
+  assert.equal(tool.normaliseServerOrigin(''), null);
+  assert.equal(tool.normaliseServerOrigin(undefined), null);
+  assert.equal(tool.normaliseServerOrigin(' https://sync.example.org/ '), 'https://sync.example.org');
+  assert.equal(tool.normaliseServerOrigin('https://sync.example.org:8443'), 'https://sync.example.org:8443');
+  for (const bad of ['http://sync.example.org', 'https://sync.example.org/api', 'https://user:pw@sync.example.org', 'https://*.example.org', 'sync.example.org', "https://a.test 'unsafe-inline'"]) {
+    assert.throws(() => tool.normaliseServerOrigin(bad), /bare https origin/, bad);
+  }
+
+  const everyday = tool.checkCandidateSettings({ upload: true, diagnostics: false, server: '' });
+  assert.equal(everyday.ok, false);
+  assert.match(everyday.errors[0] ?? '', /SYNCLIFE_SERVER_ORIGIN/);
+  assert.match(everyday.errors[0] ?? '', /tick diagnostics/);
+
+  const beta = tool.checkCandidateSettings({ upload: true, diagnostics: false, server: 'https://sync.example.org' });
+  assert.deepEqual([beta.ok, beta.serverOrigin], [true, 'https://sync.example.org']);
+  assert.ok(beta.notes.some((n) => n.includes('connect-src in every shell')));
+
+  const deviceTest = tool.checkCandidateSettings({ upload: true, diagnostics: true, server: '' });
+  assert.deepEqual([deviceTest.ok, deviceTest.serverOrigin], [true, null]);
+  assert.ok(deviceTest.notes.some((n) => /demo/.test(n)));
+
+  assert.equal(tool.checkCandidateSettings({ upload: false, diagnostics: false, server: '' }).ok, true, 'a push only verifies');
+  const typo = tool.checkCandidateSettings({ upload: false, server: 'https://sync.example.org/path' });
+  assert.equal(typo.ok, false, 'a wrong origin stops every run before anything is built');
+  assert.equal(typo.errors.length, 1);
+});
+
+test('CLI settings: writes the normalised origin for the build jobs; the manifest records the server and advisory notes', async () => {
+  const dir = await tempDir();
+  try {
+    const out = path.join(dir, 'github-output');
+    await writeFile(out, '');
+    await run(process.execPath, [MANIFEST, 'settings', '--upload', 'true', '--diagnostics', 'false', '--server', 'https://sync.example.org/', '--output', out]);
+    assert.equal(await readFile(out, 'utf8'), 'server_origin=https://sync.example.org\n');
+    const refused = await run(process.execPath, [MANIFEST, 'settings', '--upload', 'true', '--diagnostics', 'false', '--server', '', '--output', out]).then(
+      () => ({ code: 0, stdout: '' }),
+      (e: { code: number; stdout: string }) => e,
+    );
+    assert.equal(refused.code, 1);
+    assert.match(refused.stdout, /::error title=Candidate settings::Installers for everyday use need the household server/);
+    assert.equal(await readFile(out, 'utf8'), 'server_origin=https://sync.example.org\n', 'nothing written for a refused run');
+
+    const m = tool.mergeParts([part('pwa', 'ubuntu-24.04', 1)], { serverOrigin: 'https://sync.example.org', advisory: ['Type checks: failure'] });
+    assert.equal(m.serverOrigin, 'https://sync.example.org');
+    const md = tool.summaryMarkdown(m);
+    assert.match(md, /Household server \(in every shell's connect-src\): `https:\/\/sync\.example\.org`/);
+    assert.match(md, /Advisory \(does not fail the candidate\): Type checks: failure/);
+    assert.match(tool.summaryMarkdown(tool.mergeParts([], {})), /Household server: \*\*none\*\*/);
+    assert.equal(tool.mergeParts([part('pwa', 'x', 1), part('macos', 'macos-15', 1), part('ios', 'macos-15', 1), part('android', 'x', 1)], { advisory: ['x'] }).ok, true, 'advisory notes never fail the merge');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

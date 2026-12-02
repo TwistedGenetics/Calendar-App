@@ -177,3 +177,37 @@ test('Android: owner keystore only through four named secrets, in two steps, nev
   const sync = j.indexOf('cap sync');
   assert.ok(ui > 0 && web > ui && sync > web);
 });
+
+test('household server: checked before anything is built, then the same normalised origin reaches every shell', async () => {
+  const w = await code();
+  // The repository variable is read once, by the settings step of the checks job.
+  assert.equal(count(w, /vars\.SYNCLIFE_SERVER_ORIGIN/g), 1);
+  assert.match(w, /^ {2}SERVER_ORIGIN_SETTING: \$\{\{ vars\.SYNCLIFE_SERVER_ORIGIN \}\}$/m);
+  const c = job(w, 'checks');
+  const settings = c.indexOf('candidate-manifest.mjs settings');
+  assert.ok(settings > 0 && settings < c.indexOf('npm ci'), 'settings are checked before npm ci');
+  assert.match(c, /--upload "\$UPLOAD_INSTALLERS" --diagnostics "\$DIAGNOSTICS"/);
+  assert.match(c, /--output "\$GITHUB_OUTPUT"/);
+  assert.match(c, /server_origin: \$\{\{ steps\.settings\.outputs\.server_origin \}\}/);
+  for (const name of ['pwa', 'macos-dmg', 'ios-ipa', 'android-apk', 'manifest']) {
+    assert.match(job(w, name), /\n {6}SERVER_ORIGIN: \$\{\{ needs\.checks\.outputs\.server_origin \}\}\n/, name);
+  }
+  for (const [name, build] of [['pwa', 'apps/web/scripts/build.ts'], ['macos-dmg', 'apps/desktop/scripts/build.mjs'], ['ios-ipa', 'apps/mobile/scripts/build-web.ts'], ['android-apk', 'apps/mobile/scripts/build-web.ts']] as const) {
+    const j = job(w, name);
+    assert.match(j, new RegExp(`${build.replace(/[./]/g, '\\$&')} \\$\\{SERVER_ORIGIN:\\+--connect-src "\\$SERVER_ORIGIN"\\}`), `${name} builds with the server`);
+    assert.match(j, /check "household server: \$\{SERVER_ORIGIN:-none \(demo only\)\}"/, `${name} checks the built connect-src`);
+  }
+  assert.match(job(w, 'manifest'), /--server "\$SERVER_ORIGIN"/);
+});
+
+test('the never-run plugin and Electron type checks are advisory: the only step allowed to fail', async () => {
+  const w = await code();
+  assert.equal(count(w, /continue-on-error: true/g), 1);
+  const typings = steps(job(w, 'checks')).find((st) => st.includes('id: typings')) ?? '';
+  assert.match(typings, /continue-on-error: true/);
+  assert.match(typings, /tsconfig\.electron-check\.json/);
+  assert.match(typings, /tsconfig\.plugins-check\.json/);
+  assert.match(typings, /::warning title=Advisory type checks::/);
+  assert.match(job(w, 'checks'), /typings: \$\{\{ steps\.typings\.outcome \}\}/);
+  assert.match(job(w, 'manifest'), /--advisory "Type checks against the installed Electron and Capacitor packages: \$\{TYPINGS:-not run\}"/);
+});

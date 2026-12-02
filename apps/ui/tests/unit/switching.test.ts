@@ -9,13 +9,13 @@ import assert from 'node:assert/strict';
 import { ok } from '@synclife/contracts';
 import type { Result } from '@synclife/contracts';
 import { IDS } from '@synclife/contracts/fixtures';
-import { createMemorySecureStorage } from '@synclife/sync';
+import { createMemorySecureStorage, namespacedKey, serverNamespace, SESSION_KEY } from '@synclife/sync';
 import { sequentialUuids } from '../../src/domain/ids';
 import type { EditorValues } from '../../src/model/mapping';
 import { describeError } from '../../src/model/errors';
 import { connectionProblemText, type AppConnection, type ConnectionConfig } from '../../src/services/connection';
 import { createDemoConnection, DEMO_EMAILS, DEMO_PASSWORD } from '../../src/services/demoConnection';
-import { createServerConnection, diagnose, namespacedSecureStorage, observeFetch, problemFromReason, serverNamespace } from '../../src/services/remoteConnection';
+import { createServerConnection, diagnose, problemFromReason } from '../../src/services/remoteConnection';
 import { createHarness } from './harness';
 
 const uuid = sequentialUuids('5300');
@@ -172,8 +172,10 @@ test('ISS-030: each household server keeps its own session token; trying another
       assert.ok(a.ok);
       if (!a.ok) return;
       assert.ok((await a.value.auth.signIn({ email: 'a@example.invalid', password: 'long enough password' })).ok);
-      const keyA = `synclife.session.v1:${serverNamespace('https://a.example.org')}`;
-      assert.deepEqual(Object.keys(storage.snapshot()), [keyA], 'stored under server A’s namespace only');
+      // @synclife/sync keeps the session under the server's namespace (ui-008); the UI passes the storage as it is.
+      const keyA = namespacedKey(SESSION_KEY, serverNamespace('https://a.example.org'));
+      assert.deepEqual(Object.keys(storage.snapshot()), [keyA], 'stored under server A’s namespace only, once');
+      assert.match(keyA, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/, 'a valid platform secure-storage key');
       const tokenA = storage.snapshot()[keyA];
       assert.match(tokenA!, /token-for-server-a/);
 
@@ -189,21 +191,6 @@ test('ISS-030: each household server keeps its own session token; trying another
       a.value.close();
     },
   );
-});
-
-test('ISS-030: namespaced secure storage keeps keys inside the platform pattern and clears only its own keys', async () => {
-  const inner = createMemorySecureStorage();
-  await inner.set('synclife.demo.session', 'demo');
-  const ns = serverNamespace('https://calendar.example.org');
-  assert.match(ns, /^[0-9a-f]{32}$/);
-  assert.notEqual(ns, serverNamespace('https://calendar.example.org/other'), 'paths are different servers');
-  const view = namespacedSecureStorage(inner, ns);
-  await view.set('synclife.session.v1', 'x');
-  const key = Object.keys(inner.snapshot()).find((k) => k !== 'synclife.demo.session')!;
-  assert.match(key, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/, 'valid platform secure-storage key');
-  assert.equal(await view.get('synclife.session.v1'), 'x');
-  await view.clear();
-  assert.deepEqual(inner.snapshot(), { 'synclife.demo.session': 'demo' });
 });
 
 // ---------------------------------------------------------------- ISS-032
@@ -267,49 +254,6 @@ test('ISS-032: with the device offline the message says so, and nothing is sent'
   }
 });
 
-test('ISS-032: diagnose() tells the device, the network and the server apart', () => {
-  const offline = { code: 'offline' as const, message: 'Cannot reach the sync server' };
-  const unknown = { code: 'unknown' as const, message: 'The server sent an unreadable response' };
-  assert.equal(diagnose(offline, { kind: 'network' }, true), 'device-offline');
-  assert.equal(diagnose(offline, { kind: 'network' }, false), 'unreachable');
-  assert.equal(diagnose(offline, { kind: 'timeout' }, false), 'unreachable');
-  assert.equal(diagnose(offline, null, false), 'unreachable', 'the transport stops sending after a failure; still unreachable');
-  assert.equal(diagnose(unknown, { kind: 'http', status: 502, json: false }, false), 'server-error');
-  assert.equal(diagnose(unknown, { kind: 'http', status: 500, json: true }, false), 'server-error');
-  assert.equal(diagnose(unknown, { kind: 'http', status: 404, json: false }, false), 'not-synclife');
-  assert.equal(diagnose(unknown, { kind: 'http', status: 200, json: false }, false), 'not-synclife');
-  assert.equal(diagnose({ code: 'unauthorized', message: 'x', reason: 'invalid_credentials' }, { kind: 'http', status: 401, json: true }, false), null);
-  assert.equal(diagnose({ code: 'unknown', message: 'x', reason: 'rate_limited' }, { kind: 'http', status: 429, json: true }, false), null, 'typed server answers keep their own wording');
-  assert.equal(diagnose({ code: 'conflict', message: 'x' }, null, false), null);
-});
-
-test('ISS-032: observeFetch records how requests end, but not the realtime stream', async () => {
-  let mode: 'ok' | 'throw' | 'abort' = 'ok';
-  const inner = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-    if (mode === 'throw') throw new TypeError('Failed to fetch');
-    if (mode === 'abort') {
-      (init?.signal as AbortSignal & { _abort?: () => void })?.throwIfAborted();
-      throw new DOMException('aborted', 'AbortError');
-    }
-    return new Response('{}', { status: 201, headers: { 'content-type': 'application/json; charset=utf-8' } });
-  }) as typeof fetch;
-  const o = observeFetch(inner);
-  assert.equal(o.last(), null);
-  await o.fetch('https://x.example/v1/account');
-  assert.deepEqual(o.last(), { kind: 'http', status: 201, json: true });
-  mode = 'throw';
-  await assert.rejects(o.fetch('https://x.example/v1/account'));
-  assert.deepEqual(o.last(), { kind: 'network' });
-  mode = 'abort';
-  const c = new AbortController();
-  c.abort();
-  await assert.rejects(o.fetch('https://x.example/v1/account', { signal: c.signal }));
-  assert.deepEqual(o.last(), { kind: 'timeout' });
-  mode = 'throw';
-  await assert.rejects(o.fetch('https://x.example/v1/stream'));
-  assert.deepEqual(o.last(), { kind: 'timeout' }, 'stream failures are not counted');
-});
-
 test('ISS-032: errors in server mode use the connection wording, with what was (not) done', () => {
   const text = connectionProblemText('unreachable', 'calendar.example.org');
   assert.equal(describeError({ code: 'offline', message: 'x' }, 'import', undefined, text), 'Can’t reach calendar.example.org. Check the address or try again later. Nothing was imported.');
@@ -317,15 +261,17 @@ test('ISS-032: errors in server mode use the connection wording, with what was (
   assert.equal(describeError({ code: 'conflict', message: 'x' }, 'save', undefined, text), 'Someone changed this since you opened it. Choose which version to keep.', 'server answers keep their own wording');
 });
 
-test('ui-008 (v0.3): the transport’s own reason decides; the observed fetch is only the fallback', () => {
-  const misleading = { kind: 'http' as const, status: 200, json: true };
-  const e = (reason: string, code: 'offline' | 'unknown' = 'offline', status?: number) => ({ code, message: 'x', reason, ...(status ? { status } : {}) });
-  assert.equal(diagnose(e('device_offline'), misleading, false), 'device-offline');
-  assert.equal(diagnose(e('network'), misleading, false), 'unreachable');
-  assert.equal(diagnose(e('timeout'), misleading, false), 'unreachable');
-  assert.equal(diagnose(e('network'), misleading, true), 'device-offline', 'navigator.onLine false: the device');
-  assert.equal(diagnose(e('server_error', 'unknown', 502), misleading, false), 'server-error');
-  assert.equal(diagnose(e('bad_response', 'unknown', 404), misleading, false), 'not-synclife');
-  assert.equal(problemFromReason({ reason: 'rate_limited' }), undefined, 'server answers keep their own wording');
+test('ui-008 (v0.3): failures are explained from the transport’s reasons only', () => {
+  const e = (reason?: string, status?: number) => ({ ...(reason ? { reason } : {}), ...(status ? { status } : {}) });
+  assert.equal(diagnose(e('device_offline'), false), 'device-offline');
+  assert.equal(diagnose(e('network'), false), 'unreachable');
+  assert.equal(diagnose(e('timeout'), false), 'unreachable');
+  assert.equal(diagnose(e('network'), true), 'device-offline', 'navigator.onLine false: the device');
+  assert.equal(diagnose(e('server_error', 502), false), 'server-error');
+  assert.equal(diagnose(e('bad_response', 404), false), 'not-synclife');
+  assert.equal(diagnose(e('rate_limited'), false), null, 'server answers keep their own wording');
+  assert.equal(diagnose({ code: 'unknown', status: 503 }, false), 'server-error', 'the server’s own answer at 5xx without a reason');
+  assert.equal(diagnose({ code: 'unknown', status: 400 }, false), null);
+  assert.equal(diagnose(e(), false), null, 'no reason: no guess');
   assert.equal(problemFromReason({}), undefined);
 });

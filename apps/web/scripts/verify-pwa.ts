@@ -43,7 +43,9 @@ import {
   runProbe,
   startForeignServer,
   watchContext,
-  workerUrls,
+  workerRecords,
+  ocrWorkerProblems,
+  describeWorkers,
   type UiRead,
 } from '../../../packages/platform/tooling/shell-ocr-checks';
 
@@ -580,13 +582,15 @@ async function main(): Promise<void> {
         return `Processing: "${label}"`;
       });
       const first = await readPhotoThroughUi(ocrPage, synthetic.png);
-      await check(`REAL OCR: a synthetic rota photo chosen in Rota Import is read by the WebAssembly worker under the build's policy`, async () => {
+      await check(`REAL OCR: a synthetic rota photo chosen in Rota Import is prepared and read by the WebAssembly workers under the build's policy`, async () => {
         assert(first.ok && first.words, first.error ?? 'no result');
         const missing = missingWords(synthetic.words, first.words);
         assert(missing.length === 0, `not recognised: ${missing.join(' ')}`);
-        const workers = await workerUrls(ocrPage);
-        assert(workers.length === 1 && workers[0] === ocrWorkerUrl, `workers: ${workers.join(' ')}`);
-        return `all ${synthetic.words.length} printed words recognised (${first.words.length} read) in ${first.ms} ms`;
+        // ISS-050: one instance of the pinned worker prepares the photo, one recognises it.
+        const workers = await workerRecords(ocrPage);
+        const problems = ocrWorkerProblems(workers, ocrWorkerUrl, 'wasm');
+        assert(problems.length === 0, problems.join('; '));
+        return `all ${synthetic.words.length} printed words recognised (${first.words.length} read) in ${first.ms} ms; workers: ${describeWorkers(workers)}`;
       });
       await check('the UI turns the recognised photo into shifts for review', async () => {
         assert(first.outcome === 'review', first.outcome);
@@ -614,6 +618,18 @@ async function main(): Promise<void> {
         assert(!state[shell]!.some((x) => x.startsWith('/ocr/')), 'OCR files in the shell cache');
         return `${ocrName}: ${expected.length} files`;
       });
+      await check('a second photo on the same page reuses both workers (no new worker per photo)', async () => {
+        // Leave the first review with the UI's own Discard, back to "Choose file".
+        await ocrPage.getByRole('button', { name: 'Discard', exact: true }).click();
+        await ocrPage.getByRole('button', { name: 'Choose file' }).waitFor({ timeout: 10_000 });
+        const again = await readPhotoThroughUi(ocrPage, synthetic.png);
+        assert(again.ok && again.words && missingWords(synthetic.words, again.words).length === 0, again.error ?? 'words missing');
+        assert(again.outcome === 'review', again.outcome);
+        const workers = await workerRecords(ocrPage);
+        const problems = ocrWorkerProblems(workers, ocrWorkerUrl, 'wasm');
+        assert(problems.length === 0, problems.join('; '));
+        return `read again in ${again.ms} ms; workers: ${describeWorkers(workers)}`;
+      });
       await check('offline: the app reloads and reads another photo from the verified OCR cache', async () => {
         await ocrCtx.setOffline(true);
         try {
@@ -622,6 +638,8 @@ async function main(): Promise<void> {
           const r = await readPhotoThroughUi(ocrPage, synthetic.png);
           assert(r.ok && r.words && missingWords(synthetic.words, r.words).length === 0, r.error ?? 'words missing');
           assert(r.outcome === 'review', r.outcome);
+          const problems = ocrWorkerProblems(await workerRecords(ocrPage), ocrWorkerUrl, 'wasm');
+          assert(problems.length === 0, problems.join('; '));
           return `read offline in ${r.ms} ms`;
         } finally {
           await ocrCtx.setOffline(false);

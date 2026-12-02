@@ -22,7 +22,7 @@ The Chrome checks (`apps/mobile/scripts/verify-mobile.ts`, 19 checks) cover the 
 | Install | SideStore with a free Apple ID ([IOS-SIDELOADING.md](IOS-SIDELOADING.md)) | `adb install -r SyncLife-debug-<run>.apk` ([ANDROID-SIDELOADING.md](ANDROID-SIDELOADING.md)) |
 | Native OCR | Vision needs the one-off Xcode wiring of `apps/mobile/native/ios/*.swift` (apps/mobile/README.md) and the `ios/` project committed. **Until then the iPhone uses the WebAssembly fallback**; test both when possible | ML Kit is a normal Capacitor plugin: present after `cap sync` |
 
-Diagnostics builds are for these tests only; do not use them day to day.
+Diagnostics builds are for these tests only; do not use them day to day. They may be built without `SYNCLIFE_SERVER_ORIGIN`: the apps then show the demo household, which is all these tests need (no sign-in, no server). A run that uploads installers *without* `diagnostics` needs the server origin and stops at once without it.
 
 ## Printouts (synthetic)
 

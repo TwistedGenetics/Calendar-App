@@ -6,8 +6,10 @@
 // device; nothing is uploaded.
 //
 // What the UI adds around @synclife/rota-import for a real engine:
-//  * cancel (the user's AbortSignal reaches the engine, and the UI stops waiting at once,
-//    even if an engine ignores the signal);
+//  * cancel (the user's AbortSignal reaches photo preparation and the engine, and the UI
+//    stops waiting at once, even if an engine ignores the signal);
+//  * photo preparation off the page's thread where the shell ships the OCR worker (ISS-050),
+//    else on the page in short steps;
 //  * an overall time-out;
 //  * typed failures, so each gets a plain message: no engine, cancelled, timed out, too
 //    large, unreadable image, engine failed to load, engine failed while reading;
@@ -17,7 +19,7 @@
 import { err } from '@synclife/contracts';
 import type { ContractError, DraftBatch, Instant, OcrFailureReason, Result, RotaInput, RotaTemplate } from '@synclife/contracts';
 import { checkImageHeader, createRotaAdapter, imageDimensions, MAX_IMAGE_BYTES, sniffImageType } from '@synclife/rota-import';
-import type { ImageDecoder, OcrEngine, RotaImportAdapter } from '@synclife/rota-import';
+import type { ImageDecoder, ImagePreparer, OcrEngine, RotaImportAdapter } from '@synclife/rota-import';
 
 export type ReadPhase = 'checking' | 'recognising' | 'interpreting';
 
@@ -78,15 +80,9 @@ export function problemFromOcrReason(reason: string | undefined): ReadProblem | 
   return reason && Object.hasOwn(OCR_REASONS, reason) ? OCR_REASONS[reason as OcrFailureReason] : undefined;
 }
 
+/** An engine failure from its OcrFailureReason (contract v0.3); without one, from the code alone (never the message). */
 function engineProblem(error: ContractError): ReadProblem {
-  const typed = problemFromOcrReason(error.reason);
-  if (typed) return typed;
-  // FALLBACK for engines without v0.3 reasons (Stream D/E before their sprint 4 adoption): today's
-  // worker engine messages. Delete once every engine sets an OcrFailureReason.
-  if (/could not start|couldn.t start|not available|failed to load/i.test(error.message)) return 'engine-unavailable';
-  if (/took too long|timed out/i.test(error.message)) return 'timeout';
-  if (error.code === 'invalid') return 'unreadable';
-  return 'engine-failed';
+  return problemFromOcrReason(error.reason) ?? (error.code === 'invalid' ? 'unreadable' : 'engine-failed');
 }
 
 /** Checks an image before any decoding or recognition: size, real type and declared dimensions. */
@@ -101,7 +97,15 @@ export function checkImage(bytes: Uint8Array): { ok: true } | { ok: false; probl
   return { ok: false, problem: dims.width < 8 || dims.height < 8 ? 'too-small' : 'too-large' };
 }
 
-export function createRotaReader(engine: OcrEngine | null, shared: RotaImportAdapter, options: { imageDecoder?: ImageDecoder | null; newId?: () => string } = {}): RotaReader {
+export interface RotaReaderOptions {
+  /** Prepares photos on the page in short steps (the fallback). */
+  imageDecoder?: ImageDecoder | null;
+  /** Prepares photos off the page's thread (ISS-050; services/rota.ts platformImagePreparer). Preferred when given. */
+  imagePreparer?: ImagePreparer | null;
+  newId?: () => string;
+}
+
+export function createRotaReader(engine: OcrEngine | null, shared: RotaImportAdapter, options: RotaReaderOptions = {}): RotaReader {
   return {
     engineName: engine?.name ?? null,
     async read(input, template, ctx, opts = {}) {
@@ -154,13 +158,15 @@ export function createRotaReader(engine: OcrEngine | null, shared: RotaImportAda
         : null;
       const adapter = createRotaAdapter({
         ...(controlled ? { ocrEngine: controlled } : {}),
+        ...(controlled && options.imagePreparer ? { imagePreparer: options.imagePreparer } : {}),
         ...(controlled && options.imageDecoder ? { imageDecoder: options.imageDecoder } : {}),
         ...(options.newId ? { newId: options.newId } : {}),
       });
       if (input.kind !== 'image') onPhase('interpreting');
       let result: Result<DraftBatch> | null;
       try {
-        result = await Promise.race([adapter.extract(input, template, ctx), aborted]);
+        // The run's signal reaches photo preparation too: a worker preparing the photo is terminated at once.
+        result = await Promise.race([adapter.extract(input, template, ctx, { signal: run.signal }), aborted]);
       } catch {
         result = err('unknown', 'The rota could not be read.');
       } finally {

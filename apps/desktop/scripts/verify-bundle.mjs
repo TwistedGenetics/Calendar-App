@@ -46,6 +46,8 @@ const checkAsync = async (name, fn) => {
   results.push(detail ? `${name} (${detail})` : name);
 };
 const ocrChecks = () => tsImport('../../../packages/platform/tooling/shell-ocr-checks.ts', import.meta.url);
+/** Synthetic household server origin for the --connect-src variant (never contacted). */
+const TEST_SERVER = 'https://sync.example.test';
 
 function createFakeElectron(userData) {
   const rec = { schemes: [], handlers: new Map(), windows: [], appEvents: new Map(), session: {}, exposed: new Map(), sandbox: false };
@@ -250,12 +252,21 @@ async function main() {
     // The other variant, built into a temporary folder with the same build script.
     const otherDir = await mkdtemp(path.join(os.tmpdir(), 'synclife-desktop-variant-'));
     try {
-      await buildDesktop({ outDir: otherDir, ocr: !distOcr, quiet: true });
+      // Built with a synthetic household server (--connect-src), as a beta candidate is.
+      await buildDesktop({ outDir: otherDir, ocr: !distOcr, connectSrc: [TEST_SERVER], quiet: true });
       const fake = createFakeElectron(userData);
       loadWithFakeElectron(path.join(otherDir, 'main.cjs'), fake.electron);
       await new Promise((r) => setTimeout(r, 20));
       const otherHandler = fake.rec.protocolHandler.h;
       const otherCsp = await verifyVariant(otherHandler, !distOcr, 'temporary build');
+      const decide = (url) => new Promise((resolve) => fake.rec.session.beforeRequest.l({ url }, (r) => resolve(r.cancel)));
+      const serverCancelled = await decide(`${TEST_SERVER}/v1/sync`);
+      const elsewhereCancelled = await decide('https://elsewhere.example.test/v1/sync');
+      check(`[temporary build] household server from --connect-src (${TEST_SERVER}): in connect-src and let through by the request filter; any other origin blocked by both`, () => {
+        assert.match(otherCsp, /connect-src 'self' https:\/\/sync\.example\.test;/);
+        assert.equal(serverCancelled, false);
+        assert.equal(elsewhereCancelled, true);
+      });
       if (withBrowser) {
         await verifyInBrowser([
           { label: 'dist', handler, csp, ocr: distOcr, screenshot: screenshotPath },
@@ -405,11 +416,13 @@ async function verifyInBrowser(variants) {
           const before = (await c.cspViolations(page)).length;
           const problemsBefore = watch.problems.length;
           const read = await c.readPhotoThroughUi(page, synthetic.png);
-          await checkAsync(`${tag} REAL OCR: a synthetic rota photo chosen in Rota Import is read by the WebAssembly worker under the desktop CSP`, async () => {
+          await checkAsync(`${tag} REAL OCR: a synthetic rota photo chosen in Rota Import is prepared and read by the WebAssembly workers under the desktop CSP`, async () => {
             assert.ok(read.ok && read.words, read.error);
             assert.deepEqual(c.missingWords(synthetic.words, read.words), []);
-            assert.deepEqual(await c.workerUrls(page), [`${server.base}/ocr/rota-ocr-worker.js`]);
-            return `all ${synthetic.words.length} printed words recognised in ${read.ms} ms`;
+            // ISS-050: one instance of the pinned worker prepares the photo, one recognises it.
+            const workers = await c.workerRecords(page);
+            assert.deepEqual(c.ocrWorkerProblems(workers, `${server.base}/ocr/rota-ocr-worker.js`, 'wasm'), []);
+            return `all ${synthetic.words.length} printed words recognised in ${read.ms} ms; workers: ${c.describeWorkers(workers)}`;
           });
           await checkAsync(`${tag} the UI turns the recognised photo into shifts for review`, async () => {
             assert.equal(read.outcome, 'review');

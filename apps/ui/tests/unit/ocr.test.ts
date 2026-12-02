@@ -8,9 +8,9 @@ import assert from 'node:assert/strict';
 import { err, ok } from '@synclife/contracts';
 import type { OcrDocument, PlatformServices, Result } from '@synclife/contracts';
 import { IDS } from '@synclife/contracts/fixtures';
-import { encodePng, type OcrEngine, type OcrImage, type OcrRecognizeOptions } from '@synclife/rota-import';
+import { createInThreadPreparer, encodePng, type ImageDecoder, type OcrEngine, type OcrImage, type OcrRecognizeOptions, type WorkerLike } from '@synclife/rota-import';
 import { sampleRota } from '../../src/data/sampleRota';
-import { findOcrEngine, registerOcrEngine, templateFor } from '../../src/services/rota';
+import { findOcrEngine, platformImagePreparer, registerOcrEngine, templateFor } from '../../src/services/rota';
 import { checkImage, READ_TIMEOUT_MS, readProblemText, type ReadPhase } from '../../src/services/rotaReader';
 import { createHarness } from './harness';
 
@@ -44,7 +44,7 @@ function fakeEngine(behaviour: Behaviour) {
         case 'ignore-signal':
           return new Promise(() => {});
         case 'unavailable':
-          return err('unknown', 'Text recognition could not start.');
+          return err('unknown', 'Text recognition could not start.', { reason: 'engine_unavailable' });
         case 'unavailable-reason':
           return err('unknown', 'Worker blocked', { reason: 'engine_unavailable' });
         case 'invalid':
@@ -54,7 +54,7 @@ function fakeEngine(behaviour: Behaviour) {
         case 'error':
           return err('unknown', 'Something inside the engine failed.');
         case 'engine-timeout':
-          return err('unknown', 'Text recognition took too long.');
+          return err('unknown', 'Text recognition took too long.', { reason: 'timeout' });
       }
     },
   };
@@ -241,7 +241,136 @@ test('platformImageDecoder(): the canvas decoder where the runtime can decode im
   }
 });
 
-test('v0.3 OcrFailureReason (ui-008) is used as it is; message matching is only the fallback', async () => {
+// ---------------------------------------------------------------- ISS-050: photo preparation in the shell's OCR worker
+
+/** Decodes any photo to a 64x48 page with one dark bar, and counts calls. */
+function barDecoder(): ImageDecoder & { calls: number } {
+  const decoder = {
+    name: 'bar decoder (unit test)',
+    calls: 0,
+    async decode() {
+      decoder.calls++;
+      const width = 64;
+      const height = 48;
+      const data = new Uint8ClampedArray(width * height * 4).fill(235);
+      for (let i = 3; i < data.length; i += 4) data[i] = 255;
+      for (let y = 10; y < 14; y++) for (let x = 8; x < width - 8; x++) data.fill(20, (y * width + x) * 4, (y * width + x) * 4 + 3);
+      return ok({ width, height, data });
+    },
+  };
+  return decoder;
+}
+
+/**
+ * Stands in for rota-ocr-worker.js: answers 'prepare' with rota-import's own preparation (the
+ * worker runs the same pipeline code), or holds it ('hold') so a test can cancel mid-way.
+ */
+function preparingWorker(mode: 'prepare' | 'hold', log: { messages: string[]; terminated: number }): WorkerLike {
+  const listeners: ((e: { data: unknown }) => void)[] = [];
+  const inWorker = createInThreadPreparer(barDecoder());
+  return {
+    postMessage(message) {
+      log.messages.push(message.type);
+      if (message.type !== 'prepare' || mode === 'hold' || !message.bytes) return;
+      void inWorker.prepare({ bytes: new Uint8Array(message.bytes), mimeType: message.mimeType ?? '', preprocess: message.options, limits: message.limits }).then((r) => {
+        const result = r.ok ? ok({ image: { width: r.value.image.width, height: r.value.image.height, data: r.value.image.data.slice().buffer }, report: r.value.report, transforms: r.value.transforms }) : r;
+        for (const l of listeners) l({ data: { type: 'prepared', id: message.id, result } });
+      });
+    },
+    addEventListener(type: 'message' | 'error', listener: (e: { data: unknown }) => void) {
+      if (type === 'message') listeners.push(listener);
+    },
+    terminate() {
+      log.terminated++;
+    },
+  } as WorkerLike;
+}
+
+/** A shell page as @synclife/platform sees it: the OCR meta tag, workers, WebAssembly and fetch. */
+function shellPage(options: { meta?: string | null; href?: string; workers?: () => WorkerLike; noWorker?: boolean } = {}) {
+  const href = options.href ?? 'https://app.example.org/';
+  const meta = options.meta === undefined ? 'version=1; path=./ocr/; builds=simd' : options.meta;
+  const created: string[] = [];
+  const workers = options.workers;
+  const global: Record<string, unknown> = {
+    document: { baseURI: href, querySelector: (selector: string) => (meta !== null && selector === 'meta[name="synclife-ocr"]' ? { getAttribute: () => meta } : null) },
+    location: { href },
+    WebAssembly: {},
+    fetch: async () => {
+      throw new Error('no network in unit tests');
+    },
+  };
+  if (!options.noWorker)
+    global.Worker = function Worker(url: string) {
+      created.push(url);
+      return workers!();
+    };
+  return { global, created };
+}
+
+test('ISS-050: where the shell ships the OCR worker (PWA, desktop), photos are prepared in it, not on the page', async () => {
+  const fake = fakeEngine('sample');
+  registerOcrEngine(fake.engine);
+  const log = { messages: [] as string[], terminated: 0 };
+  const page = shellPage({ workers: () => preparingWorker('prepare', log) });
+  const imagePreparer = platformImagePreparer(page.global);
+  assert.equal(imagePreparer?.name, 'worker');
+  assert.equal(imagePreparer?.offMainThread, true);
+  assert.deepEqual(page.created, [], 'nothing starts before the first photo');
+  const pageDecoder = barDecoder();
+  const h = await createHarness({ imageDecoder: pageDecoder, imagePreparer });
+  const r = await h.controller.reader.read(image(), template, ctx);
+  assert.ok(r.ok && r.batch.shifts.length === 5, r.ok ? '' : r.message);
+  assert.deepEqual(page.created, ['https://app.example.org/ocr/rota-ocr-worker.js'], 'the same worker script as the OCR engine, from the app’s own origin');
+  assert.ok(log.messages.includes('prepare'), 'the photo went to the worker');
+  assert.equal(pageDecoder.calls, 0, 'nothing was decoded or prepared on the page');
+  assert.equal(fake.calls[0]!.options?.preprocessed, true, 'the engine got the prepared page');
+  assert.ok(fake.calls[0]!.image.pixels, 'as pixels');
+});
+
+test('ISS-050: Cancel while the worker prepares the photo answers at once and stops the worker; the next photo starts a new one', async () => {
+  const fake = fakeEngine('sample');
+  registerOcrEngine(fake.engine);
+  const log = { messages: [] as string[], terminated: 0 };
+  const modes: ('hold' | 'prepare')[] = ['hold', 'prepare'];
+  const page = shellPage({ workers: () => preparingWorker(modes.shift() ?? 'prepare', log) });
+  const h = await createHarness({ imageDecoder: barDecoder(), imagePreparer: platformImagePreparer(page.global) });
+  const cancel = new AbortController();
+  const phases: ReadPhase[] = [];
+  const reading = h.controller.reader.read(image(), template, ctx, { signal: cancel.signal, onPhase: (p) => phases.push(p) });
+  while (!log.messages.includes('prepare')) await new Promise((r) => setTimeout(r, 1));
+  const at = Date.now();
+  cancel.abort();
+  const r = await reading;
+  assert.ok(Date.now() - at < 50, 'answered at once');
+  assert.deepEqual(r.ok ? null : r.problem, 'cancelled');
+  assert.equal(log.terminated, 1, 'the preparing worker was terminated');
+  assert.equal(fake.calls.length, 0, 'the engine never saw the photo');
+  assert.deepEqual(phases, ['checking']);
+  const again = await h.controller.reader.read(image(), template, ctx);
+  assert.ok(again.ok && again.batch.shifts.length === 5, 'the next photo is read');
+  assert.equal(page.created.length, 2, 'in a new worker');
+});
+
+test('ISS-050: no worker preparer without the shell’s OCR folder; photos are then prepared on the page (the fallback)', async () => {
+  assert.equal(platformImagePreparer(), null, 'Node: no page');
+  assert.equal(platformImagePreparer(shellPage({ meta: null }).global), null, 'a build without OCR (no meta tag)');
+  assert.equal(platformImagePreparer(shellPage({ meta: 'version=2; path=./ocr/; builds=simd' }).global), null, 'a meta tag it does not understand');
+  assert.equal(platformImagePreparer(shellPage({ noWorker: true }).global), null, 'no Web Workers');
+  assert.equal(platformImagePreparer(shellPage({ href: 'file:///app/index.html' }).global), null, 'a page scheme the shells do not serve OCR from');
+  for (const href of ['https://app.example.org/', 'app://synclife/index.html', 'capacitor://localhost/']) assert.ok(platformImagePreparer(shellPage({ href, workers: () => preparingWorker('prepare', { messages: [], terminated: 0 }) }).global), href);
+  // The main-thread fallback: the controller's default in Node is no worker preparer, and the page decoder prepares.
+  const fake = fakeEngine('sample');
+  registerOcrEngine(fake.engine);
+  const pageDecoder = barDecoder();
+  const h = await createHarness({ imageDecoder: pageDecoder });
+  const r = await h.controller.reader.read(image(), template, ctx);
+  assert.ok(r.ok, r.ok ? '' : r.message);
+  assert.ok(pageDecoder.calls > 0, 'prepared on the page');
+  assert.equal(fake.calls[0]!.options?.preprocessed, true);
+});
+
+test('v0.3 OcrFailureReason (ui-008) is used as it is; messages are never parsed', async () => {
   const { problemFromOcrReason } = await import('../../src/services/rotaReader');
   assert.deepEqual(
     ['engine_unavailable', 'engine_failed', 'timeout', 'cancelled', 'unreadable_image', 'image_too_large', 'image_too_small', 'unsupported_type', 'something_new', undefined].map(problemFromOcrReason),
@@ -253,7 +382,7 @@ test('v0.3 OcrFailureReason (ui-008) is used as it is; message matching is only 
     ['unsupported_type', 'unsupported-type'],
     ['unreadable_image', 'unreadable'],
   ] as const) {
-    // A message that the fallback would misread proves the reason wins.
+    // A message that says something else proves only the reason is read.
     const engine: OcrEngine = { name: 'typed-engine', recognize: async () => err('unknown', 'Text recognition could not start.', { reason }) };
     registerOcrEngine(engine);
     const h = await createHarness();
@@ -262,4 +391,16 @@ test('v0.3 OcrFailureReason (ui-008) is used as it is; message matching is only 
   }
   assert.equal(readProblemText('too-small', 'tiny.png'), '“tiny.png” is too small to read. Try a larger photo or screenshot of the rota.');
   assert.equal(readProblemText('unsupported-type', 'notes.txt'), '“notes.txt” isn’t an image this device can read. Use a PNG, JPEG, WebP or TIFF photo or screenshot of the rota.');
+});
+
+test('ui-008: an engine error without a reason is judged by its code only, never by its message', async () => {
+  for (const [code, problem] of [
+    ['invalid', 'unreadable'],
+    ['unknown', 'engine-failed'],
+  ] as const) {
+    registerOcrEngine({ name: 'reasonless', recognize: async () => err(code, 'Text recognition could not start.') });
+    const h = await createHarness();
+    const r = await h.controller.reader.read(image(), template, ctx);
+    assert.deepEqual(r.ok ? 'ok' : r.problem, problem, code);
+  }
 });

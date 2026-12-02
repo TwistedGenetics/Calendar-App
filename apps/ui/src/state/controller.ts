@@ -29,8 +29,8 @@ import type {
 } from '@synclife/contracts';
 import { randomUuid } from '../domain/ids';
 import { markerOperations, type ImportCounts, type MarkerPlan } from '../domain/rota';
-import type { ImageDecoder, RotaImportAdapter } from '@synclife/rota-import';
-import { createUiRotaAdapter, platformImageDecoder } from '../services/rota';
+import type { ImageDecoder, ImagePreparer, RotaImportAdapter } from '@synclife/rota-import';
+import { createUiRotaAdapter, platformImageDecoder, platformImagePreparer } from '../services/rota';
 import { createRotaReader, type RotaReader } from '../services/rotaReader';
 import type { CalendarId, UserId } from '../domain/types';
 import { deviceZone, toInstant } from '../domain/zoned';
@@ -116,8 +116,10 @@ export interface ControllerDeps {
   platform?: PlatformServices;
   /** Builds the connection for a configuration (tests inject a deterministic demo). */
   createConnection?: (config: ConnectionConfig) => Result<AppConnection>;
-  /** Decodes photos for preprocessing; default: the platform's (none in Node). */
+  /** Decodes photos for preprocessing on the page (the fallback); default: the platform's (none in Node). */
   imageDecoder?: ImageDecoder | null;
+  /** Prepares photos off the page's thread (ISS-050); default: the shell's OCR worker when it ships one. */
+  imagePreparer?: ImagePreparer | null;
 }
 
 export interface Controller {
@@ -232,7 +234,8 @@ export function createController(deps: ControllerDeps): Controller {
   let unsubs: Unsubscribe[] = [];
   const imageDecoder = deps.imageDecoder === undefined ? platformImageDecoder() : deps.imageDecoder;
   const { adapter: rota, engine: ocrEngine } = createUiRotaAdapter(deps.platform, imageDecoder);
-  const reader = createRotaReader(ocrEngine, rota, { imageDecoder });
+  const imagePreparer = deps.imagePreparer === undefined ? platformImagePreparer() : deps.imagePreparer;
+  const reader = createRotaReader(ocrEngine, rota, { imageDecoder, imagePreparer });
   let generation = 0;
 
   const detach = () => {
@@ -288,7 +291,10 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   /** Household server mode: why sync is offline, for the status badge (null in the demo and when online). */
-  const syncProblem = (status: string) => (status === 'offline' && conn.diagnose ? conn.diagnose({ code: 'offline', message: '' }) : null);
+  // The sync state carries no transport reason; the transport's own rule applies: offline while the
+  // device has a network means the server could not be reached (sync-005 proposes the reason in SyncState).
+  const syncProblem = (status: string) =>
+    status === 'offline' && conn.diagnose ? conn.diagnose({ reason: (globalThis as { navigator?: { onLine?: boolean } }).navigator?.onLine === false ? 'device_offline' : 'network' }) : null;
 
   async function connect(): Promise<void> {
     detach();
@@ -474,13 +480,20 @@ export function createController(deps: ControllerDeps): Controller {
     dispatch({ type: 'toast', message: `Deleted “${existing.title}”`, undo: { kind: 'restore', events: [r.value] } });
   }
 
+  /**
+   * sync-005: a restore refused as `not_deleted` means the event is already back (restored
+   * elsewhere); `current` is the live event. That is the outcome asked for: success, no error.
+   */
+  const alreadyRestored = (r: Result<CalendarEvent>): Result<CalendarEvent> =>
+    !r.ok && r.error.code === 'conflict' && reasonOf(r.error) === 'not_deleted' && r.error.current ? ok(r.error.current as CalendarEvent) : r;
+
   async function undo(action: UndoAction): Promise<void> {
     if (action.kind === 'undoImport') return undoImport(action.id);
     const repo = requireRepo();
     if (!repo) return;
     dispatch({ type: 'dismissToast' });
     for (const tombstone of action.events) {
-      const r = await repo.restoreEvent(tombstone.id, { operationId: newId(), expectedRevision: tombstone.revision });
+      const r = alreadyRestored(await repo.restoreEvent(tombstone.id, { operationId: newId(), expectedRevision: tombstone.revision }));
       if (!r.ok) {
         // ADR-021: after the retention period a deleted entry is purged on the server.
         if (reasonOf(r.error) === 'restore_expired') return dispatch({ type: 'toast', message: restoreExpiredText(tombstone.title, getState().retentionDays), tone: 'error' });
@@ -604,7 +617,8 @@ export function createController(deps: ControllerDeps): Controller {
       // One operation ID per undo, kept while it waits: a retry after a lost response can't apply it twice.
       const operationId = batch.undoOperationId ?? newId();
       dispatch({ type: 'dismissToast' });
-      const r = await rota.undo(batch.receipt, repo, { operationId });
+      // The retention check (ADR-021) runs on this controller's clock, not the device's.
+      const r = await rota.undo(batch.receipt, repo, { operationId, now: toInstant(now()) });
       if (r.ok) return finishUndo(batch, await freshRecords(repo));
       if (r.error.code === 'offline') {
         // Contract v0.2 rule 2: batches need a connection. The undo waits as pending (shown with the
@@ -673,7 +687,7 @@ export function createController(deps: ControllerDeps): Controller {
     else if (choice === 'remote') r = ok(conflict.remote);
     else if (conflict.local.kind === 'delete') r = await repo.deleteEvent(conflict.eventId, { operationId: newId(), expectedRevision: conflict.remote.revision });
     // v0.3 (sync-004): "keep mine" for a restore conflict restores at the current revision.
-    else if (conflict.local.kind === 'restore') r = await repo.restoreEvent(conflict.eventId, { operationId: newId(), expectedRevision: conflict.remote.revision });
+    else if (conflict.local.kind === 'restore') r = alreadyRestored(await repo.restoreEvent(conflict.eventId, { operationId: newId(), expectedRevision: conflict.remote.revision }));
     else {
       const patch = conflict.local.kind === 'update' ? conflict.local.patch : (({ id: _i, calendarId: _c, ...rest }) => rest)(conflict.local.draft);
       r = await repo.updateEvent(conflict.eventId, patch as EventPatch, { operationId: newId(), expectedRevision: conflict.remote.revision });
@@ -793,7 +807,7 @@ export function createController(deps: ControllerDeps): Controller {
     dispatch({ type: 'pendingConnection', connection: null });
   }
 
-  /** The pending connection signed in: it replaces the active one (whose server session and queue stay in their own namespace). */
+  /** The pending connection signed in: it replaces the active one (whose server session and queue stay in that server's namespace in @synclife/sync). */
   async function commit(target: { conn: AppConnection; config: ConnectionConfig }): Promise<void> {
     if (candidate !== target) return;
     candidate = null;

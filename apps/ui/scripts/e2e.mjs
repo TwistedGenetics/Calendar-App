@@ -69,6 +69,30 @@ for (const [entry, out] of Object.values(testBuilds)) {
   await copyFile(path.join(dist, 'index.html'), path.join(dir, 'index.html'));
 }
 const ocrDist = path.join(root, testBuilds['/__e2e-ocr'][1]);
+// ISS-050: the OCR test build is laid out as the PWA and desktop OCR builds are: the shell's
+// meta tag and the REAL rota-ocr-worker.js (bundled from @synclife/rota-import as
+// packages/rota-import/scripts/bundle-worker.ts does) in ./ocr/, so photos are prepared in
+// that worker. The vendored Tesseract files are not copied: the fake engine never loads them.
+await mkdir(path.join(ocrDist, 'ocr'), { recursive: true });
+await esbuild.build({
+  entryPoints: [path.resolve(root, '../../packages/rota-import/src/engines/tesseract-worker.ts')],
+  bundle: true,
+  format: 'iife',
+  platform: 'browser',
+  target: 'es2022',
+  minify: true,
+  logLevel: 'warning',
+  outfile: path.join(ocrDist, 'ocr', 'rota-ocr-worker.js'),
+  tsconfig: path.resolve(root, '../../tsconfig.json'),
+});
+{
+  const html = await readFile(path.join(ocrDist, 'index.html'), 'utf8');
+  const meta = '<meta name="synclife-ocr" content="version=1; path=./ocr/; builds=simd">';
+  if (!html.includes('</head>')) throw new Error('index.html has no </head>');
+  await writeFile(path.join(ocrDist, 'index.html'), html.replace('</head>', `  ${meta}\n  </head>`));
+}
+// As the PWA and desktop OCR builds: workers only from the app's own origin.
+const OCR_CSP = `${CSP}; worker-src 'self'`;
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
 const server = http.createServer(async (req, res) => {
@@ -82,7 +106,7 @@ const server = http.createServer(async (req, res) => {
   if (!file.startsWith(dir)) return res.writeHead(403).end();
   try {
     const body = await readFile(file);
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'content-security-policy': CSP }).end(body);
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'content-security-policy': prefix === '/__e2e-ocr' ? OCR_CSP : CSP }).end(body);
   } catch {
     res.writeHead(404).end('not found');
   }
@@ -1196,6 +1220,9 @@ for (const scheme of ['dark', 'light']) {
     await page.waitForSelector('.rv-list', { timeout: 10_000 });
     assert((await page.locator('.rv-row').count()) === 5, 'five rows read');
     assert((await ocr(() => window.__synclifeE2E.ocr.preprocessed)) === true, 'the photo was decoded and preprocessed in the browser before recognition');
+    const workers = await ocr(() => window.__synclifeE2E.ocr.workers);
+    assert(workers.some((u) => u.endsWith('/__e2e-ocr/ocr/rota-ocr-worker.js')), `prepared in the OCR worker (ISS-050): ${workers.join(', ')}`);
+    assert((await ocr(() => window.__synclifeE2E.ocr.prepares)) >= 1, 'the photo went to the worker');
     assert(await page.locator('.source-preview img').isVisible(), 'the photo is shown beside the review, on this device');
     assert((await liveUrls()) === 1, 'one object URL while reviewing');
     await page.getByRole('button', { name: 'Discard' }).click();
@@ -1210,6 +1237,23 @@ for (const scheme of ['dark', 'light']) {
     await page.getByRole('status').filter({ hasText: 'Reading stopped. Nothing was saved.' }).waitFor({ timeout: 5000 });
     assert((await ocr(() => window.__synclifeE2E.ocr.aborted)) === 1, 'the engine received the abort');
     assert((await liveUrls()) === 0, 'photo released');
+  });
+  await check(`${tag} Cancel while the photo is being prepared stops the worker at once (ISS-050)`, async () => {
+    await setMode('sample');
+    const before = await ocr(() => ({ calls: window.__synclifeE2E.ocr.calls, prepares: window.__synclifeE2E.ocr.prepares, terminated: window.__synclifeE2E.ocr.terminated }));
+    await ocr(() => (window.__synclifeE2E.ocr.holdPrepare = true));
+    await choose('rota.png', rotaPng());
+    await page.waitForFunction((n) => window.__synclifeE2E.ocr.prepares > n, before.prepares, { timeout: 10_000 });
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    const clicked = Date.now();
+    await page.getByRole('status').filter({ hasText: 'Reading stopped. Nothing was saved.' }).waitFor({ timeout: 2000 });
+    const waited = Date.now() - clicked;
+    await ocr(() => (window.__synclifeE2E.ocr.holdPrepare = false));
+    const after = await ocr(() => ({ calls: window.__synclifeE2E.ocr.calls, terminated: window.__synclifeE2E.ocr.terminated }));
+    assert(after.terminated === before.terminated + 1, `the preparing worker was terminated (${after.terminated - before.terminated})`);
+    assert(after.calls === before.calls, 'the engine never saw the photo');
+    assert((await liveUrls()) === 0, 'photo released');
+    assert(waited < 1000, `answered ${waited} ms after Cancel`);
   });
   await check(`${tag} time-out, engine failing to start and an unreadable photo each get a plain message`, async () => {
     for (const [mode, expected] of [

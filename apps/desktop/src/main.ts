@@ -10,7 +10,7 @@ import { createIpcHandlers, registerIpcHandlers, senderInfo, type DesktopService
 import { createNotificationCenter } from './notification-center';
 import { createAppProtocolHandler } from './protocol';
 import { createEncryptedStore } from './secure-store';
-import { buildContentSecurityPolicy } from './security/csp';
+import { buildContentSecurityPolicy, connectOriginsFromBuild } from './security/csp';
 import { APP_ENTRY_URL, APP_SCHEME, APP_SCHEME_PRIVILEGES } from './security/origin';
 import {
   decideNavigation,
@@ -28,11 +28,13 @@ const { app, BrowserWindow, protocol, session, ipcMain, dialog, safeStorage, she
 
 /** Set by scripts/build.mjs: true when dist/ui/ocr ships on-device OCR (default; --no-ocr turns it off). */
 declare const __SYNCLIFE_DESKTOP_OCR__: boolean;
+/** Set by scripts/build.mjs: the household server origins from --connect-src (default none). */
+declare const __SYNCLIFE_DESKTOP_CONNECT__: unknown;
 
 const UI_ROOT = path.join(__dirname, 'ui');
 const PRELOAD_PATH = path.join(__dirname, 'preload.cjs');
-/** Approved https origins for the backend; empty until hosting is approved (ROADMAP Phase 3). */
-const CONNECT_ORIGINS: string[] = [];
+/** The household server (https origins) chosen at build time; none by default, so only the demo works. */
+const CONNECT_ORIGINS: string[] = connectOriginsFromBuild(typeof __SYNCLIFE_DESKTOP_CONNECT__ === 'undefined' ? undefined : __SYNCLIFE_DESKTOP_CONNECT__);
 const EXTERNAL_LINK_HOSTS = DEFAULT_EXTERNAL_LINK_HOSTS;
 /** ADR-014: 'wasm-unsafe-eval' and the ocr/ folder only in builds that include OCR. */
 const OCR_ENABLED = __SYNCLIFE_DESKTOP_OCR__ === true;

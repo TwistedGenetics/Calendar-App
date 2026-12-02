@@ -38,7 +38,9 @@ import {
   SYNTHETIC_NOW,
   syntheticWordsNormalised,
   watchContext,
-  workerUrls,
+  workerRecords,
+  ocrWorkerProblems,
+  describeWorkers,
   type Watch,
 } from '../../../packages/platform/tooling/shell-ocr-checks';
 import { buildMobileWeb, type MobileWebBuild } from './build-web';
@@ -281,14 +283,19 @@ async function main(): Promise<void> {
         return `Processing: "${label}"`;
       });
       const read = await readPhotoThroughUi(page, synthetic.png).catch((e: Error) => ({ ok: false, words: null, ms: 0, outcome: e.message }));
-      await check('a photo chosen in Rota Import goes to the native recogniser through the bridge: scratch copy written, read, deleted; no WebAssembly worker', async () => {
+      await check('a photo chosen in Rota Import is prepared in the worker and recognised natively through the bridge: scratch copy written, read, deleted; the WebAssembly engine never starts', async () => {
         const calls = (await nativeCalls(page)).filter((c) => c.plugin !== 'SecureStorage').map((c) => `${c.plugin}.${c.method}`);
         const i = calls.indexOf('Filesystem.writeFile');
         assert(i >= 0 && calls[i + 1] === 'TextRecognition.processImage' && calls[i + 2] === 'Filesystem.deleteFile', calls.join(', '));
-        assert((await workerUrls(page)).length === 0, 'a worker was started');
+        // ISS-050: the photo is prepared in one instance of the pinned worker; recognition is native.
+        const workers = await workerRecords(page);
+        const problems = ocrWorkerProblems(workers, `${APP}/ocr/rota-ocr-worker.js`, 'native');
+        assert(problems.length === 0, problems.join('; '));
+        const ocrRequests = [...new Set(watch.requests.map((u) => new URL(u).pathname).filter((p) => p.startsWith('/ocr/')))];
+        assert(ocrRequests.length === 1 && ocrRequests[0] === '/ocr/rota-ocr-worker.js', `OCR files loaded: ${ocrRequests.join(' ')}`);
         const files = await page.evaluate(() => (window as unknown as { __native: { files: Map<string, string> } }).__native.files.size);
         assert(files === 0, `${files} scratch files left`);
-        return `${calls.join(' -> ')}; UI: ${read.outcome}`;
+        return `${calls.join(' -> ')}; workers: ${describeWorkers(workers)}; UI: ${read.outcome}`;
       });
       await check('0 CSP violations, no console errors, every request answered by the app origin', async () => {
         const v = await cspViolations(page);
@@ -338,13 +345,15 @@ async function main(): Promise<void> {
         return `Processing: "${label}"`;
       });
       const read = await readPhotoThroughUi(page, synthetic.png);
-      await check('REAL OCR: the synthetic rota photo is read by the WebAssembly worker under the mobile policy', async () => {
+      await check('REAL OCR: the synthetic rota photo is prepared and read by the WebAssembly workers under the mobile policy', async () => {
         assert(read.ok && read.words, read.error ?? 'no result');
         const missing = missingWords(synthetic.words, read.words);
         assert(missing.length === 0, `not recognised: ${missing.join(' ')}`);
-        const workers = await workerUrls(page);
-        assert(workers.length === 1 && workers[0] === `${APP}/ocr/rota-ocr-worker.js`, workers.join(' '));
-        return `all ${synthetic.words.length} printed words in ${read.ms} ms`;
+        // ISS-050: one instance of the pinned worker prepares the photo, one recognises it.
+        const workers = await workerRecords(page);
+        const problems = ocrWorkerProblems(workers, `${APP}/ocr/rota-ocr-worker.js`, 'wasm');
+        assert(problems.length === 0, problems.join('; '));
+        return `all ${synthetic.words.length} printed words in ${read.ms} ms; workers: ${describeWorkers(workers)}`;
       });
       await check('the UI turns the photo into shifts for review', async () => {
         assert(read.outcome === 'review', read.outcome);

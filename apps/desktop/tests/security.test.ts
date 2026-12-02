@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildContentSecurityPolicy, securityHeaders, validateHttpsOrigin } from '../src/security/csp';
+import { buildContentSecurityPolicy, connectOriginsFromBuild, securityHeaders, validateHttpsOrigin } from '../src/security/csp';
 import { APP_ENTRY_URL, APP_SCHEME_PRIVILEGES, isAppUrl } from '../src/security/origin';
 import {
   ALLOWED_RENDERER_PERMISSIONS,
@@ -91,6 +91,21 @@ test('CSP connect-src accepts only bare https origins', () => {
   for (const bad of ['http://api.example.test', 'https://*.example.test', 'https://user:pw@example.test', 'https://example.test/path', 'wss://example.test', "https://example.test; script-src 'unsafe-inline'"]) {
     assert.throws(() => validateHttpsOrigin(bad), Error, bad);
   }
+});
+
+test('build-time household server (--connect-src): bare https origins only, checked again at start-up', () => {
+  assert.deepEqual(connectOriginsFromBuild(undefined), []);
+  assert.deepEqual(connectOriginsFromBuild([]), []);
+  assert.deepEqual(connectOriginsFromBuild(['https://sync.example.test', 'https://sync.example.test/']), ['https://sync.example.test']);
+  assert.deepEqual(connectOriginsFromBuild(['https://sync.example.test:8443']), ['https://sync.example.test:8443']);
+  for (const bad of ['https://sync.example.test', ['http://sync.example.test'], ['https://sync.example.test/api'], [42], ['https://a.test', 'https://b.test', 'https://c.test', 'https://d.test', 'https://e.test'], null]) {
+    assert.throws(() => connectOriginsFromBuild(bad), Error, JSON.stringify(bad));
+  }
+  // The origin reaches both layers: the CSP and the main process's request filter.
+  const origins = connectOriginsFromBuild(['https://sync.example.test']);
+  assert.match(buildContentSecurityPolicy({ connectSrc: origins }), /connect-src 'self' https:\/\/sync\.example\.test;/);
+  assert.equal(isAllowedRequest('https://sync.example.test/v1/events', { connectOrigins: origins, allowDevtools: false }), true);
+  assert.equal(isAllowedRequest('https://elsewhere.example.test/', { connectOrigins: origins, allowDevtools: false }), false);
 });
 
 test('CSP style-src is hash-free: the UI ships its tokens as static CSS (platform-002)', () => {
