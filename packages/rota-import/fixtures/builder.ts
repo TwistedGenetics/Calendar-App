@@ -123,8 +123,8 @@ export interface HtmlStyle {
   borders?: string;
 }
 
-/** Plain HTML table for the benchmark renderer (no scripts, no external resources). */
-export function renderHtml(spec: TableSpec, style: HtmlStyle = {}): string {
+/** CSS and markup of the rota sheet (no scripts, no external resources). */
+export function renderSheet(spec: TableSpec, style: HtmlStyle = {}): { css: string; html: string } {
   const s = { fontFamily: 'Arial, Helvetica, sans-serif', fontSize: 15, colWidth: 78, labelWidth: 150, zebra: false, borders: '1px solid #9a9a9a', ...style };
   s.colWidth = Math.max(s.colWidth, Math.ceil(longestCellText(spec) * s.fontSize * 0.62 + 12));
   const cell = (c: CellSpec | undefined) => lines(c).map(esc).join('<br>');
@@ -141,15 +141,24 @@ export function renderHtml(spec: TableSpec, style: HtmlStyle = {}): string {
       return `${b.caption ? `<p class="cap">${esc(b.caption)}</p>` : ''}<table>${head}${body}</table>`;
     })
     .join('');
+  const css = `#sheet{display:inline-block;padding:24px;color:#111;font-family:${s.fontFamily};font-size:${s.fontSize}px}
+#sheet h1{font-size:${Math.round(s.fontSize * 1.3)}px;margin:0 0 10px}
+#sheet .cap{font-weight:bold;margin:14px 0 6px}
+#sheet table{border-collapse:collapse;table-layout:fixed}
+#sheet th,#sheet td{border:${s.borders};width:${s.colWidth}px;height:${Math.round(s.fontSize * 2)}px;text-align:center;padding:2px 4px}
+#sheet th.lab,#sheet td.lab{width:${s.labelWidth}px;text-align:left}
+#sheet tr.z td{background:#eef1f4}
+#sheet .foot{margin-top:12px}`;
+  const html = `<div id="sheet">${(spec.title ?? []).map((t, i) => (i === 0 ? `<h1>${esc(t)}</h1>` : `<p>${esc(t)}</p>`)).join('')}${blocks}${(spec.footer ?? []).map((f) => `<p class="foot">${esc(f)}</p>`).join('')}</div>`;
+  return { css, html };
+}
+
+/** Plain HTML table for the benchmark renderer (no scripts, no external resources). */
+export function renderHtml(spec: TableSpec, style: HtmlStyle = {}): string {
+  const { css, html } = renderSheet(spec, style);
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-body{margin:0;background:#fff;color:#111;font-family:${s.fontFamily};font-size:${s.fontSize}px}
-#sheet{display:inline-block;padding:24px;background:#fff}
-h1{font-size:${Math.round(s.fontSize * 1.3)}px;margin:0 0 10px}
-.cap{font-weight:bold;margin:14px 0 6px}
-table{border-collapse:collapse;table-layout:fixed}
-th,td{border:${s.borders};width:${s.colWidth}px;height:${Math.round(s.fontSize * 2)}px;text-align:center;padding:2px 4px}
-th.lab,td.lab{width:${s.labelWidth}px;text-align:left}
-tr.z td{background:#eef1f4}
-.foot{margin-top:12px}
-</style></head><body><div id="sheet">${(spec.title ?? []).map((t, i) => (i === 0 ? `<h1>${esc(t)}</h1>` : `<p>${esc(t)}</p>`)).join('')}${blocks}${(spec.footer ?? []).map((f) => `<p class="foot">${esc(f)}</p>`).join('')}</div></body></html>`;
+body{margin:0;background:#fff}
+#sheet{background:#fff}
+${css}
+</style></head><body>${html}</body></html>`;
 }
