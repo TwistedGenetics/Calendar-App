@@ -27,10 +27,11 @@ concurrency:
 
 env:
   NODE_VERSION: '22'
-  # Renderer of docs/design/approved (MANIFEST.json renderedWith); hashes from the baseline machine.
+  # Renderer of docs/design/approved (MANIFEST.json renderedWith). Zip hashes: the official
+  # Chrome for Testing downloads, recorded in CI run 46801128151; Inter: the baseline machine.
   BASELINE_CHROME: 158.0.8127.88
-  BASELINE_HEADLESS_SHELL_SHA256: a86571fc9d02ea94c398c0407f4ec969679ddb3e1c68bebca60d3b8f152f79e0
-  BASELINE_CHROME_SHA256: c4bfa742fb896aa0bbd3864001eb4ad172258b9b575d2bd37789b344a19750bd
+  BASELINE_HEADLESS_SHELL_ZIP_SHA256: 63401333cc587645bfaeea7f0c90958b327d249251e23954a47f30112ca23d5b
+  BASELINE_CHROME_ZIP_SHA256: 59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e
   BASELINE_INTER_SHA256: be6d709dcb730ddaf050cbdae6fe89bd56d5d14dc66885639bbf6f06bd03521b
   # Skips allowed only for tools that wait on dependency approval (ISS-002, ISS-037).
   ALLOWED_SKIPS: 'pdf\.js|pdf-lib|@napi-rs/canvas|sharp'
@@ -54,8 +55,8 @@ jobs:
       - uses: ./.github/actions/baseline-renderer
         with:
           chrome-version: ${{ env.BASELINE_CHROME }}
-          headless-shell-sha256: ${{ env.BASELINE_HEADLESS_SHELL_SHA256 }}
-          chrome-sha256: ${{ env.BASELINE_CHROME_SHA256 }}
+          headless-shell-zip-sha256: ${{ env.BASELINE_HEADLESS_SHELL_ZIP_SHA256 }}
+          chrome-zip-sha256: ${{ env.BASELINE_CHROME_ZIP_SHA256 }}
           inter-sha256: ${{ env.BASELINE_INTER_SHA256 }}
       - name: Typecheck
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -97,8 +98,8 @@ jobs:
       - uses: ./.github/actions/baseline-renderer
         with:
           chrome-version: ${{ env.BASELINE_CHROME }}
-          headless-shell-sha256: ${{ env.BASELINE_HEADLESS_SHELL_SHA256 }}
-          chrome-sha256: ${{ env.BASELINE_CHROME_SHA256 }}
+          headless-shell-zip-sha256: ${{ env.BASELINE_HEADLESS_SHELL_ZIP_SHA256 }}
+          chrome-zip-sha256: ${{ env.BASELINE_CHROME_ZIP_SHA256 }}
           inter-sha256: ${{ env.BASELINE_INTER_SHA256 }}
       - id: build
         run: npm run build
@@ -137,8 +138,8 @@ jobs:
       - uses: ./.github/actions/baseline-renderer
         with:
           chrome-version: ${{ env.BASELINE_CHROME }}
-          headless-shell-sha256: ${{ env.BASELINE_HEADLESS_SHELL_SHA256 }}
-          chrome-sha256: ${{ env.BASELINE_CHROME_SHA256 }}
+          headless-shell-zip-sha256: ${{ env.BASELINE_HEADLESS_SHELL_ZIP_SHA256 }}
+          chrome-zip-sha256: ${{ env.BASELINE_CHROME_ZIP_SHA256 }}
           inter-sha256: ${{ env.BASELINE_INTER_SHA256 }}
       - id: build
         run: npm run build && npm run build:web
@@ -160,8 +161,8 @@ jobs:
       - uses: ./.github/actions/baseline-renderer
         with:
           chrome-version: ${{ env.BASELINE_CHROME }}
-          headless-shell-sha256: ${{ env.BASELINE_HEADLESS_SHELL_SHA256 }}
-          chrome-sha256: ${{ env.BASELINE_CHROME_SHA256 }}
+          headless-shell-zip-sha256: ${{ env.BASELINE_HEADLESS_SHELL_ZIP_SHA256 }}
+          chrome-zip-sha256: ${{ env.BASELINE_CHROME_ZIP_SHA256 }}
           inter-sha256: ${{ env.BASELINE_INTER_SHA256 }}
       - id: build
         run: npm run build && node apps/desktop/scripts/build.mjs
