@@ -423,6 +423,8 @@ function describeWhen(e: CalendarEvent): string {
 /** What "Keep mine" would save: this device's change applied to the latest version. */
 function yourVersion(c: ConflictRecord): CalendarEvent | null {
   if (c.local.kind === 'delete') return null;
+  // v0.3 (sync-004): "keep mine" for a restore brings the deleted entry back as it was.
+  if (c.local.kind === 'restore') return { ...c.remote, deletedAt: undefined } as CalendarEvent;
   const patch = c.local.kind === 'update' ? c.local.patch : (({ id: _i, calendarId: _c, ...rest }) => rest)(c.local.draft);
   const merged = applyPatch(c.remote, patch);
   return merged.ok ? ({ ...c.remote, ...merged.value } as CalendarEvent) : null;
