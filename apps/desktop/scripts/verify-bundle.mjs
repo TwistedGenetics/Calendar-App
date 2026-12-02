@@ -8,15 +8,26 @@
 // It loads dist/main.cjs and dist/preload.cjs with a recording fake of the
 // 'electron' module, then drives renderer -> preload bridge -> IPC -> main
 // services end to end (secure storage writes to a temporary userData folder).
-// This checks our wiring, not Electron itself: real-Electron behaviour remains
-// unverified until Electron is installed and the app is run on macOS.
+// Both build variants are checked: dist/ as built (default: with on-device OCR),
+// and the other variant (strict --no-ocr, or OCR) built into a temporary folder.
+// With --browser, every response comes from the BUILT main.cjs's own app://
+// protocol handler (bridged to http://127.0.0.1 because Chrome cannot load a custom
+// scheme), so the renderer gets exactly the CSP and headers Electron would send; in
+// the OCR variant a synthetic rota photo is read through the UI by the real
+// WebAssembly worker (ADR-014 checks shared with verify-pwa).
+// This checks our wiring, not Electron itself: real-Electron behaviour (the app://
+// scheme, sandboxed renderer, Workers on a custom scheme) remains unverified until
+// Electron is installed and the app is run on macOS.
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
 import Module, { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tsImport } from 'tsx/esm/api';
+import { buildDesktop } from './build.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -29,6 +40,12 @@ const check = (name, fn) => {
   fn();
   results.push(name);
 };
+/** Async variant: failures throw (the run stops), like check(). */
+const checkAsync = async (name, fn) => {
+  const detail = await fn();
+  results.push(detail ? `${name} (${detail})` : name);
+};
+const ocrChecks = () => tsImport('../../../packages/platform/tooling/shell-ocr-checks.ts', import.meta.url);
 
 function createFakeElectron(userData) {
   const rec = { schemes: [], handlers: new Map(), windows: [], appEvents: new Map(), session: {}, exposed: new Map(), sandbox: false };
@@ -178,16 +195,16 @@ async function main() {
 
     const handler = rec.protocolHandler.h;
     check('protocol handler registered for app', () => assert.equal(rec.protocolHandler.scheme, 'app'));
-    const index = await handler({ url: 'app://synclife/index.html', method: 'GET' });
-    const csp = index.headers.get('content-security-policy');
-    check('UI served with a hash-free CSP and nosniff', () => {
-      assert.equal(index.status, 200);
-      assert.match(csp, /default-src 'none'; script-src 'self'; style-src 'self';/);
-      assert.doesNotMatch(csp, /sha256-|nonce-|unsafe-/);
-      assert.equal(index.headers.get('x-content-type-options'), 'nosniff');
-    });
+    const distOcr = existsSync(path.join(dist, 'ui', 'ocr'));
+    const csp = await verifyVariant(handler, distOcr, 'dist');
     const traversal = await handler({ url: 'app://synclife/..%2f..%2fpackage.json', method: 'GET' });
     check('path traversal outside dist/ui refused', () => assert.equal(traversal.status, 403));
+    const preloadSource = await readFile(path.join(dist, 'preload.cjs'), 'utf8');
+    const mainSource = await readFile(path.join(dist, 'main.cjs'), 'utf8');
+    check(`preload (${preloadSource.length} bytes) and main bundles carry no OCR engine code`, () => {
+      assert.doesNotMatch(preloadSource + mainSource, /TesseractWasmSession|installTesseractWorker|WorkerGlobalScope/);
+      assert.ok(preloadSource.length < 20_000);
+    });
 
     // Preload + IPC end to end through the built bundles.
     loadWithFakeElectron(path.join(dist, 'preload.cjs'), {
@@ -228,7 +245,24 @@ async function main() {
     await bridge.cancelNotification('n1');
     await bridge.secureClear();
 
-    if (withBrowser) await verifyInBrowser(handler, csp);
+    // The other variant, built into a temporary folder with the same build script.
+    const otherDir = await mkdtemp(path.join(os.tmpdir(), 'synclife-desktop-variant-'));
+    try {
+      await buildDesktop({ outDir: otherDir, ocr: !distOcr, quiet: true });
+      const fake = createFakeElectron(userData);
+      loadWithFakeElectron(path.join(otherDir, 'main.cjs'), fake.electron);
+      await new Promise((r) => setTimeout(r, 20));
+      const otherHandler = fake.rec.protocolHandler.h;
+      const otherCsp = await verifyVariant(otherHandler, !distOcr, 'temporary build');
+      if (withBrowser) {
+        await verifyInBrowser([
+          { label: 'dist', handler, csp, ocr: distOcr, screenshot: screenshotPath },
+          { label: 'temporary build', handler: otherHandler, csp: otherCsp, ocr: !distOcr },
+        ]);
+      }
+    } finally {
+      await rm(otherDir, { recursive: true, force: true });
+    }
     console.log(results.map((r) => `ok - ${r}`).join('\n'));
     console.log(`verify-bundle: ${results.length} checks passed`);
   } finally {
@@ -236,73 +270,192 @@ async function main() {
   }
 }
 
-/** Serves dist/ui through the real protocol handler over HTTP and loads it in Chromium. */
-async function verifyInBrowser(handler, csp) {
-  const { chromium } = await import('playwright');
+/** Static checks of one build variant through its own protocol handler. Returns its CSP. */
+async function verifyVariant(handler, ocr, label) {
+  const { ocrPolicyProblems } = await ocrChecks();
+  const variant = ocr ? 'OCR' : 'strict';
+  const index = await handler({ url: 'app://synclife/index.html', method: 'GET' });
+  const csp = index.headers.get('content-security-policy');
+  const html = await index.text();
+  check(`[${label}, ${variant}] UI served with a hash-free CSP and nosniff; ${ocr ? "script-src 'self' 'wasm-unsafe-eval'" : "script-src 'self'"}, worker-src 'self', no 'unsafe-eval'`, () => {
+    assert.equal(index.status, 200);
+    assert.match(csp, ocr ? /default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self';/ : /default-src 'none'; script-src 'self'; style-src 'self';/);
+    assert.doesNotMatch(csp, /sha256-|nonce-|'unsafe-eval'|'unsafe-inline'/);
+    assert.deepEqual(ocrPolicyProblems(csp, ocr), []);
+    assert.equal(index.headers.get('x-content-type-options'), 'nosniff');
+  });
+  const worker = await handler({ url: 'app://synclife/ocr/rota-ocr-worker.js', method: 'GET' });
+  const wasm = await handler({ url: 'app://synclife/ocr/tesseract-core-simd-lstm.wasm', method: 'HEAD' });
+  if (ocr) {
+    const lang = await handler({ url: 'app://synclife/ocr/eng.traineddata', method: 'HEAD' });
+    const escape = await handler({ url: 'app://synclife/ocr/..%2f..%2fmain.cjs', method: 'GET' });
+    const outside = await handler({ url: 'app://synclife/tesseract-core-simd-lstm.wasm', method: 'GET' });
+    check(`[${label}, OCR] ocr/ served by app:// with the page CSP and nosniff (wasm as application/wasm); meta tag present; no escape from ocr/`, () => {
+      assert.match(html, /<meta name="synclife-ocr" content="version=1; path=\.\/ocr\/; builds=simd" \/>/);
+      assert.equal(worker.status, 200);
+      assert.equal(worker.headers.get('content-security-policy'), csp, 'the worker runs under the same policy');
+      assert.equal(worker.headers.get('content-type'), 'text/javascript; charset=utf-8');
+      assert.equal(wasm.status, 200);
+      assert.equal(wasm.headers.get('content-type'), 'application/wasm');
+      assert.equal(wasm.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(lang.headers.get('content-type'), 'application/octet-stream');
+      assert.equal(escape.status, 403);
+      assert.equal(outside.status, 404);
+    });
+  } else {
+    check(`[${label}, strict] no OCR: no meta tag, ocr/ refused`, () => {
+      assert.doesNotMatch(html, /synclife-ocr/);
+      assert.equal(worker.status, 404);
+      assert.equal(wasm.status, 404);
+    });
+  }
+  return csp;
+}
+
+/** Bridges a built protocol handler to http://127.0.0.1 (Chrome cannot load app://). */
+async function serveHandler(handler, probeScript, probePath) {
   const server = http.createServer(async (req, res) => {
+    if (req.url === probePath) {
+      // Test-only CSP probe (never part of a build); the document's policy governs it.
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' }).end(probeScript);
+      return;
+    }
     const response = await handler({ url: `app://synclife${req.url}`, method: req.method });
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(Buffer.from(await response.arrayBuffer()));
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const browser = await chromium.launch();
+  return { base: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
+}
+
+async function launchChrome() {
+  const { chromium } = await import('playwright');
   try {
-    // An Electron-like user agent makes the UI reserve its 38 px title bar (App.tsx).
-    const page = await browser.newPage({
-      viewport: { width: 1440, height: 900 },
-      colorScheme: 'dark',
-      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) SYNC-LIFE/0.1.0 Chrome/142.0.0.0 Electron/45.5.0 Safari/537.36',
-    });
-    const problems = [];
-    page.on('console', (m) => {
-      if (m.type() === 'error' || /Content Security Policy/i.test(m.text())) problems.push(m.text());
-    });
-    page.on('pageerror', (e) => problems.push(String(e)));
-    await page.addInitScript(() => {
-      window.__cspViolations = [];
-      document.addEventListener('securitypolicyviolation', (e) =>
-        window.__cspViolations.push(`${e.violatedDirective} ${e.blockedURI}`),
-      );
-    });
-    const response = await page.goto(`http://127.0.0.1:${server.address().port}/index.html`);
-    assert.equal(response.headers()['content-security-policy'], csp);
-    await page.waitForSelector('#root > *', { timeout: 10_000 });
-    await page.getByRole('button').first().waitFor();
-    const violations = await page.evaluate(() => window.__cspViolations);
-    const buttons = await page.getByRole('button').count();
-    const look = await page.evaluate(() => ({
-      canvas: getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim(),
-      titlebar: document.querySelector('.titlebar')?.getBoundingClientRect().height ?? 0,
-    }));
-    check(`design tokens applied (--canvas ${look.canvas}) and 38 px title bar reserved`, () => {
-      assert.equal(look.canvas.toUpperCase(), '#101622');
-      assert.equal(look.titlebar, 38);
-    });
-    if (screenshotPath) {
-      await page.screenshot({ path: screenshotPath });
-      results.push(`screenshot saved to ${path.relative(process.cwd(), screenshotPath)}`);
+    return await chromium.launch();
+  } catch {
+    return await chromium.launch({ executablePath: process.env.SYNCLIFE_CHROME ?? '/usr/bin/google-chrome' });
+  }
+}
+
+const ELECTRON_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) SYNC-LIFE/0.1.0 Chrome/142.0.0.0 Electron/45.5.0 Safari/537.36';
+
+/** Loads each variant's UI in Chromium through its real protocol handler. */
+async function verifyInBrowser(variants) {
+  const c = await ocrChecks();
+  const browser = await launchChrome();
+  const synthetic = await c.renderSyntheticRota(browser);
+  const foreign = await c.startForeignServer();
+  try {
+    for (const v of variants) {
+      const tag = `[${v.label}, ${v.ocr ? 'OCR' : 'strict'}]`;
+      const server = await serveHandler(v.handler, c.PROBE_SCRIPT, c.PROBE_PATH);
+      // An Electron-like user agent makes the UI reserve its 38 px title bar (App.tsx).
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', locale: 'en-GB', timezoneId: 'Europe/London', userAgent: ELECTRON_UA });
+      const page = await context.newPage();
+      const watch = c.watchContext(context, page);
+      await c.installOcrSpy(page);
+      try {
+        await page.clock.setFixedTime(c.SYNTHETIC_NOW);
+        const response = await page.goto(`${server.base}/index.html`);
+        assert.equal(response.headers()['content-security-policy'], v.csp);
+        await page.waitForSelector('#root > *', { timeout: 10_000 });
+        await page.getByRole('button').first().waitFor();
+        const buttons = await page.getByRole('button').count();
+        const look = await page.evaluate(() => ({
+          canvas: getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim(),
+          titlebar: document.querySelector('.titlebar')?.getBoundingClientRect().height ?? 0,
+        }));
+        check(`${tag} design tokens applied (--canvas ${look.canvas}) and 38 px title bar reserved`, () => {
+          assert.equal(look.canvas.toUpperCase(), '#101622');
+          assert.equal(look.titlebar, 38);
+        });
+        if (v.screenshot) {
+          await page.screenshot({ path: v.screenshot });
+          results.push(`screenshot saved to ${path.relative(process.cwd(), v.screenshot)}`);
+        }
+        const violations = await c.cspViolations(page);
+        check(`${tag} UI renders under the desktop CSP in Chromium (${buttons} buttons, 0 violations)`, () => {
+          assert.deepEqual(violations, []);
+          assert.deepEqual(watch.problems, []);
+          assert.ok(buttons > 5);
+        });
+        // DevTools-evaluated code is exempt from CSP, so probe through the DOM instead:
+        // an injected inline <script> must not run and must raise a violation.
+        const probe = await page.evaluate(async () => {
+          const s = document.createElement('script');
+          s.textContent = 'window.__inlineRan = true';
+          document.head.appendChild(s);
+          await new Promise((r) => setTimeout(r, 50));
+          return { ran: window.__inlineRan === true, violations: window.__csp };
+        });
+        check(`${tag} injected inline script is blocked by the CSP`, () => {
+          assert.equal(probe.ran, false);
+          assert.ok(probe.violations.some((x) => x.startsWith('script-src')));
+        });
+        await c.openRotaImport(page);
+        const label = await c.processingLabel(page);
+        if (v.ocr) {
+          check(`${tag} the UI finds the shell engine ("Processing: ${label}") and nothing under /ocr/ has loaded yet`, () => {
+            assert.equal(label, 'On this device');
+            assert.deepEqual(watch.requests.filter((u) => new URL(u).pathname.startsWith('/ocr/')), []);
+          });
+          // The inline-script probe above logged its (expected) violation; look only at what follows.
+          const before = (await c.cspViolations(page)).length;
+          const problemsBefore = watch.problems.length;
+          const read = await c.readPhotoThroughUi(page, synthetic.png);
+          await checkAsync(`${tag} REAL OCR: a synthetic rota photo chosen in Rota Import is read by the WebAssembly worker under the desktop CSP`, async () => {
+            assert.ok(read.ok && read.words, read.error);
+            assert.deepEqual(c.missingWords(synthetic.words, read.words), []);
+            assert.deepEqual(await c.workerUrls(page), [`${server.base}/ocr/rota-ocr-worker.js`]);
+            return `all ${synthetic.words.length} printed words recognised in ${read.ms} ms`;
+          });
+          await checkAsync(`${tag} the UI turns the recognised photo into shifts for review`, async () => {
+            assert.equal(read.outcome, 'review');
+            const summary = await c.reviewSummary(page);
+            assert.equal(summary, `We found ${synthetic.shifts} shifts`);
+            return summary;
+          });
+          const after = await c.cspViolations(page);
+          check(`${tag} 0 CSP violations during OCR, no console errors, every request answered by the app's own handler`, () => {
+            assert.deepEqual(after.slice(before), []);
+            assert.deepEqual(watch.problems.slice(problemsBefore), []);
+            assert.deepEqual(watch.requests.filter((u) => !c.isLocalRequest(u, server.base)), []);
+          });
+          const p = await c.runProbe(page);
+          check(`${tag} page policy blocks eval and new Function; WebAssembly compiles (${JSON.stringify(p)})`, () => {
+            assert.equal(p.eval, 'EvalError');
+            assert.equal(p.fn, 'EvalError');
+            assert.equal(p.wasm, 'compiled');
+          });
+          const cross = await c.crossOriginAttempts(page, foreign.base, `${server.base}/ocr/rota-ocr-worker.js`);
+          const v2 = await c.cspViolations(page);
+          check(`${tag} code from elsewhere refused (${Object.entries(cross).map(([k, x]) => `${k}: ${x}`).join('; ')}); foreign server never contacted`, () => {
+            assert.ok(Object.values(cross).every((x) => x.startsWith('refused')), JSON.stringify(cross));
+            assert.equal(foreign.hits(), 0);
+            assert.ok(v2.some((x) => x.startsWith('worker-src') && x.includes('blob')));
+          });
+        } else {
+          check(`${tag} without OCR the UI offers the sample only ("Processing: ${label}")`, () => assert.equal(label, 'On this device (sample only)'));
+          const p = await c.runProbe(page);
+          const v2 = await c.cspViolations(page);
+          check(`${tag} strict policy still blocks WebAssembly and eval (${JSON.stringify(p)})`, () => {
+            assert.equal(p.wasm, 'CompileError');
+            assert.equal(p.eval, 'EvalError');
+            assert.equal(p.fn, 'EvalError');
+            assert.ok(v2.some((x) => x.startsWith('script-src') && x.endsWith('wasm-eval')), v2.join(' | '));
+          });
+          check(`${tag} every request answered by the app's own handler`, () => {
+            assert.deepEqual(watch.requests.filter((u) => !c.isLocalRequest(u, server.base)), []);
+          });
+        }
+      } finally {
+        await context.close();
+        server.close();
+      }
     }
-    check(`UI renders under the desktop CSP in Chromium (${buttons} buttons, 0 violations)`, () => {
-      assert.deepEqual(violations, []);
-      assert.deepEqual(problems, []);
-      assert.ok(buttons > 5);
-    });
-    // DevTools-evaluated code is exempt from CSP, so probe through the DOM instead:
-    // an injected inline <script> must not run and must raise a violation.
-    const probe = await page.evaluate(async () => {
-      const s = document.createElement('script');
-      s.textContent = 'window.__inlineRan = true';
-      document.head.appendChild(s);
-      await new Promise((r) => setTimeout(r, 50));
-      return { ran: window.__inlineRan === true, violations: window.__cspViolations };
-    });
-    check('injected inline script is blocked by the CSP', () => {
-      assert.equal(probe.ran, false);
-      assert.ok(probe.violations.some((v) => v.startsWith('script-src')));
-    });
   } finally {
+    foreign.close();
     await browser.close();
-    server.close();
   }
 }
 

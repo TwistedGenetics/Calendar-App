@@ -57,6 +57,8 @@ jobs:
       # No lockfile yet (ISS-002): install from the pinned manifests.
       - run: npm install --no-audit --no-fund
       - run: npm run build
+      - name: Mobile web folder (UI bundle unchanged + native OCR registration, webDir dist/web)
+        run: node --import tsx apps/mobile/scripts/build-web.ts
       - name: Generate the Android project if it is not committed yet
         working-directory: apps/mobile
         run: test -d android || npx --no-install cap add android

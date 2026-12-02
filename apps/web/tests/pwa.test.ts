@@ -10,7 +10,16 @@ import { buildWebCsp } from '../src/csp';
 import { ANCHORS, findInlineCode, PWA_SCRIPT_TAG, transformIndexHtml } from '../src/html';
 import { composeIconSvg, glyphInnerMarkup, ICON_SPECS, pngSize, SVG_ICON_FILE } from '../src/icons';
 import { createWebManifest, MANIFEST_ICONS } from '../src/manifest';
-import { cacheNameFor, createShellRouter, staleCaches, validatePrecache, type PrecacheEntry } from '../src/sw-logic';
+import {
+  cacheNameFor,
+  createShellRouter,
+  integrityMatches,
+  ocrCacheNameFor,
+  staleCaches,
+  validateOcrAssets,
+  validatePrecache,
+  type PrecacheEntry,
+} from '../src/sw-logic';
 import { themeColorFor, validateThemeColors } from '../src/theme-color';
 import { loadUiThemeColors, renderApprovedAppIcon, sha256Hex, UI_ROOT, WEB_ROOT } from '../src/ui-sources';
 
@@ -82,13 +91,83 @@ test('cache names are versioned; only older SYNC LIFE shell caches are deleted o
   assert.deepEqual(staleCaches(['synclife-shell-aaaaaaaaaaaaaaaa', 'synclife-shell-bbbbbbbbbbbbbbbb', 'other-app', 'synclife-data'], 'synclife-shell-bbbbbbbbbbbbbbbb'), ['synclife-shell-aaaaaaaaaaaaaaaa']);
 });
 
-test('CSP: hash-free, no eval; wasm only when asked; frame-ancestors only in the header form', () => {
+const OCR: PrecacheEntry[] = [
+  { url: './ocr/rota-ocr-worker.js', integrity: I },
+  { url: './ocr/tesseract-core-simd-lstm.js', integrity: I },
+  { url: './ocr/tesseract-core-simd-lstm.wasm', integrity: I },
+  { url: './ocr/eng.traineddata', integrity: I },
+];
+
+test('OCR files: routed to the verified OCR cache (exact paths only), never precached; other OCR-looking requests go to the network', () => {
+  const r = createShellRouter(SCOPE, PRECACHE, OCR);
+  assert.deepEqual(r.decide(get(`${SCOPE}ocr/tesseract-core-simd-lstm.wasm`, 'cors')), { kind: 'ocr', key: `${SCOPE}ocr/tesseract-core-simd-lstm.wasm`, integrity: I });
+  assert.deepEqual(r.decide(get(`${SCOPE}ocr/rota-ocr-worker.js`, 'same-origin')), { kind: 'ocr', key: `${SCOPE}ocr/rota-ocr-worker.js`, integrity: I });
+  for (const req of [
+    get(`${SCOPE}ocr/eng.traineddata?v=2`),
+    get(`${SCOPE}ocr/eng.traineddata`, 'cors', { range: 'bytes=0-9' }),
+    get(`${SCOPE}ocr/other.wasm`),
+    get(`${SCOPE}ocr/LICENSE-tesseract.js-core.txt`),
+    get(`https://cdn.example.test/app/ocr/eng.traineddata`),
+    { ...get(`${SCOPE}ocr/eng.traineddata`), method: 'POST' },
+    get(`${SCOPE}ocr/eng.traineddata`, 'navigate'),
+  ]) {
+    assert.deepEqual(r.decide(req), { kind: 'network' }, `${req.method} ${req.url} ${req.mode}`);
+  }
+  assert.deepEqual(r.ocrKeys.length, 4);
+  assert.ok(!r.keys.some((k) => k.includes('/ocr/')), 'OCR files are not precached');
+  assert.throws(() => createShellRouter(SCOPE, [...PRECACHE, { url: './ocr/eng.traineddata', integrity: I }], OCR), /must not be precached/);
+  // Builds without OCR: the same paths are ordinary network requests.
+  assert.deepEqual(createShellRouter(SCOPE, PRECACHE).decide(get(`${SCOPE}ocr/eng.traineddata`)), { kind: 'network' });
+});
+
+test('OCR file list is validated: ./ocr/<file> only, SRI, unique', () => {
+  assert.equal(validateOcrAssets(OCR).length, 4);
+  for (const bad of [
+    { url: './app.js', integrity: I },
+    { url: './ocr/../app.js', integrity: I },
+    { url: './ocr/sub/x.js', integrity: I },
+    { url: 'https://cdn.example.test/ocr/x.wasm', integrity: I },
+    { url: './ocr/x.wasm?v=1', integrity: I },
+    { url: './ocr/x.wasm', integrity: 'sha384-abc' },
+    OCR[0]!,
+  ]) {
+    assert.throws(() => validateOcrAssets([...OCR, bad]), Error, JSON.stringify(bad));
+  }
+});
+
+test('OCR cache: versioned name; stale OCR caches are deleted, and all of them in a build without OCR', () => {
+  const ocr = ocrCacheNameFor('fedcba9876543210');
+  assert.equal(ocr, 'synclife-ocr-fedcba9876543210');
+  assert.throws(() => ocrCacheNameFor('x'));
+  const names = ['synclife-shell-aaaaaaaaaaaaaaaa', 'synclife-shell-bbbbbbbbbbbbbbbb', 'synclife-ocr-0000000000000000', ocr, 'other-app'];
+  assert.deepEqual(staleCaches(names, 'synclife-shell-bbbbbbbbbbbbbbbb', ocr), ['synclife-shell-aaaaaaaaaaaaaaaa', 'synclife-ocr-0000000000000000']);
+  assert.deepEqual(staleCaches(names, 'synclife-shell-bbbbbbbbbbbbbbbb', null), ['synclife-shell-aaaaaaaaaaaaaaaa', 'synclife-ocr-0000000000000000', ocr]);
+});
+
+test('integrityMatches: a cached OCR file is served only when its SHA-256 matches the build', async () => {
+  const bytes = new TextEncoder().encode('synthetic wasm bytes');
+  const sri = `sha256-${createHash('sha256').update(bytes).digest('base64')}`;
+  assert.equal(await integrityMatches(bytes.buffer, sri, crypto.subtle), true);
+  const tampered = bytes.slice();
+  tampered[0] = tampered[0]! ^ 1;
+  assert.equal(await integrityMatches(tampered.buffer, sri, crypto.subtle), false);
+  assert.equal(await integrityMatches(bytes.buffer, 'sha256-short', crypto.subtle), false);
+  assert.equal(await integrityMatches(bytes.buffer, `sha512-${'A'.repeat(86)}==`, crypto.subtle), false);
+});
+
+test('CSP: hash-free, no eval; wasm only in OCR builds; frame-ancestors only in the header form', () => {
   const meta = buildWebCsp();
   assert.match(meta, /^default-src 'none'; script-src 'self'; style-src 'self';/);
   assert.match(meta, /worker-src 'self'; manifest-src 'self';/);
   assert.doesNotMatch(meta, /unsafe|sha256-|nonce-|frame-ancestors|\*|http:/);
-  assert.match(buildWebCsp({ allowWasm: true }), /script-src 'self' 'wasm-unsafe-eval';/);
-  assert.doesNotMatch(buildWebCsp({ allowWasm: true }), /'unsafe-eval'/);
+  for (const delivery of ['meta', 'header'] as const) {
+    const ocr = buildWebCsp({ ocr: true }, delivery);
+    assert.match(ocr, /script-src 'self' 'wasm-unsafe-eval';/);
+    assert.doesNotMatch(ocr, /'unsafe-eval'|'unsafe-inline'/);
+    assert.match(ocr, /worker-src 'self';/);
+    assert.match(ocr, /child-src 'none';/);
+    assert.equal(ocr.replace(" 'wasm-unsafe-eval'", ''), buildWebCsp({}, delivery), 'OCR adds exactly one source');
+  }
   assert.match(buildWebCsp({}, 'header'), /frame-ancestors 'none'$/);
   assert.match(buildWebCsp({ connectSrc: ['https://sync.example.test'] }), /connect-src 'self' https:\/\/sync\.example\.test;/);
   for (const bad of ['http://sync.example.test', 'https://*.example.test', "https://x.test; script-src 'unsafe-inline'", 'https://x.test/path']) {
@@ -111,6 +190,16 @@ test('index.html transform: CSP first, PWA head tags, pwa.js before app.js; refu
   for (const inline of ['<style>a{}</style>', '<div style="color:red"></div>', '<img src=x onerror="alert(1)">', '<script>alert(1)</script>']) {
     assert.throws(() => transformIndexHtml(UI_PAGE.replace('<div id="root"></div>', inline), { csp: '', colors: COLORS, appName: 'x' }), /CSP allows none/, inline);
   }
+});
+
+test('index.html transform: the OCR meta tag follows the CSP only when the build ships OCR', () => {
+  const meta = 'version=1; path=./ocr/; builds=simd';
+  const out = transformIndexHtml(UI_PAGE, { csp: buildWebCsp({ ocr: true }), colors: COLORS, appName: 'SYNC LIFE', ocrMeta: meta });
+  const csp = out.indexOf('http-equiv="Content-Security-Policy"');
+  const ocr = out.indexOf(`<meta name="synclife-ocr" content="${meta}" />`);
+  assert.ok(csp > 0 && ocr > csp && ocr < out.indexOf('<title>'), 'CSP, then the OCR tag, before anything else');
+  assert.ok(!transformIndexHtml(UI_PAGE, { csp: buildWebCsp(), colors: COLORS, appName: 'x' }).includes('synclife-ocr'));
+  assert.throws(() => transformIndexHtml(UI_PAGE.replace('<title>', '<meta name="synclife-ocr" content="x" /><title>'), { csp: '', colors: COLORS, appName: 'x' }), /already has PWA tags/);
 });
 
 test('the real UI index.html transforms cleanly', async () => {

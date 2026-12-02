@@ -1,7 +1,7 @@
 // @synclife/platform - Stream E. Implements PlatformServices from @synclife/contracts
 // for web, Electron and Capacitor. The UI talks to PlatformServices only.
-import type { PlatformServices } from '@synclife/contracts';
 import { createElectronPlatform, getElectronBridge } from './electron';
+import { findShellOcrEngine, type ShellPlatformServices } from './ocr';
 import { createWebPlatform } from './web';
 
 export const PLATFORM_PACKAGE_STATUS = 'adapters' as const;
@@ -16,13 +16,19 @@ export * from './picked-file';
 export * from './web';
 export * from './electron';
 export * from './capacitor';
+export * from './ocr';
 
 /**
  * Picks the adapter for the current runtime: the Electron bridge when the
  * desktop preload exposed it, otherwise the web adapter. The Capacitor adapter
  * needs its plugins injected, so the mobile entry calls createCapacitorPlatform.
+ * `ocrEngine` is present only when the shell provides on-device text recognition
+ * (a native engine from the mobile shell, or the OCR assets of a PWA/desktop
+ * build; see ./ocr.ts). Nothing is loaded until the first photo is read.
  */
-export function createDefaultPlatform(globalObject: object = globalThis): PlatformServices {
+export function createDefaultPlatform(globalObject: object = globalThis): ShellPlatformServices {
   const bridge = getElectronBridge(globalObject);
-  return bridge ? createElectronPlatform(bridge) : createWebPlatform();
+  const services = bridge ? createElectronPlatform(bridge) : createWebPlatform();
+  const ocrEngine = findShellOcrEngine(globalObject);
+  return ocrEngine ? { ...services, ocrEngine } : services;
 }

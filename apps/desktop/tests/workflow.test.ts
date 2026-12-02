@@ -45,6 +45,8 @@ test('desktop/PWA workflow: no secrets, unsigned DMG after the checks, PWA verif
   assert.equal(count(w, /needs: checks/g), 1);
   assert.match(w, /apps\/web\/scripts\/verify-pwa\.ts/);
   assert.match(w, /verify-bundle\.mjs --browser/);
+  assert.match(w, /codesign -dv "\$app" 2>&1 \| grep -E '\^Signature=adhoc\$'/, 'the DMG job proves the signature is ad-hoc');
+  assert.doesNotMatch(w, /notarytool|--sign "Developer ID|CSC_LINK/);
 });
 
 test('iOS workflow: unsigned build only, no Apple account, team, profile or secret', async () => {
@@ -75,4 +77,14 @@ test('Android workflow: owner keystore only through four named secrets, scoped t
   assert.match(w, /assembleDebug/);
   assert.match(w, /assembleRelease/);
   assert.match(w, /SYNCLIFE_ANDROID_VERSION_CODE: \$\{\{ github\.run_number \}\}/);
+});
+
+test('iOS and Android workflows build the mobile web folder (native OCR registration) before cap sync', async () => {
+  for (const file of ['platform-ios.yml', 'platform-android.yml']) {
+    const w = await code(file);
+    const ui = w.indexOf('npm run build');
+    const web = w.indexOf('apps/mobile/scripts/build-web.ts');
+    const sync = w.indexOf('cap sync');
+    assert.ok(ui > 0 && web > ui && sync > web, file);
+  }
 });

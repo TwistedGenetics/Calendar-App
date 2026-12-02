@@ -1,8 +1,10 @@
 # Platform packaging build (Stream E). MANUAL ONLY: never runs on push, pull
-# request or schedule. Runs the platform checks (including the PWA checks in
-# headless Chromium) and produces an UNSIGNED macOS arm64 DMG and the PWA bundle
-# as short-lived workflow artifacts. It never signs for distribution, never
-# notarises, never publishes or hosts anything and uses no secrets.
+# request or schedule. Runs the platform checks (including the PWA and desktop
+# checks with real on-device OCR in headless Chromium) and produces a macOS arm64
+# DMG and the PWA bundle as short-lived workflow artifacts. The .app inside the
+# DMG carries only an AD-HOC signature (no certificate, Team ID or Apple account;
+# Apple Silicon needs some valid signature to run arm64 code). It never signs for
+# distribution, never notarises, never publishes or hosts anything and uses no secrets.
 # iOS and Android packages have their own workflows: platform-ios.yml (unsigned
 # IPA) and platform-android.yml (APK).
 # Running it consumes GitHub Actions minutes (macOS runners are billed at a
@@ -60,7 +62,7 @@ jobs:
           retention-days: 7
 
   macos-dmg:
-    name: macOS arm64 DMG (unsigned)
+    name: macOS arm64 DMG (ad-hoc signed app, not notarised)
     needs: checks
     runs-on: macos-15 # Apple Silicon (arm64) runner
     timeout-minutes: 30
@@ -77,12 +79,24 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run build
       - run: node apps/desktop/scripts/build.mjs
-      - name: Package unsigned DMG (publishing disabled)
+      - name: Package the DMG (ad-hoc signature, publishing disabled)
         working-directory: apps/desktop
         run: npx --no-install electron-builder --config electron-builder.json --mac dmg --arm64 --publish never
+      - name: Check the signature is ad-hoc and valid (no Developer ID, not notarised)
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          app=$(find release -maxdepth 2 -name '*.app' -type d | head -n 1)
+          test -n "$app" || { echo "::error::No .app in release/"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | grep -E '^Signature=adhoc$'
+          test -f "$app/Contents/Resources/app.asar"
+          shasum -a 256 release/*.dmg | tee release/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: synclife-macos-arm64-unsigned
-          path: apps/desktop/release/*.dmg
+          name: synclife-macos-arm64-adhoc
+          path: |
+            apps/desktop/release/*.dmg
+            apps/desktop/release/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7

@@ -29,20 +29,26 @@ export interface PwaHeadOptions {
   csp: string;
   colors: ThemeColors;
   appName: string;
+  /**
+   * Content of <meta name="synclife-ocr"> for builds that ship on-device OCR
+   * (packages/platform/src/ocr.ts reads it at run time; app.js is unchanged).
+   */
+  ocrMeta?: string;
 }
 
 export function transformIndexHtml(html: string, options: PwaHeadOptions): string {
   for (const [name, anchor] of Object.entries(ANCHORS)) {
     if (html.split(anchor).length !== 2) throw new Error(`UI index.html: expected exactly one ${name} anchor ${anchor}`);
   }
-  if (html.includes('rel="manifest"') || html.includes('./pwa.js') || /http-equiv="Content-Security-Policy"/i.test(html)) {
+  if (html.includes('rel="manifest"') || html.includes('./pwa.js') || /http-equiv="Content-Security-Policy"/i.test(html) || html.includes('name="synclife-ocr"')) {
     throw new Error('UI index.html already has PWA tags');
   }
   const inline = findInlineCode(html);
   if (inline.length) throw new Error(`UI index.html has ${inline.join(', ')}; the PWA CSP allows none`);
   const name = escapeAttr(options.appName);
   // The CSP comes first so it governs everything after it.
-  const csp = `${ANCHORS.charset}\n    <meta http-equiv="Content-Security-Policy" content="${escapeAttr(options.csp)}" />`;
+  const ocr = options.ocrMeta ? `\n    <meta name="synclife-ocr" content="${escapeAttr(options.ocrMeta)}" />` : '';
+  const csp = `${ANCHORS.charset}\n    <meta http-equiv="Content-Security-Policy" content="${escapeAttr(options.csp)}" />${ocr}`;
   const head = [
     '<link rel="manifest" href="./manifest.webmanifest" />',
     `<meta name="theme-color" media="(prefers-color-scheme: light)" content="${escapeAttr(options.colors.light)}" />`,

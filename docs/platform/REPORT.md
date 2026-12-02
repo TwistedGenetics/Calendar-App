@@ -87,3 +87,65 @@ Branch `feature/platform` from `9ea9369`. Commits: `52c43f2` hash-free desktop C
 **Owner actions:** approve PWA hosting and choose a host; choose the real app ID; create an Android keystore and add the four `ANDROID_*` secrets; approve and run the workflows; pick an iOS re-signing tool (ideally a separate Apple ID); before 2027 choose between `adb install` and Google's free limited-distribution account for sideloading.
 
 **Proposals:** platform-004 (install/update service, HttpOnly refresh cookie for PWA sessions, wasm for browser OCR); platform-005 (move `OcrEngine`/`OcrImage` into the contract with coordinate, `reportsConfidence` and HEIC rules).
+
+---
+
+# Sprint 3 (2 Dec 2026)
+
+Written by the Stream E agent. Branch `feature/platform` from integration `70eda15`. Scope: ADR-014 local OCR in the PWA and desktop shells (ISS-028), native OCR registration prepared (ISS-029), installable builds prepared (ISS-045). Nothing was published, hosted, signed up for or run in CI. No dependency was added, and no `package.json` dependency entry was changed.
+
+## Commits
+`5df5e03` platform: shell OCR engine from a build meta tag or a native mobile engine · `d5d0338` web: on-device OCR in the default PWA build; --no-ocr strict build · `aa99e82` web: verify-pwa runs real OCR in the built PWA under its own CSP · `2442705` desktop: on-device OCR by default; app:// serves ocr/ under the same CSP · `2c9e4a8` desktop: verify-bundle checks both variants, real OCR via the built handler · `51f18be` tooling: shared esbuild plugin keeps OCR and zod out of shell-side bundles · `d12b1d5` mobile: register native OCR (Vision / ML Kit) with the UI, feature-detected · `842f044` desktop: ad-hoc signed arm64 .app in the DMG (no Apple account); signature checked · `fd28b07` docs: installable builds prepared (ISS-045) · `436a0f1` docs: OCR build flags, service-worker OCR cache and shell engine selection · `37d41ca` docs: screenshots of real OCR in the built PWA.
+
+## Tests (run by the agent at `436a0f1`; later commits change only docs and screenshots. Chrome for Testing 158.0.8127.88, Node 22.23.5)
+| Command (worktree root) | Result |
+| --- | --- |
+| `npm run typecheck` | 0 errors (root, desktop, mobile, web, backend) |
+| `node --import tsx --disable-warning=ExperimentalWarning --test "packages/platform/tests/**/*.test.ts" "apps/desktop/tests/**/*.test.ts" "apps/mobile/tests/**/*.test.ts" "apps/web/tests/**/*.test.ts"` | **163 passed**, 0 failed, 0 skipped (sprint 2: 134) |
+| `npm test` | **608 passed**, 0 failed, 0 skipped |
+| `npm run build && npm run build:web && npm run test:pwa` | **36 passed**, 0 failed (sprint 2: 18) |
+| `npm run build && node apps/desktop/scripts/build.mjs && node apps/desktop/scripts/verify-bundle.mjs --browser` | **30 checks passed** (sprint 2: 14) |
+
+Screenshots: `docs/platform/screenshots/pwa-ocr-rota-upload-desktop-dark-1440x900.png`, `pwa-ocr-review-desktop-dark-1440x900.png` (`verify-pwa --screenshots`).
+
+## Design
+- **Detection at run time.** `app.js` stays byte-identical in every shell. Builds with OCR add `<meta name="synclife-ocr" content="version=1; path=./ocr/; builds=simd">`. `createDefaultPlatform()` (`packages/platform/src/ocr.ts`) then exposes `ocrEngine` = rota-import's `createTesseractWorkerEngine`. It parses strictly, requires every asset URL inside that folder on the page's own origin (`https:`/`http:`/`app:` only), and needs Worker, WebAssembly, fetch and, for the SIMD build, WebAssembly SIMD. Nothing loads until the first photo. A native engine on `window.synclifeNativeOcr` (mobile) wins. The UI already picks up `PlatformServices.ocrEngine`, so no UI change was needed.
+- **Assets.** `packages/platform/tooling/ocr-assets.ts` (used by both builds) runs rota-import's `verifyVendor()` and `bundleWorker()`, re-hashes exactly the bytes it writes against the pinned manifest, and writes `ocr/`: `rota-ocr-worker.js`, `tesseract-core-simd-lstm.js`/`.wasm`, `eng.traineddata`, plus licence texts and `THIRD-PARTY-NOTICES.txt`. 7.1 MB runtime.
+- **SIMD only.** The non-SIMD core is dropped. The UI bundle targets Chrome 111 / Safari 16.4, at or above every WebAssembly-SIMD threshold (Chrome 91, Safari 16.4, Firefox 89; Electron 45 is Chromium 142), so no browser that runs the UI would load it (2.9 MB). Without SIMD, or with WebAssembly disabled (Lockdown Mode), no engine is offered and the UI shows its existing "sample only" text.
+- **Default ON, explicit opt-out** (`--no-ocr` in both builds). The owner asked for local OCR. ADR-014 is approved with conditions, all met and tested below. Users who never read a photo download nothing extra, and processing never leaves the device.
+- **PWA caching.** OCR files are not precached. The service worker fetches them on first use with SRI, keeps only verified copies in `synclife-ocr-<hash>` (separate from the shell cache), re-hashes on every hit (a mismatch is evicted and refetched), and deletes stale OCR caches (all of them in a `--no-ocr` build). `--allow-wasm` is removed.
+- **Desktop.** `buildContentSecurityPolicy({ ocr })`; `__SYNCLIFE_DESKTOP_OCR__` is defined in `main.cjs` only. The `app://` handler serves `.wasm` (`application/wasm`) and `.traineddata` only directly inside `ocr/` (case-insensitive), only in OCR builds, with the page's security headers, so the worker runs under the same CSP. An esbuild plugin keeps rota-import and zod out of `main.cjs`/`preload.cjs` (preload 7.8 KB, as before). Permissions-Policy drops the unrecognised `bluetooth` (Chrome warned; sprint 2 limitation).
+
+## CSP per build variant (exact)
+- **PWA, OCR (default):** meta `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; media-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'`; header (`_headers`) = same + `; frame-ancestors 'none'`.
+- **PWA, `--no-ocr`:** as above with `script-src 'self'`.
+- **Desktop, OCR (default):** `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; media-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
+- **Desktop, `--no-ocr`:** the same with `script-src 'self'`.
+
+## ADR-014 conditions
+| Condition | How it is met | Tested by |
+| --- | --- | --- |
+| `'wasm-unsafe-eval'` only where required | Coupled to OCR in both builds (`ocr` option); `--allow-wasm` removed; strict variants keep `script-src 'self'` | unit (`pwa.test.ts`, `build.test.ts`, `security.test.ts`); verify-pwa and verify-bundle check every delivered policy token by token (`ocrPolicyProblems`) |
+| `worker-src` only trusted local assets | `worker-src 'self'` and `child-src 'none'` everywhere; worker from `./ocr/` on the page origin; engine URLs checked to stay in that folder | Chrome: blob: worker refused with a `worker-src` violation; foreign-origin worker refused (SecurityError); exactly one worker, `/ocr/rota-ocr-worker.js` |
+| No general `'unsafe-eval'` | Never emitted | Token checks; a same-origin probe script (not DevTools, which skips eval checks) gets EvalError for `eval` and `new Function` in both builds |
+| No remote executable code | All assets on the app origin; worker refuses a foreign core script; worker's own CSP (headers, desktop handler) blocks foreign `importScripts` | Chrome: foreign core `init-error`; `importScripts` from another origin NetworkError; the foreign server got 0 hits; every request on the app origin (page, worker, service worker) |
+| CSP and real OCR under the packaged shells | See next section | REAL OCR of a synthetic rota through the UI's own Rota Import: all 28 printed words recognised (about 1 s), review reached ("We found 5 shifts"), 0 violations; PWA also offline, with a tampered cache entry refused, and with meta-only delivery |
+| Processing local by default | WebAssembly in a Web Worker on the device; no network path exists; native engines on device only | No request left the origin during OCR |
+| Strict build still blocks WebAssembly | `--no-ocr` | Chrome: `WebAssembly.compile` CompileError plus a `script-src` (`wasm-eval`) violation; UI shows "sample only"; `ocr/` 404 |
+
+## What "packaged shell" means here
+- **PWA:** the real `apps/web/dist` build output (three variants built by the verifier), served from 127.0.0.1 with the build's `_headers` (and once without headers, as GitHub Pages would), in Chrome 158, including the service worker. **Not verified:** Safari/iOS and Android Chrome on devices (WebAssembly OCR speed and memory on phones), a real static host.
+- **Desktop:** the built `dist/main.cjs`, loaded with a fake `electron` module. Its own registered `app://` handler answers every browser request (bridged to `http://127.0.0.1`, because Chrome cannot load a custom scheme), so the renderer gets exactly the CSP and headers Electron would. Both variants are built and checked. **Not verified (needs a Mac and Electron 45):** the `app://` scheme itself with dedicated Workers and `importScripts` (`isLocalScriptUrl` accepts same-host `app:` and is unit-tested), sandboxed-renderer WebAssembly, the file picker through IPC (the browser test uses the web picker), the electron-builder output, Gatekeeper and the Keychain prompt after updates.
+
+## Native OCR registration (ISS-029, prepared)
+`apps/mobile/src/native-ocr-entry.ts`, bundled by `apps/mobile/scripts/build-web.ts` into `dist/web/native-ocr.js` (9.8 KB, loaded before `app.js`; the UI bundle is copied byte for byte; Capacitor `webDir` is now `dist/web`; the iOS and Android workflows run it before `cap sync`). It registers an engine only inside the native bridge on iOS/Android when `Capacitor.PluginHeaders` declares `Filesystem` (`writeFile`, `deleteFile`) and `VisionTextRecognition.recognizeText` (iOS) or `TextRecognition.processImage` (Android). Otherwise it does nothing and the UI stays sample-only. Calls go through the bridge's own `nativePromise` (Capacitor 9 `core/native-bridge.ts` and `core/src/runtime.ts` read on 2 Dec: `Plugins`/`registerPlugin` come only from `@capacitor/core` JS, while `PluginHeaders`/`nativePromise` come from the injected bridge), so it does not depend on bundling the plugin JS. Scratch purge runs after install, before the first photo. 8 tests with a mocked bridge; **not run on a device**.
+
+## Distribution (ISS-045; terms checked 2 Dec 2026)
+New: `PWA-HOSTING.md` (GitHub Pages, Cloudflare Pages, Netlify Free, Vercel Hobby; Cloudflare Pages recommended), `MACOS-INSTALL.md`. Updated: `IOS-SIDELOADING.md` (SideStore: iOS 15+, LocalDevVPN, Wi-Fi, computer once with iloader, pairing file as a credential; 7-day refresh, 3 apps including SideStore, 10 App IDs a week, LiveContainer), `ANDROID-SIDELOADING.md` (verification: first countries 30 Sep 2026, global 2027; ADB unchanged; free limited distribution, no fee or ID, 20 devices per Google's announcement and support page, 50 per the developer guide; advanced flow with a one-day wait), `DISTRIBUTION.md`. macOS: `mac.identity` is now `"-"` (ad-hoc; Apple Silicon needs a valid signature, electron-builder 26 never ad-hoc signs by itself), and the workflow checks `Signature=adhoc`. Pages that could not be fetched on 2 Dec: Netlify's headers docs and Apple's "open an app from an unknown developer" support article (permission requests not answered).
+
+## Open issues
+- **Rota Import copy with OCR on:** the PWA/desktop OCR builds show the UI's existing "On this device" and "On-device reading" copy instead of the approved "(sample only)" text. Measured: 7,937 px, all inside the Import details card. Under ADR-017 a copy-only revision needs a recorded baseline revision (lead / Stream A). The e2e baseline (UI without a shell) is unchanged.
+- The UI creates its rota adapter without an image decoder, so photos reach OCR unprocessed. Clean synthetic images read perfectly, but real photos need `createCanvasImageDecoder()` (Stream A / ISS-028 UI side).
+- Mobile has no CSP yet (Capacitor's Android bridge injects inline script; needs a device test).
+- Without response headers (GitHub Pages) the OCR worker runs without its own CSP. It still only loads same-origin code.
+- `tooling/shell-ocr-checks.ts` imports the UI's synthetic `sampleRota` to draw the test image. If Stream A renames the demo member, the review check fails visibly (the OCR check does not).

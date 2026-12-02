@@ -10,7 +10,8 @@
 //   import { LocalNotifications } from '@capacitor/local-notifications';
 //   const platform = createMobilePlatform({ Capacitor, Camera, FilePicker, SecureStorage, LocalNotifications });
 //
-// On-device OCR for rota photos (passed to the rota importer as its OCR engine):
+// On-device OCR for rota photos: the shell registers it with the UI automatically through
+// dist/web/native-ocr.js (src/native-ocr-entry.ts, feature-detected). Direct use:
 //   import { Filesystem } from '@capacitor/filesystem';
 //   import { TextRecognition } from '@capacitor-mlkit/text-recognition';        // Android
 //   import { registerPlugin } from '@capacitor/core';

@@ -13,13 +13,16 @@ const source = async (file: string) =>
     .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
     .join('\n');
 
-test('electron-builder config: unsigned arm64 DMG, never published', async () => {
+test('electron-builder config: ad-hoc signed arm64 .app in an unsigned DMG, no Apple account, never published', async () => {
   const c = await readJson('electron-builder.json');
   assert.equal(c.publish, null);
   assert.deepEqual(c.mac.target, [{ target: 'dmg', arch: ['arm64'] }]);
-  assert.equal(c.mac.identity, null, 'signing skipped');
+  // Apple Silicon runs only signed arm64 code; an ad-hoc signature ("-") needs no certificate or
+  // membership and gives the whole bundle a consistent seal (electron-builder 26 never ad-hoc signs
+  // unless asked; null would leave the repackaged bundle with a broken signature: "damaged").
+  assert.equal(c.mac.identity, '-', 'ad-hoc signature, no Developer ID');
   assert.equal(c.mac.notarize, false);
-  assert.equal(c.mac.hardenedRuntime, false, 'documented requirement when signing is disabled');
+  assert.equal(c.mac.hardenedRuntime, false, 'electron-builder 26: ad-hoc signing needs hardenedRuntime off (or disable-library-validation)');
   assert.equal(c.dmg.sign, false);
   assert.equal(c.asar, true);
   assert.equal(c.appId, 'com.example.synclife', 'placeholder until the owner chooses an id');
@@ -87,5 +90,18 @@ test('desktop build has no style-hash workaround left (platform-002 landed)', as
   const build = await readFile(path.join(root, 'scripts/build.mjs'), 'utf8');
   assert.doesNotMatch(main, /STYLE_HASHES|styleHashes/);
   assert.doesNotMatch(build, /computeUiStyleHashes|STYLE_HASHES/);
-  assert.match(build, /assertNoInlineCode\(await readFile\(path\.join\(uiDist, 'index\.html'\)/, 'build refuses inline code in the UI entry page');
+  assert.match(build, /const html = await readFile\(path\.join\(uiDist, 'index\.html'\), 'utf8'\);\n\s+assertNoInlineCode\(html\);/, 'build refuses inline code in the UI entry page');
+});
+
+test('on-device OCR (ADR-014): one build-time switch drives the CSP, the protocol and the assets; strict variant available', async () => {
+  const main = await source('main.ts');
+  assert.match(main, /const OCR_ENABLED = __SYNCLIFE_DESKTOP_OCR__ === true;/);
+  assert.match(main, /buildContentSecurityPolicy\(\{ connectSrc: CONNECT_ORIGINS, ocr: OCR_ENABLED \}\)/);
+  assert.match(main, /createAppProtocolHandler\(\{ rootDir: UI_ROOT, csp: CSP, ocrAssets: OCR_ENABLED,/);
+  assert.doesNotMatch(main, /unsafe-eval/);
+  const build = await readFile(path.join(root, 'scripts/build.mjs'), 'utf8');
+  assert.match(build, /ocr: !process\.argv\.includes\('--no-ocr'\)/, 'OCR on by default, --no-ocr for the strict build');
+  assert.match(build, /__SYNCLIFE_DESKTOP_OCR__: JSON\.stringify\(ocr\)/);
+  assert.match(build, /plugins: \[sideEffectFreeWorkspacePackages\(\)\]/, 'main and preload do not carry the OCR engine');
+  assert.match(build, /insertOcrMeta\(html, bundle\)/);
 });

@@ -1,5 +1,5 @@
 // Builds the installable web app (PWA) from the built UI:
-//   node --import tsx apps/web/scripts/build.ts [--ui-dist <dir>] [--out <dir>] [--allow-wasm] [--connect-src https://host]
+//   node --import tsx apps/web/scripts/build.ts [--ui-dist <dir>] [--out <dir>] [--no-ocr] [--connect-src https://host]
 // Input: apps/ui/dist (run `npm run build` first). Output: apps/web/dist with
 //   index.html     the UI page plus CSP meta, manifest link, Day/Night theme-color,
 //                  iOS web-app tags and pwa.js (deferred, before app.js)
@@ -8,23 +8,30 @@
 //   sw.js          service worker with the versioned app-shell list and SRI hashes
 //   manifest.webmanifest, icons/  (icons from apps/web/icons, see generate-icons.ts)
 //   _headers       optional response headers for static hosts that support the format
+//   ocr/           on-device rota OCR (default; ADR-014): bundled worker, vendored SIMD
+//                  Tesseract core, .wasm and language data (SHA-256 verified), plus
+//                  licence texts. Not precached: loaded on the first photo read, then kept
+//                  in a separate verified cache. CSP gains 'wasm-unsafe-eval' only here.
+//                  --no-ocr builds the strict variant: no ocr/, no meta tag, script-src 'self'.
 // Nothing is uploaded or published: hosting the output is an owner decision.
 import * as esbuild from 'esbuild';
 import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildOcrBundle, OCR_DIR, writeOcrBundle, type OcrBundle } from '../../../packages/platform/tooling/ocr-assets';
 import { buildWebCsp } from '../src/csp';
 import { transformIndexHtml } from '../src/html';
 import { ICON_SPECS, pngSize, SVG_ICON_FILE } from '../src/icons';
 import { APP_NAME, createWebManifest } from '../src/manifest';
-import { validatePrecache, type PrecacheEntry } from '../src/sw-logic';
+import { validateOcrAssets, validatePrecache, type PrecacheEntry } from '../src/sw-logic';
 import { loadUiThemeColors, UI_ROOT, WEB_ROOT } from '../src/ui-sources';
 
 export interface BuildOptions {
   uiDist?: string;
   outDir?: string;
-  allowWasm?: boolean;
+  /** Ship on-device OCR (default true). false: the strict build without WebAssembly. */
+  ocr?: boolean;
   connectSrc?: string[];
   quiet?: boolean;
 }
@@ -35,6 +42,14 @@ export interface BuildResult {
   precache: PrecacheEntry[];
   cspMeta: string;
   cspHeader: string;
+  /** null in the strict build. */
+  ocr: {
+    /** Files the service worker may cache after a verified first load ("./ocr/<file>" + SRI). */
+    runtime: PrecacheEntry[];
+    version: string;
+    meta: string;
+    bundle: OcrBundle;
+  } | null;
 }
 
 const UI_FILES = ['app.js', 'app.css'] as const;
@@ -57,7 +72,7 @@ async function bundle(entry: string, define: Record<string, string>): Promise<Ui
   return file.contents;
 }
 
-function headersFile(cspHeader: string): string {
+function headersFile(cspHeader: string, ocr: boolean): string {
   return [
     '# Response headers for static hosts that read this format (for example Cloudflare Pages or Netlify).',
     '# Paths assume the app is served from the site root. Hosting needs owner approval (docs/platform/DISTRIBUTION.md).',
@@ -78,6 +93,8 @@ function headersFile(cspHeader: string): string {
     '/manifest.webmanifest',
     '  Content-Type: application/manifest+json',
     '  Cache-Control: no-cache',
+    // OCR file names carry no version: always revalidate (the service worker keeps its own verified copy).
+    ...(ocr ? [`/${OCR_DIR}/*`, '  Cache-Control: no-cache'] : []),
     '',
   ].join('\n');
 }
@@ -92,7 +109,9 @@ export async function buildPwa(options: BuildOptions = {}): Promise<BuildResult>
     throw new Error(`UI bundle not found at ${uiDist}. Run \`npm run build\` at the repository root first.`);
   }
   const colors = await loadUiThemeColors();
-  const cspOptions = { allowWasm: options.allowWasm ?? false, connectSrc: options.connectSrc ?? [] };
+  const withOcr = options.ocr ?? true;
+  const ocrBundle = withOcr ? await buildOcrBundle() : null;
+  const cspOptions = { ocr: withOcr, connectSrc: options.connectSrc ?? [] };
   const cspMeta = buildWebCsp(cspOptions, 'meta');
   const cspHeader = buildWebCsp(cspOptions, 'header');
 
@@ -110,7 +129,12 @@ export async function buildPwa(options: BuildOptions = {}): Promise<BuildResult>
   }
 
   // 2. Entry page.
-  const html = transformIndexHtml(await readFile(path.join(uiDist, 'index.html'), 'utf8'), { csp: cspMeta, colors, appName: APP_NAME });
+  const html = transformIndexHtml(await readFile(path.join(uiDist, 'index.html'), 'utf8'), {
+    csp: cspMeta,
+    colors,
+    appName: APP_NAME,
+    ...(ocrBundle ? { ocrMeta: ocrBundle.meta } : {}),
+  });
   files.set('index.html', new TextEncoder().encode(html));
 
   // 3. Icons (committed, generated from the approved app icon) and manifest.
@@ -135,17 +159,35 @@ export async function buildPwa(options: BuildOptions = {}): Promise<BuildResult>
       .map(([rel, bytes]) => ({ url: rel === 'index.html' ? './' : `./${rel}`, integrity: integrityOf(bytes) }))
       .sort((a, b) => a.url.localeCompare(b.url)),
   );
-  const version = createHash('sha256').update(JSON.stringify(precache)).digest('hex').slice(0, 16);
+  // 6. OCR files: listed for the worker's verified runtime cache, never precached.
+  const ocrRuntime = ocrBundle
+    ? validateOcrAssets(ocrBundle.assets.filter((a) => a.runtime).map((a) => ({ url: `./${OCR_DIR}/${a.file}`, integrity: a.integrity })))
+    : [];
+  const ocrVersion = ocrBundle ? createHash('sha256').update(JSON.stringify(ocrRuntime)).digest('hex').slice(0, 16) : null;
+  const version = createHash('sha256').update(JSON.stringify({ precache, ocr: ocrRuntime })).digest('hex').slice(0, 16);
   const sw = await bundle(path.join(WEB_ROOT, 'src/sw.ts'), {
     __SW_VERSION__: JSON.stringify(version),
     __SW_PRECACHE__: JSON.stringify(precache),
+    __SW_OCR_ASSETS__: JSON.stringify(ocrRuntime),
+    __SW_OCR_VERSION__: JSON.stringify(ocrVersion),
   });
 
   for (const [rel, bytes] of files) await writeFile(path.join(outDir, rel), bytes);
+  if (ocrBundle) await writeOcrBundle(outDir, ocrBundle);
   await writeFile(path.join(outDir, 'sw.js'), sw);
-  await writeFile(path.join(outDir, '_headers'), headersFile(cspHeader));
-  log(`pwa build: ${path.relative(process.cwd(), outDir) || '.'} (shell ${version}, ${precache.length} precached files${cspOptions.allowWasm ? ", 'wasm-unsafe-eval' on" : ''})`);
-  return { outDir, version, precache, cspMeta, cspHeader };
+  await writeFile(path.join(outDir, '_headers'), headersFile(cspHeader, withOcr));
+  log(
+    `pwa build: ${path.relative(process.cwd(), outDir) || '.'} (shell ${version}, ${precache.length} precached files; ` +
+      (ocrBundle ? `on-device OCR: ${ocrRuntime.length} files loaded on first use, 'wasm-unsafe-eval' on)` : 'strict build without OCR)'),
+  );
+  return {
+    outDir,
+    version,
+    precache,
+    cspMeta,
+    cspHeader,
+    ocr: ocrBundle && ocrVersion ? { runtime: ocrRuntime, version: ocrVersion, meta: ocrBundle.meta, bundle: ocrBundle } : null,
+  };
 }
 
 function argValue(flag: string): string | undefined {
@@ -155,10 +197,14 @@ function argValue(flag: string): string | undefined {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const connect = argValue('--connect-src');
+  if (process.argv.includes('--allow-wasm')) {
+    console.error("--allow-wasm was removed: 'wasm-unsafe-eval' comes only with on-device OCR (the default build); use --no-ocr for the strict build.");
+    process.exit(2);
+  }
   buildPwa({
     ...(argValue('--ui-dist') ? { uiDist: argValue('--ui-dist') } : {}),
     ...(argValue('--out') ? { outDir: argValue('--out') } : {}),
-    allowWasm: process.argv.includes('--allow-wasm'),
+    ocr: !process.argv.includes('--no-ocr'),
     connectSrc: connect ? connect.split(',') : [],
   }).catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : error);

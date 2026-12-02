@@ -89,3 +89,57 @@ test('handler serves files with security headers and maps errors', async () => {
   assert.equal(err.status, 500);
   assert.ok(!(await err.text()).includes('/secret/path'));
 });
+
+test('OCR folder: served only in OCR builds, only files directly in ocr/, with application/wasm for the core', () => {
+  const on = { ocrAssets: true };
+  assert.deepEqual(resolveAppAsset(ROOT, 'app://synclife/ocr/tesseract-core-simd-lstm.wasm', on), {
+    ok: true,
+    filePath: path.join(ROOT, 'ocr', 'tesseract-core-simd-lstm.wasm'),
+    contentType: 'application/wasm',
+  });
+  const lang = resolveAppAsset(ROOT, 'app://synclife/ocr/eng.traineddata', on);
+  assert.ok(lang.ok && lang.contentType === 'application/octet-stream');
+  const worker = resolveAppAsset(ROOT, 'app://synclife/ocr/rota-ocr-worker.js', on);
+  assert.ok(worker.ok && worker.contentType === 'text/javascript; charset=utf-8');
+  const notice = resolveAppAsset(ROOT, 'app://synclife/ocr/THIRD-PARTY-NOTICES.txt', on);
+  assert.ok(notice.ok && notice.contentType.startsWith('text/plain'));
+  const cases: [string, number][] = [
+    ['app://synclife/tesseract-core-simd-lstm.wasm', 404], // .wasm only inside ocr/
+    ['app://synclife/assets/x.traineddata', 404],
+    ['app://synclife/ocr/sub/x.wasm', 404], // no subfolders
+    ['app://synclife/ocr/', 404],
+    ['app://synclife/ocr/x.exe', 404],
+    ['app://synclife/ocr/..%2f..%2fpackage.json', 403],
+    ['app://synclife/ocr/%2e%2e%2fmain.cjs', 403],
+    ['app://synclife/ocr/.hidden.wasm', 403],
+    ['app://synclife/ocr/x%00.wasm', 400],
+    ['app://synclife/ocr\\..\\x.wasm', 400],
+    ['app://other/ocr/eng.traineddata', 403],
+  ];
+  for (const [url, status] of cases) assert.deepEqual(resolveAppAsset(ROOT, url, on), { ok: false, status }, url);
+  // Strict build: nothing under ocr/ (in any letter case), whatever the extension.
+  for (const url of ['app://synclife/ocr/rota-ocr-worker.js', 'app://synclife/ocr/tesseract-core-simd-lstm.wasm', 'app://synclife/OCR/rota-ocr-worker.js']) {
+    assert.deepEqual(resolveAppAsset(ROOT, url), { ok: false, status: 404 }, url);
+  }
+  const upper = resolveAppAsset(ROOT, 'app://synclife/OCR/x.wasm', on);
+  assert.ok(upper.ok && upper.contentType === 'application/wasm', 'case-insensitive file systems: same rules for OCR/');
+});
+
+test('handler serves OCR files with the page CSP (the worker inherits nothing), nosniff and the wasm type; strict builds refuse them', async () => {
+  const wasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+  const readFile = async (p: string) => {
+    if (p === path.join(ROOT, 'ocr', 'tesseract-core-simd-lstm.wasm')) return wasm;
+    throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+  };
+  const csp = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'";
+  const on = createAppProtocolHandler({ rootDir: ROOT, csp, ocrAssets: true, readFile });
+  const r = await on({ url: 'app://synclife/ocr/tesseract-core-simd-lstm.wasm', method: 'GET' });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('content-type'), 'application/wasm');
+  assert.equal(r.headers.get('content-security-policy'), csp);
+  assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(r.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.deepEqual(new Uint8Array(await r.arrayBuffer()), wasm);
+  const off = createAppProtocolHandler({ rootDir: ROOT, csp: "default-src 'none'", readFile });
+  assert.equal((await off({ url: 'app://synclife/ocr/tesseract-core-simd-lstm.wasm', method: 'GET' })).status, 404);
+});

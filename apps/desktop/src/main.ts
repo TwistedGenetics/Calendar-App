@@ -26,12 +26,17 @@ import { createMainWindowOptions } from './security/window-options';
 const electron = require('electron') as ElectronMainModule;
 const { app, BrowserWindow, protocol, session, ipcMain, dialog, safeStorage, shell, Notification, nativeTheme } = electron;
 
+/** Set by scripts/build.mjs: true when dist/ui/ocr ships on-device OCR (default; --no-ocr turns it off). */
+declare const __SYNCLIFE_DESKTOP_OCR__: boolean;
+
 const UI_ROOT = path.join(__dirname, 'ui');
 const PRELOAD_PATH = path.join(__dirname, 'preload.cjs');
 /** Approved https origins for the backend; empty until hosting is approved (ROADMAP Phase 3). */
 const CONNECT_ORIGINS: string[] = [];
 const EXTERNAL_LINK_HOSTS = DEFAULT_EXTERNAL_LINK_HOSTS;
-const CSP = buildContentSecurityPolicy({ connectSrc: CONNECT_ORIGINS });
+/** ADR-014: 'wasm-unsafe-eval' and the ocr/ folder only in builds that include OCR. */
+const OCR_ENABLED = __SYNCLIFE_DESKTOP_OCR__ === true;
+const CSP = buildContentSecurityPolicy({ connectSrc: CONNECT_ORIGINS, ocr: OCR_ENABLED });
 
 // Must run before the app is ready.
 protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: { ...APP_SCHEME_PRIVILEGES } }]);
@@ -146,7 +151,7 @@ if (!app.requestSingleInstanceLock()) {
       ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) =>
         callback({ cancel: !isAllowedRequest(details.url, { connectOrigins: CONNECT_ORIGINS, allowDevtools: !app.isPackaged }) }),
       );
-      protocol.handle(APP_SCHEME, createAppProtocolHandler({ rootDir: UI_ROOT, csp: CSP, readFile: (p) => readFile(p) }));
+      protocol.handle(APP_SCHEME, createAppProtocolHandler({ rootDir: UI_ROOT, csp: CSP, ocrAssets: OCR_ENABLED, readFile: (p) => readFile(p) }));
       registerIpcHandlers(
         ipcMain,
         createIpcHandlers(createServices(), (event) => isTrustedIpcSender(senderInfo(event), trustedWebContentsIds)),

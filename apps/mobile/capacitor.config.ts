@@ -10,8 +10,9 @@ const config: MobileCapacitorConfig = {
   // before any signing or store work. com.example cannot be registered with Apple.
   appId: 'com.example.synclife',
   appName: 'SYNC LIFE',
-  // The built UI (npm run build at the repository root), copied by `cap sync`.
-  webDir: '../ui/dist',
+  // The built UI plus the native OCR registration script (scripts/build-web.ts after
+  // `npm run build` at the repository root), copied by `cap sync`. app.js is unchanged.
+  webDir: 'dist/web',
   // Debug builds would otherwise log every plugin call with its arguments,
   // including secure-storage values (tokens). Never log.
   loggingBehavior: 'none',

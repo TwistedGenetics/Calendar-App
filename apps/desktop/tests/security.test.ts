@@ -61,6 +61,19 @@ test('CSP forbids inline code, eval, frames and foreign connections', () => {
   assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval|wasm-unsafe-eval|\*|http:/);
 });
 
+test('CSP with on-device OCR (ADR-014): adds only wasm-unsafe-eval; workers stay self; never unsafe-eval', () => {
+  const strict = buildContentSecurityPolicy();
+  const ocr = buildContentSecurityPolicy({ ocr: true });
+  const d = Object.fromEntries(ocr.split('; ').map((part) => [part.split(' ')[0], part.split(' ').slice(1)]));
+  assert.deepEqual(d['script-src'], ["'self'", "'wasm-unsafe-eval'"]);
+  assert.deepEqual(d['worker-src'], ["'self'"]);
+  assert.deepEqual(d['child-src'], ["'none'"]);
+  assert.deepEqual(d['default-src'], ["'none'"]);
+  assert.doesNotMatch(ocr, /'unsafe-eval'|'unsafe-inline'|\*|http:/);
+  assert.equal(ocr.replace(" 'wasm-unsafe-eval'", ''), strict, 'exactly one source added');
+  assert.equal(buildContentSecurityPolicy({ ocr: false }), strict);
+});
+
 test('CSP connect-src accepts only bare https origins', () => {
   assert.match(buildContentSecurityPolicy({ connectSrc: ['https://api.example.test'] }), /connect-src 'self' https:\/\/api\.example\.test;/);
   for (const bad of ['http://api.example.test', 'https://*.example.test', 'https://user:pw@example.test', 'https://example.test/path', 'wss://example.test', "https://example.test; script-src 'unsafe-inline'"]) {
@@ -81,6 +94,7 @@ test('security headers include CSP, nosniff and no-store', () => {
   assert.equal(h['x-content-type-options'], 'nosniff');
   assert.equal(h['cache-control'], 'no-store');
   assert.equal(h['x-frame-options'], 'DENY');
+  assert.equal(h['permissions-policy'], 'camera=(), microphone=(), geolocation=(), usb=(), serial=(), hid=(), payment=()', 'web PWA policy list; no unrecognised features');
 });
 
 test('app origin is privileged as standard and secure only', () => {
