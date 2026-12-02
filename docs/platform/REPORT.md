@@ -65,3 +65,25 @@ Web and Electron reminders fire only while the app runs; web sessions end on rel
 - 001: typed `PlatformErrorCode` and a `deliversWhenClosed` flag on notifications.
 - 002: UI emits tokens as static CSS and adds a meta CSP for mobile.
 - 003: how the UI obtains `PlatformServices` (root provider plus a mobile entry that imports the plugins).
+
+---
+
+# Sprint 2 (2 Dec 2026)
+
+Written by the lead from the agent's hand-back; "lead re-run" figures were reproduced independently.
+
+Branch `feature/platform` from `9ea9369`. Commits: `52c43f2` hash-free desktop CSP · `c658bc0` contract v0.2 platform-001 · `53acc1a` PWA shell (`apps/web`) · `0834db4` on-device rota OCR bridges (Apple Vision, ML Kit) · `06b5f61` workflows (unsigned IPA, owner-signed or debug APK, PWA checks) · `eb0a480` iOS free signing, Android sideloading, distribution docs; proposals 004-005.
+
+**Tests (lead re-run):** typecheck 0 errors for root, `apps/desktop`, `apps/mobile`, `apps/web`; platform/desktop/mobile/web suites **134/134**; `node --import tsx apps/web/scripts/build.ts && node --import tsx apps/web/scripts/verify-pwa.ts` **18/18** in headless Chromium (manifest and icons, installability via CDP, service worker, offline reload, API calls and images never cached, update flow, install hook, Day/Night theme-color, 0 CSP violations); desktop `verify-bundle.mjs --browser` **14/14** with a hash-free CSP. Appearance vs `docs/design/approved` (agent): 0-47 differing pixels of 1.296 M on the compared screens.
+
+**Unverified until run on a Mac, phone or CI:** none of the three workflows has ever run; Xcode/Capacitor 8 `cap add`; re-signing tools accepting the unsigned IPA; the first-party Swift Vision plugin (written without Xcode; one manual Xcode step to register it); ML Kit and Filesystem plugin shapes; Safari/iOS PWA behaviour; Android install and in-place update.
+
+**Dependency requests:** `@capacitor-mlkit/text-recognition` ^8.2.0 (Apache-2.0; ML Kit SDK is free but closed source and sends usage metrics, not images); `@capacitor/filesystem` ^8.0.0; `sharp` 0.35.4 dev-only for regenerating icons (icons are committed). Nothing vendored.
+
+**Decisions:** first-party iOS Vision plugin (no permissively licensed plugin returns Vision word boxes with confidence); Android confidence fixed at 0.5 with `reportsConfidence: false`; manifest uses the Night colour, two theme-color tags follow the in-app theme; updates never auto-reload (user calls `applyUpdate()`); CSP `worker-src 'self'`, `'wasm-unsafe-eval'` only with `--allow-wasm`; Android job in `platform-android.yml`, `versionCode` = run number; one SecureStorage conformance suite (web, Electron, Capacitor, real desktop IPC) confirms the contract used by `createRemoteConnection`.
+
+**Limitations:** PWA sign-in is lost on relaunch (memory-only tokens on the web; proposal 004 suggests an HttpOnly refresh cookie); PWA reminders only while open; no iOS launch images; iPad standalone layout may sit under the status bar (device check); desktop Permissions-Policy still lists `bluetooth`.
+
+**Owner actions:** approve PWA hosting and choose a host; choose the real app ID; create an Android keystore and add the four `ANDROID_*` secrets; approve and run the workflows; pick an iOS re-signing tool (ideally a separate Apple ID); before 2027 choose between `adb install` and Google's free limited-distribution account for sideloading.
+
+**Proposals:** platform-004 (install/update service, HttpOnly refresh cookie for PWA sessions, wasm for browser OCR); platform-005 (move `OcrEngine`/`OcrImage` into the contract with coordinate, `reportsConfidence` and HEIC rules).
