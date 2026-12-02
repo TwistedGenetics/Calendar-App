@@ -7,6 +7,9 @@
 .m-head {
   flex: none;
   display: grid;
+  /* ISS-064: never wider than the screen, whatever the text size (no change while it fits). */
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
   gap: 0.75rem;
   padding: calc(env(safe-area-inset-top, 0px) + 0.6rem) 1rem 0.65rem;
   background: var(--canvas);
@@ -74,13 +77,42 @@
   height: 1.25rem;
 }
 .m-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  display: flex;
+  /* ISS-064: three equal tabs while they fit (as the grid of thirds was); at very large text the
+     ones that don't fit wrap onto a second line instead of widening the page. */
+  flex-wrap: wrap;
 }
 .m-tabs button {
+  flex: 1 1 0;
+  justify-content: center;
   padding: 0 0.25rem;
   min-height: 2.75rem;
   font-size: 1.0625rem;
+}
+/* ISS-064: only when the text is so large (about 150 % and up) that the top bar's four buttons and
+   the title can't share the screen: the buttons keep their standard size instead of growing with
+   the text. The title and every label still grow; Standard, Large and Extra large are unchanged. */
+@container (max-width: 16rem) {
+  .m-topbar {
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    gap: 8px;
+  }
+  .m-icon {
+    width: 44px;
+    height: 44px;
+  }
+  .m-icon svg {
+    width: 28px;
+    height: 28px;
+  }
+  .m-step {
+    width: 36px;
+    height: 36px;
+  }
+  .m-step svg {
+    width: 20px;
+    height: 20px;
+  }
 }
 .m-main {
   flex: 1;
@@ -106,6 +138,19 @@
 /* ---------- Month (mockup screen 2) ---------- */
 .m-month {
   padding: 0.25rem 0.75rem 0.5rem;
+  container-type: inline-size;
+}
+.m-month-head .wd-short {
+  display: none;
+}
+/* ISS-064: at very large text the weekday names no longer fit seven to a row: one letter each. */
+@container (max-width: 16rem) {
+  .m-month-head .wd-long {
+    display: none;
+  }
+  .m-month-head .wd-short {
+    display: inline;
+  }
 }
 .m-month-head {
   display: grid;
@@ -263,6 +308,7 @@
 /* ---------- Together Time / Availability (mockup screen 6) ---------- */
 .m-avail {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.9rem;
 }
 .app[data-layout='mobile'] .strip-row {
@@ -560,6 +606,8 @@
 /* ---------- Review Shifts (mockup screen 5) ---------- */
 .m-review {
   display: grid;
+  /* ISS-064: the review never grows wider than the screen at large text sizes. */
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
 }
 .m-review .rv-intro {
@@ -567,6 +615,7 @@
   border-radius: 16px;
 }
 .m-review .rv-sheet {
+  container-type: inline-size;
   min-height: 100%;
   border-radius: 20px 20px 0 0;
   padding: 0.85rem 0.85rem 1.5rem;
@@ -574,6 +623,24 @@
 .m-review .rv-main {
   grid-template-columns: auto minmax(0, 1.1fr) minmax(0, 1fr) auto;
   gap: 0.6rem;
+}
+/* ISS-064: at very large text the shift goes under the date instead of squeezing beside it. */
+@container (max-width: 16rem) {
+  .m-review .rv-main {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .m-review .rv-date {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .m-review .rv-shift {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .m-review .rv-icon {
+    grid-column: 3;
+    grid-row: 1;
+  }
 }
 /* Buttons straight after the list and card, as in the mockup; the summary follows them. */
 .m-review .rv-summary {
@@ -588,6 +655,59 @@
   border-radius: 16px;
 }
 
+/* ---------- Text at 200 % on a phone (ISS-064) ----------
+   Rules that change nothing while the content fits (as at the standard text size) and let it
+   wrap inside the screen when it doesn't: one-column grids never grow past their container,
+   and times and button labels may break onto a second line. */
+.app[data-layout='mobile'] .tt-slot-text {
+  grid-template-columns: minmax(0, 1fr);
+}
+.app[data-layout='mobile'] .tt-slot-text span,
+.m-review .rv-actions .btn {
+  white-space: normal;
+  text-align: center;
+}
+.app[data-layout='mobile'] .tt-slot-text span {
+  text-align: left;
+}
+.m-review .rv-actions {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.m-month-grid,
+.m-import {
+  grid-template-columns: minmax(0, 1fr);
+}
+.m-month-head,
+.m-month-row {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.m-page .set-row,
+.m-page .set-control,
+.m-page .set-control .segmented {
+  flex-wrap: wrap;
+}
+.m-page .set-control {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+.m-page .set-control .badge {
+  white-space: normal;
+}
+/* Round buttons keep their size while there is room, and only get smaller than it at large text. */
+.camera-controls {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+.cam-btn {
+  width: min(3.75rem, 100%);
+  height: auto;
+  aspect-ratio: 1;
+}
+.m-day-num {
+  width: min(2.45rem, 100%);
+  height: auto;
+  aspect-ratio: 1;
+}
+
 /* ---------- Sub-pages (Calendars, Settings) on mobile ---------- */
 .m-page .page {
   overflow: visible;
@@ -600,6 +720,8 @@
 }
 .m-page .page-pad {
   padding: 1rem 1rem 1.5rem;
+  /* ISS-064: never wider than the screen (no change while the cards fit). */
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* ---------- Dialogs as bottom sheets on phones ---------- */

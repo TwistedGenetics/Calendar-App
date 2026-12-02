@@ -1566,7 +1566,13 @@ if (runA11y) {
           if (el.parentElement && el.parentElement.getBoundingClientRect().right > limit + 1) continue;
           wide.push(`${el.tagName.toLowerCase()}${[...el.classList].slice(0, 2).map((c) => `.${c}`).join('')} (right edge ${Math.round(r.right)} px)`);
         }
-        return { scroll: document.documentElement.scrollWidth, width: limit, layoutViewport: window.innerWidth, wide: wide.slice(0, 6) };
+        // ISS-064: a main area that scrolls sideways inside itself is sideways scrolling too.
+        const scrollers = [];
+        for (const el of document.querySelectorAll('body *')) {
+          const x = getComputedStyle(el).overflowX;
+          if ((x === 'auto' || x === 'scroll') && el.scrollWidth > el.clientWidth + 1) scrollers.push(`${el.tagName.toLowerCase()}${[...el.classList].slice(0, 2).map((c) => `.${c}`).join('')} scrolls sideways (${el.scrollWidth} px in ${el.clientWidth})`);
+        }
+        return { scroll: document.documentElement.scrollWidth, width: limit, layoutViewport: window.innerWidth, wide: wide.slice(0, 6), scrollers };
       }, DEVICE_WIDTH);
     const screens = [
       ['month', async () => setView(page, 'Month')],
@@ -1585,8 +1591,9 @@ if (runA11y) {
         const o = await overflow();
         const k = knownA11y.reflow?.find((x) => x.screen === name);
         a11yReport.reflow.push({ screen: name, ...o, ...(k ? { known: k.reason } : {}) });
-        if (o.scroll > o.width && k) console.log(`      known (${k.reason}): ${o.scroll} px wide; ${o.wide.join('; ')}`);
-        assert(o.scroll <= o.width || k, `page is ${o.scroll} px wide on a ${o.width} px screen: ${o.wide.join('; ')}`);
+        const sideways = o.scroll > o.width || o.scrollers.length > 0;
+        if (sideways && k) console.log(`      known (${k.reason}): ${o.scroll} px wide; ${[...o.wide, ...o.scrollers].join('; ')}`);
+        assert(!sideways || k, `page is ${o.scroll} px wide on a ${o.width} px screen: ${[...o.wide, ...o.scrollers].join('; ')}`);
       });
     }
     await check('[reflow] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));
