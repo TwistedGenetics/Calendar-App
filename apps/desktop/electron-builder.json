@@ -1,6 +1,9 @@
 {
   "appId": "com.example.synclife",
   "productName": "SYNC LIFE",
+  "extraMetadata": {
+    "productName": "SYNC LIFE"
+  },
   "artifactName": "SYNC-LIFE-${version}-${arch}-adhoc.${ext}",
   "directories": {
     "output": "release",

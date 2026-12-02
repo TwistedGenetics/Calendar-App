@@ -31,6 +31,16 @@ test('electron-builder config: ad-hoc signed arm64 .app in an unsigned DMG, no A
   assert.equal(c.linux, undefined);
 });
 
+test('the packaged app is named SYNC LIFE (data folder, Keychain item and prompts), not the npm name', async () => {
+  // Electron names userData and the safeStorage Keychain item ("<name> Safe Storage") after
+  // package.json productName, else name ("@synclife/desktop"); extraMetadata writes it into the
+  // packaged package.json without touching the workspace manifest.
+  const c = await readJson('electron-builder.json');
+  assert.equal(c.productName, 'SYNC LIFE');
+  assert.equal(c.extraMetadata?.productName, 'SYNC LIFE');
+  assert.equal((await readJson('package.json')).productName, undefined);
+});
+
 test('electron-builder config flips hardening fuses', async () => {
   const f = (await readJson('electron-builder.json')).electronFuses;
   assert.equal(f.runAsNode, false);
