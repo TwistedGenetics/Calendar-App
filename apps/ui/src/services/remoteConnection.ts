@@ -1,22 +1,19 @@
 // "Household server": a self-hosted SYNC LIFE server reached over HTTPS.
 //
-// @synclife/sync's createRemoteConnection({ baseUrl, secureStorage, fetch?, now?, store? })
+// @synclife/sync's createRemoteConnection({ baseUrl, secureStorage, fetch?, now? })
 // returns { auth, pairing, repository, backup, close }: the contract adapters over
 // HTTP + server-sent events. The UI wraps the repository (repositoryV2) and treats
 // it exactly like the demo's. Tests can supply their own factory.
 //
-// Two things are added here, on the UI side of that boundary:
-//  * Each server gets its OWN namespace for the session token (secure storage) and for
-//    the sync cache and offline queue (IndexedDB database), derived from a SHA-256 of
-//    its address. Trying another server therefore never reads, overwrites or wipes the
-//    current server's session or queue (ISS-030). @synclife/sync uses one fixed key and
-//    one database for every server; see docs/contract-proposals/ui-008.
+// Since sprint 4 (ui-008), createRemoteConnection keeps each server's session key, device
+// key and cache and queue in that server's own namespace, and moves a session saved under
+// the UI's sprint 3 key names once; the UI passes the platform's secure storage as it is.
+//
 //  * The fetch handed to @synclife/sync is observed, so a failure can be explained
 //    (ISS-032): the device is offline, the server can't be reached (DNS, TLS, refused,
 //    timed out, or blocked by the page's connect-src), or the server answered with an
 //    error. The transport itself reports all of the first group as `offline`.
-import { createIndexedDbKeyValueStore, createMemoryKeyValueStore, createRemoteConnection, sha256Hex, STREAM_PATH } from '@synclife/sync';
-import type { KeyValueStore } from '@synclife/sync';
+import { createRemoteConnection, STREAM_PATH } from '@synclife/sync';
 import { err, ok } from '@synclife/contracts';
 import type { AuthAdapter, ContractError, PairingAdapter, RepositoryAdapter, Result, SecureStorage } from '@synclife/contracts';
 import type { AppConnection, ConnectionProblem } from './connection';
@@ -27,8 +24,6 @@ export interface RemoteConnectionOptions {
   secureStorage: SecureStorage;
   fetch?: typeof fetch;
   now?: () => Date;
-  /** Cache and offline queue of this server only. */
-  store?: KeyValueStore;
 }
 
 export interface RemoteConnection {
@@ -55,45 +50,6 @@ function findFactory(): RemoteConnectionFactory {
 /** Household servers are supported in this build (kept for the account form's hint). */
 export function remoteConnectionAvailable(): boolean {
   return true;
-}
-
-// ---------------------------------------------------------------- per-server namespaces
-
-/** 128-bit namespace of a normalised server address (also a valid secure-storage key part). */
-export function serverNamespace(baseUrl: string): string {
-  return sha256Hex(`synclife-server:${baseUrl}`).slice(0, 32);
-}
-
-/**
- * Secure storage seen through one server's namespace: `key` is stored as `key:<namespace>`.
- * Keys stay inside the platform's pattern ([A-Za-z0-9._:-], at most 128 characters).
- * `clear()` removes only keys written through this view.
- */
-export function namespacedSecureStorage(inner: SecureStorage, namespace: string): SecureStorage {
-  const written = new Set<string>();
-  const k = (key: string) => `${key}:${namespace}`;
-  return {
-    // The same protection as the platform storage underneath (ADR-020 decides on it).
-    ...(inner.protection !== undefined ? { protection: inner.protection } : {}),
-    get: (key) => inner.get(k(key)),
-    async set(key, value) {
-      written.add(key);
-      await inner.set(k(key), value);
-    },
-    async delete(key) {
-      written.delete(key);
-      await inner.delete(k(key));
-    },
-    async clear() {
-      for (const key of [...written]) await inner.delete(k(key));
-      written.clear();
-    },
-  };
-}
-
-/** This server's cache and queue: its own IndexedDB database where available, else memory (not durable). */
-function storeFor(namespace: string): KeyValueStore {
-  return (globalThis as { indexedDB?: unknown }).indexedDB ? createIndexedDbKeyValueStore(`synclife-sync-${namespace}`) : createMemoryKeyValueStore();
 }
 
 // ---------------------------------------------------------------- failure diagnosis (ISS-032)
@@ -177,11 +133,10 @@ export function problemFromReason(error: Pick<ContractError, 'reason' | 'status'
 
 export function createServerConnection(baseUrl: string, secureStorage: SecureStorage, now: () => Date = () => new Date()): Result<AppConnection> {
   const factory = findFactory();
-  const namespace = serverNamespace(baseUrl);
   const observed = observeFetch((input, init) => globalThis.fetch(input, init));
   let remote: RemoteConnection;
   try {
-    remote = factory({ baseUrl, secureStorage: namespacedSecureStorage(secureStorage, namespace), fetch: observed.fetch, now, store: storeFor(namespace) });
+    remote = factory({ baseUrl, secureStorage, fetch: observed.fetch, now });
   } catch {
     return err('invalid', 'That server address can’t be used.');
   }

@@ -13,7 +13,7 @@ import { sequentialUuids } from '../../src/domain/ids';
 import type { EditorValues } from '../../src/model/mapping';
 import { accountFromSession, offersPersistentSignIn, type AppConnection, type ConnectionConfig } from '../../src/services/connection';
 import { createDemoConnection, DEMO_EMAILS, DEMO_PASSWORD, type DemoConnection } from '../../src/services/demoConnection';
-import { namespacedSecureStorage } from '../../src/services/remoteConnection';
+import { createServerConnection, setRemoteConnectionFactory } from '../../src/services/remoteConnection';
 import { createHarness } from './harness';
 
 const uuid = sequentialUuids('6100');
@@ -63,8 +63,19 @@ test('ADR-020: "Stay signed in" is offered only for a household server, with pro
   assert.equal(offersPersistentSignIn(undefined, withResume), false, 'absent protection means memory');
   assert.equal(offersPersistentSignIn('os', without), false, 'the adapter cannot resume');
   assert.equal(offersPersistentSignIn('os', demo), false, 'the demo resets when the app closes');
-  const view = namespacedSecureStorage({ ...createMemorySecureStorage(), protection: 'os' } as SecureStorage, 'abc');
-  assert.equal(view.protection, 'os', 'the per-server view keeps the platform’s protection');
+  // The platform's storage reaches @synclife/sync as it is (it namespaces per server itself), protection included.
+  const storage = { ...createMemorySecureStorage(), protection: 'os' } as SecureStorage;
+  let seen: SecureStorage | null = null;
+  setRemoteConnectionFactory((o) => {
+    seen = o.secureStorage;
+    return { auth: withResume.auth, pairing: withResume.pairing, repository: null as never, close() {} };
+  });
+  try {
+    assert.ok(createServerConnection('https://calendar.example.org', storage).ok);
+    assert.equal(seen, storage);
+  } finally {
+    setRemoteConnectionFactory(null);
+  }
 });
 
 test('ADR-020: sign-in sends persist only when the user asks and the platform can keep it', async () => {

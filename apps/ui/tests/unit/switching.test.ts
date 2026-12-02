@@ -9,13 +9,13 @@ import assert from 'node:assert/strict';
 import { ok } from '@synclife/contracts';
 import type { Result } from '@synclife/contracts';
 import { IDS } from '@synclife/contracts/fixtures';
-import { createMemorySecureStorage } from '@synclife/sync';
+import { createMemorySecureStorage, namespacedKey, serverNamespace, SESSION_KEY } from '@synclife/sync';
 import { sequentialUuids } from '../../src/domain/ids';
 import type { EditorValues } from '../../src/model/mapping';
 import { describeError } from '../../src/model/errors';
 import { connectionProblemText, type AppConnection, type ConnectionConfig } from '../../src/services/connection';
 import { createDemoConnection, DEMO_EMAILS, DEMO_PASSWORD } from '../../src/services/demoConnection';
-import { createServerConnection, diagnose, namespacedSecureStorage, observeFetch, problemFromReason, serverNamespace } from '../../src/services/remoteConnection';
+import { createServerConnection, diagnose, observeFetch, problemFromReason } from '../../src/services/remoteConnection';
 import { createHarness } from './harness';
 
 const uuid = sequentialUuids('5300');
@@ -172,8 +172,10 @@ test('ISS-030: each household server keeps its own session token; trying another
       assert.ok(a.ok);
       if (!a.ok) return;
       assert.ok((await a.value.auth.signIn({ email: 'a@example.invalid', password: 'long enough password' })).ok);
-      const keyA = `synclife.session.v1:${serverNamespace('https://a.example.org')}`;
-      assert.deepEqual(Object.keys(storage.snapshot()), [keyA], 'stored under server A’s namespace only');
+      // @synclife/sync keeps the session under the server's namespace (ui-008); the UI passes the storage as it is.
+      const keyA = namespacedKey(SESSION_KEY, serverNamespace('https://a.example.org'));
+      assert.deepEqual(Object.keys(storage.snapshot()), [keyA], 'stored under server A’s namespace only, once');
+      assert.match(keyA, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/, 'a valid platform secure-storage key');
       const tokenA = storage.snapshot()[keyA];
       assert.match(tokenA!, /token-for-server-a/);
 
@@ -189,21 +191,6 @@ test('ISS-030: each household server keeps its own session token; trying another
       a.value.close();
     },
   );
-});
-
-test('ISS-030: namespaced secure storage keeps keys inside the platform pattern and clears only its own keys', async () => {
-  const inner = createMemorySecureStorage();
-  await inner.set('synclife.demo.session', 'demo');
-  const ns = serverNamespace('https://calendar.example.org');
-  assert.match(ns, /^[0-9a-f]{32}$/);
-  assert.notEqual(ns, serverNamespace('https://calendar.example.org/other'), 'paths are different servers');
-  const view = namespacedSecureStorage(inner, ns);
-  await view.set('synclife.session.v1', 'x');
-  const key = Object.keys(inner.snapshot()).find((k) => k !== 'synclife.demo.session')!;
-  assert.match(key, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/, 'valid platform secure-storage key');
-  assert.equal(await view.get('synclife.session.v1'), 'x');
-  await view.clear();
-  assert.deepEqual(inner.snapshot(), { 'synclife.demo.session': 'demo' });
 });
 
 // ---------------------------------------------------------------- ISS-032

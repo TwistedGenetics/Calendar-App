@@ -793,7 +793,7 @@ export function createController(deps: ControllerDeps): Controller {
     dispatch({ type: 'pendingConnection', connection: null });
   }
 
-  /** The pending connection signed in: it replaces the active one (whose server session and queue stay in their own namespace). */
+  /** The pending connection signed in: it replaces the active one (whose server session and queue stay in that server's namespace in @synclife/sync). */
   async function commit(target: { conn: AppConnection; config: ConnectionConfig }): Promise<void> {
     if (candidate !== target) return;
     candidate = null;
