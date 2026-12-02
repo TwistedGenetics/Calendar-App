@@ -27,6 +27,8 @@ concurrency:
 
 env:
   NODE_VERSION: '22'
+  # Nothing in CI runs Electron (verify-bundle uses a stand-in module); keep its types, skip the binary.
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
   # Renderer of docs/design/approved (MANIFEST.json renderedWith). Zip hashes: the official
   # Chrome for Testing downloads, recorded in CI run 46801128151; Inter: the baseline machine.
   BASELINE_CHROME: 158.0.8127.88
@@ -46,9 +48,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
-      # No lockfile yet (ISS-002): install from the pinned manifests. Switches to `npm ci` with the lockfile.
+      # Reproducible install from the committed lockfile (ISS-002).
       - id: install
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - id: tesseract
         name: Tesseract CLI (rota OCR tests)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng > /dev/null && tesseract --version | head -1
@@ -94,7 +96,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - id: install
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - uses: ./.github/actions/baseline-renderer
         with:
           chrome-version: ${{ env.BASELINE_CHROME }}
@@ -145,7 +147,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - id: install
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - uses: ./.github/actions/baseline-renderer
         with:
           chrome-version: ${{ env.BASELINE_CHROME }}
@@ -168,7 +170,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - id: install
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - uses: ./.github/actions/baseline-renderer
         with:
           chrome-version: ${{ env.BASELINE_CHROME }}
@@ -191,7 +193,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - id: install
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: PostgreSQL server binaries present (the suite skips without them; CI must not)
         run: ls /usr/lib/postgresql/*/bin/initdb && psql --version
       - name: RLS suite
