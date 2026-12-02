@@ -22,12 +22,48 @@ export interface UserRow {
 }
 
 export interface SessionRow {
-  /** SHA-256 (hex) of the opaque bearer token. The token itself is never stored. */
+  /** SHA-256 (hex) of the opaque bearer (access) token. The token itself is never stored. */
   tokenHash: string;
   userId: UserId;
   createdAt: Instant;
   expiresAt: Instant;
   revokedAt: Instant | null;
+  /** ADR-020: the session family (device sign-in) this access token belongs to; null for test/demo tokens. */
+  familyId?: string | null;
+}
+
+/** ADR-020: one device's sign-in. Refresh tokens rotate within it; revoking it ends them all. */
+export interface SessionFamilyRow {
+  id: string;
+  userId: UserId;
+  createdAt: Instant;
+  lastUsedAt: Instant;
+  /** Renewable until min(idleExpiresAt, absoluteExpiresAt). */
+  idleExpiresAt: Instant;
+  absoluteExpiresAt: Instant;
+  persistent: boolean;
+  /** RFC 7638 thumbprint of the device's public key; refresh proofs must be signed by that key. */
+  deviceKeyThumbprint: string;
+  revokedAt: Instant | null;
+  /** 'signed_out', 'membership_revoked', 'refresh_reuse', 'device_key_mismatch'. */
+  revokedReason: string | null;
+}
+
+export interface RefreshTokenRow {
+  /** SHA-256 (hex) of the refresh token. */
+  tokenHash: string;
+  familyId: string;
+  generation: number;
+  createdAt: Instant;
+  /** Set when it was exchanged (rotated). A used token is never accepted again. */
+  usedAt: Instant | null;
+}
+
+/** ADR-021: an event whose tombstone was purged after the retention period. The ID only; no content. */
+export interface PurgedEventRow {
+  id: EventId;
+  householdId: HouseholdId;
+  purgedAt: Instant;
 }
 
 export type HouseholdStatus = 'pending' | 'active';
@@ -39,6 +75,8 @@ export interface HouseholdRow {
   status: HouseholdStatus;
   /** Monotonic change sequence: the change-feed position. */
   seq: number;
+  /** ADR-021: highest feed position of a purged tombstone; an older cursor must re-pull in full. Default 0. */
+  purgedSeq?: number;
 }
 
 export interface MemberRow {
@@ -98,6 +136,19 @@ export interface SyncStore {
   /** Housekeeping: removes sessions that expired or were revoked before `before`. */
   purgeSessions(before: Instant): number;
 
+  // ADR-020 session families and refresh tokens
+  insertFamily(row: SessionFamilyRow): void;
+  getFamily(id: string): SessionFamilyRow | undefined;
+  updateFamily(row: SessionFamilyRow): void;
+  listFamiliesOfUser(userId: UserId): SessionFamilyRow[];
+  /** Revokes the access tokens of a family. */
+  revokeFamilySessions(familyId: string, at: Instant): void;
+  insertRefreshToken(row: RefreshTokenRow): void;
+  getRefreshToken(tokenHash: string): RefreshTokenRow | undefined;
+  updateRefreshToken(row: RefreshTokenRow): void;
+  /** Housekeeping: removes families (and their refresh tokens) that ended before `before`. */
+  purgeFamilies(before: Instant): number;
+
   getHousehold(id: HouseholdId): HouseholdRow | undefined;
   insertHousehold(row: HouseholdRow): void;
   updateHousehold(row: HouseholdRow): void;
@@ -119,6 +170,10 @@ export interface SyncStore {
   eventsSince(householdId: HouseholdId, since: number, limit: number): EventRecord[];
   calendarsSince(householdId: HouseholdId, since: number, limit: number): CalendarRecord[];
   countEvents(householdId?: HouseholdId): number;
+  /** ADR-021: deletes tombstones whose deletedAt is before `before`; returns what was removed. */
+  purgeTombstones(before: Instant): { id: EventId; householdId: HouseholdId; seq: number }[];
+  insertPurgedEvent(row: PurgedEventRow): void;
+  getPurgedEvent(id: EventId): PurgedEventRow | undefined;
 
   getInvite(codeHash: string): InviteRow | undefined;
   insertInvite(row: InviteRow): void;

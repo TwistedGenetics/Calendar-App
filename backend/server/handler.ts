@@ -358,11 +358,17 @@ export function createRequestHandler(options: HandlerOptions): SyncHandler {
             dirty = true; // re-check the session (expiry, revocation) and the cursor
             flush();
           }, heartbeatMs);
-          lifetime = timers.setTimeout(() => {
-            lifetime = null;
-            stats.timers -= 1;
-            finish('close');
-          }, maxStreamMs);
+          // Ends quietly just before the access token expires (ADR-020: tokens are short-lived), so the
+          // client reconnects with a renewed token; an `auth` event is only for revocation.
+          const untilExpiry = Date.parse(start.value.expiresAt) - now() - 5_000;
+          lifetime = timers.setTimeout(
+            () => {
+              lifetime = null;
+              stats.timers -= 1;
+              finish('close');
+            },
+            Math.max(1_000, Math.min(maxStreamMs, Number.isFinite(untilExpiry) ? untilExpiry : maxStreamMs)),
+          );
           stats.timers += 2;
           // One first chunk: reconnect delay, and, if the client is behind (or new), the current cursor.
           let first = 'retry: 3000\n: connected\n\n';
@@ -420,6 +426,9 @@ export function createRequestHandler(options: HandlerOptions): SyncHandler {
     } else if (method === 'signUp') {
       const wait = limiter.hit('sign-up-ip', ipKey, limits.signUpPerIp);
       if (wait) return limited(wait, origin, 'sign-up-ip');
+    } else if (method === 'refreshSession') {
+      const wait = limiter.hit('refresh-ip', ipKey, limits.refreshPerIp);
+      if (wait) return limited(wait, origin, 'refresh-ip');
     } else if (method === 'acceptInvite' || method === 'createInvite' || method === 'revokeInvite') {
       const wait = limiter.hit('invite-ip', ipKey, limits.invitePerIp);
       if (wait) return limited(wait, origin, 'invite-ip');
@@ -436,7 +445,8 @@ export function createRequestHandler(options: HandlerOptions): SyncHandler {
     } catch {
       return result(err('invalid', 'Malformed identifier in the path', { issues: [{ path: 'id', message: 'Expected UUID' }] }), origin);
     }
-    const args = decodeArgs(method, { ...(id !== undefined ? { id } : {}), cursor: new URL(request.url).searchParams.get('cursor') }, body);
+    const url = new URL(request.url);
+    const args = decodeArgs(method, { ...(id !== undefined ? { id } : {}), cursor: url.searchParams.get('cursor'), path: url.pathname }, body);
     let r: Result<unknown>;
     try {
       r = await dispatchToBackend(core, token ?? '', method, args);

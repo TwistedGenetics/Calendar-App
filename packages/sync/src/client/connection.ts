@@ -1,9 +1,11 @@
 // A signed-in connection to a sync backend: AuthAdapter + PairingAdapter +
-// RepositoryAdapterV2 sharing one transport, one cache and one session token.
+// RepositoryAdapterV2 + BackupAdapter sharing one transport, one cache and one session.
 //   createRemoteConnection  -> the self-hosted server over HTTP + Server-Sent Events
 //   createLocalConnection   -> the in-process backend (demo, tests), same behaviour
-// The session token lives only in the platform's SecureStorage (never in the
-// cache, localStorage or a URL) and never crosses the Auth/Pairing interfaces.
+// Tokens live only in the platform's SecureStorage (never in the cache, localStorage or
+// a URL) and never cross the Auth/Pairing interfaces. Persistent sign-in (ADR-020):
+// short access tokens renewed with a rotating refresh token and a device-key proof
+// (session-manager.ts); "stay signed in" only where storage is durable.
 import { PASSWORD_MIN_LENGTH, err, ok } from '@synclife/contracts';
 import type {
   AccountInfo,
@@ -14,9 +16,9 @@ import type {
   Result,
   SecureStorage,
   Session,
-  UserId,
 } from '@synclife/contracts';
 import type { HouseholdBackup, MemoryBackend, RestoreSummary } from '../backend/types';
+import { REFRESH_PATH } from '../core/core';
 import { sha256Hex } from '../core/crypto';
 import { clone, isPlainObject, isUuid, randomUuid } from '../util';
 import { createEventStream } from './event-stream';
@@ -30,6 +32,8 @@ import { createSyncClient } from './sync-client';
 import type { SyncClient } from './sync-client';
 import { createInProcessTransport } from './transport';
 import type { InProcessTransport, SyncTransport } from './transport';
+import { createIndexedDbDeviceKeyStore, createMemoryDeviceKeyStore, createSessionManager, parseStoredSession, resumeWith, toGrant } from './session-manager';
+import type { DeviceKeyStore, SessionManager } from './session-manager';
 
 /** SecureStorage key of the session (token, user ID, expiry). For a household server it is namespaced: see serverNamespace. */
 export const SESSION_KEY = 'synclife.session.v1';
@@ -73,9 +77,15 @@ export interface Connection {
   close(): void;
 }
 
+/** SecureStorage key prefix of the device-key record (namespaced per server like the session). */
+export const DEVICE_KEY_ID = 'synclife.device-key.v1';
+
 export interface RemoteConnectionOptions {
   baseUrl: string;
+  /** Its `protection` decides whether "stay signed in" can be honoured (not when 'memory' or absent). */
   secureStorage: SecureStorage;
+  /** ADR-020: where a persistent session's device key is kept. Default: IndexedDB where available, else memory (then nothing persists). */
+  deviceKeys?: DeviceKeyStore;
   fetch?: typeof fetch;
   now?: () => Date;
   /** Cache and queue store. Default: IndexedDB where available, else memory (not durable). */
@@ -90,25 +100,6 @@ export interface RemoteConnectionOptions {
   probeMs?: { min: number; max: number };
 }
 
-interface StoredSession {
-  token: string;
-  userId: UserId;
-  expiresAt: string;
-}
-
-function parseStoredSession(raw: string | null): StoredSession | null {
-  if (raw === null) return null;
-  try {
-    const v = JSON.parse(raw) as unknown;
-    if (isPlainObject(v) && typeof v.token === 'string' && v.token.length >= 8 && v.token.length <= 200 && isUuid(v.userId) && typeof v.expiresAt === 'string') {
-      return { token: v.token, userId: v.userId, expiresAt: v.expiresAt };
-    }
-  } catch {
-    // unreadable: treat as signed out
-  }
-  return null;
-}
-
 function toAccountInfo(value: unknown): AccountInfo | null {
   if (!isPlainObject(value) || !isUuid(value.userId) || typeof value.displayName !== 'string' || typeof value.initials !== 'string') return null;
   const householdId = value.householdId === null || isUuid(value.householdId) ? (value.householdId as string | null) : undefined;
@@ -117,22 +108,12 @@ function toAccountInfo(value: unknown): AccountInfo | null {
   return { userId: value.userId, displayName: value.displayName, initials: value.initials, householdId, partnerName };
 }
 
-function toGrant(value: unknown): { token: string; session: AuthSession } | null {
-  if (!isPlainObject(value) || typeof value.token !== 'string' || !isPlainObject(value.session)) return null;
-  const s = value.session;
-  if (!isUuid(s.userId) || typeof s.expiresAt !== 'string' || Number.isNaN(Date.parse(s.expiresAt))) return null;
-  return { token: value.token, session: { userId: s.userId, expiresAt: s.expiresAt } };
-}
-
 const unreadable = (): Result<never> => err('unknown', 'The server sent data this app cannot read');
 
 interface ConnectionParts {
+  /** Renewing transport (session manager wrapped around the raw one). */
   transport: SyncTransport;
-  secureStorage: SecureStorage;
-  /** Secure-storage key of this connection's session. */
-  sessionKey: string;
-  /** Settles once stored data from an older layout has been moved (read nothing before). */
-  migrated?: Promise<void>;
+  sessions: SessionManager;
   store: KeyValueStore;
   now: () => Date;
   stream: EventStream | null;
@@ -141,14 +122,11 @@ interface ConnectionParts {
 }
 
 function createConnection(parts: ConnectionParts): Connection {
-  const { transport, secureStorage, store, stream } = parts;
+  const { transport, sessions, store, stream } = parts;
   let closed = false;
   const repository = createSyncClient({ transport, store, clock: () => parts.now().toISOString() });
 
-  const readSession = async (): Promise<StoredSession | null> => {
-    await parts.migrated;
-    return parseStoredSession(await secureStorage.get(parts.sessionKey));
-  };
+  const readSession = () => sessions.read();
 
   const startBackground = () => {
     if (closed) return;
@@ -156,11 +134,17 @@ function createConnection(parts: ConnectionParts): Connection {
     void repository.start().catch(() => undefined);
   };
 
-  async function establish(grant: { token: string; session: AuthSession }): Promise<Result<AuthSession>> {
-    const stored: StoredSession = { token: grant.token, userId: grant.session.userId, expiresAt: grant.session.expiresAt };
-    await secureStorage.set(parts.sessionKey, JSON.stringify(stored));
+  /** Signs in or up with a fresh device key; stores the grant (persistent only where it can be). */
+  async function signInWith(method: 'signIn' | 'signUp', body: Record<string, unknown>, persist: boolean): Promise<Result<AuthSession>> {
+    const key = await sessions.newDeviceKey();
+    const keep = persist && key !== null && sessions.canPersist();
+    const r = await transport.call(method, { ...(body as { email: string; password: string; displayName: string }), persist: keep, ...(key ? { deviceKey: key.jwk } : {}) });
+    if (!r.ok) return r;
+    const grant = toGrant(r.value);
+    if (!grant) return unreadable();
+    const session = await sessions.establish(grant, key, keep);
     startBackground();
-    return ok(clone(grant.session));
+    return ok(session);
   }
 
   // Background retry / poll: covers server errors, rate limits and a blocked stream.
@@ -178,7 +162,7 @@ function createConnection(parts: ConnectionParts): Connection {
     (interval as { unref?: () => void }).unref?.();
   }
 
-  // Resume on creation when a session is already stored.
+  // Resume on creation when a session of this app run or a persistent one is stored.
   void readSession().then((s) => {
     if (s) startBackground();
   });
@@ -188,33 +172,36 @@ function createConnection(parts: ConnectionParts): Connection {
       if (!isPlainObject(input) || typeof input.password !== 'string' || [...input.password.normalize('NFC')].length < PASSWORD_MIN_LENGTH) {
         return err('invalid', `Use at least ${PASSWORD_MIN_LENGTH} characters for the password`, { issues: [{ path: 'password', message: `At least ${PASSWORD_MIN_LENGTH} characters` }] });
       }
-      const r = await transport.call('signUp', { email: input.email, password: input.password, displayName: input.displayName });
-      if (!r.ok) return r;
-      const grant = toGrant(r.value);
-      return grant ? establish(grant) : unreadable();
+      return signInWith('signUp', { email: input.email, password: input.password, displayName: input.displayName }, input.persist === true);
     },
     async signIn(input) {
       if (!isPlainObject(input)) return err('invalid', 'E-mail and password are required');
-      const r = await transport.call('signIn', { email: input.email, password: input.password });
-      if (!r.ok) return r;
-      const grant = toGrant(r.value);
-      return grant ? establish(grant) : unreadable();
+      return signInWith('signIn', { email: input.email, password: input.password }, input.persist === true);
+    },
+    async resumeSession() {
+      // ADR-020: at start-up. null when there is nothing to resume; offline keeps the saved sign-in.
+      const r = await resumeWith(sessions, () => transport.isOnline());
+      if (r.ok && r.value) startBackground();
+      return r;
     },
     async signOut() {
       stream?.stop();
-      // Revoke on the server when reachable (the client sends the token), then wipe the token, cache and queue.
-      await repository.signOut();
-      await secureStorage.delete(parts.sessionKey);
+      // Ends this device's session family on the server when reachable (the refresh token identifies it
+      // even after the access token expired), then wipes tokens, device key, cache and queue.
+      const refreshToken = await sessions.refreshTokenForSignOut();
+      if (transport.isOnline() && (await readSession())) await transport.call('signOut', refreshToken ? { refreshToken } : {}).catch(() => undefined);
+      await repository.clear();
+      await sessions.forget();
       return ok(null);
     },
     async currentAccount() {
       if (!(await readSession())) return ok(null);
       const r = await transport.call('getAccount');
       if (!r.ok) {
-        if (r.error.code === 'unauthorized' && r.error.reason === 'invalid_token') {
-          // Expired or revoked: forget the token, keep queued work for the next sign-in of the same account.
+        if (r.error.code === 'unauthorized' && (r.error.reason === 'invalid_token' || r.error.reason === 'session_expired')) {
+          // Expired or revoked (renewal already tried): forget the credentials, keep queued work for the next sign-in.
           stream?.stop();
-          await secureStorage.delete(parts.sessionKey);
+          await sessions.forget();
           return ok(null);
         }
         return r;
@@ -303,6 +290,10 @@ function defaultStore(namespace: string): KeyValueStore {
   return (globalThis as { indexedDB?: unknown }).indexedDB ? createIndexedDbKeyValueStore(cacheDatabaseName(namespace)) : createMemoryKeyValueStore();
 }
 
+function defaultDeviceKeys(namespace: string): DeviceKeyStore {
+  return (globalThis as { indexedDB?: unknown }).indexedDB ? createIndexedDbDeviceKeyStore(`synclife-keys-${namespace}`) : createMemoryDeviceKeyStore();
+}
+
 /**
  * The agreed client factory for the self-hosted server (Stream A codes against this shape).
  * Nothing is sent until sign-in, or until a stored session is found in `secureStorage`.
@@ -314,10 +305,8 @@ export function createRemoteConnection(options: RemoteConnectionOptions): Connec
   const namespace = serverNamespace(normaliseBaseUrl(options.baseUrl, options.allowInsecureHttp));
   const sessionKey = namespacedKey(SESSION_KEY, namespace);
   const migrated = migrateLegacySession(options.secureStorage, options.baseUrl, sessionKey);
-  const getToken = async () => {
-    await migrated;
-    return parseStoredSession(await options.secureStorage.get(sessionKey))?.token ?? null;
-  };
+  let sessions: SessionManager | null = null;
+  const getToken = async () => (await sessions!.read())?.token ?? null;
   const transport: HttpTransport = createHttpTransport({
     baseUrl: options.baseUrl,
     getToken,
@@ -325,11 +314,22 @@ export function createRemoteConnection(options: RemoteConnectionOptions): Connec
     ...(options.allowInsecureHttp !== undefined ? { allowInsecureHttp: options.allowInsecureHttp } : {}),
     ...(options.probeMs ? { probeMinMs: options.probeMs.min, probeMaxMs: options.probeMs.max } : {}),
   });
+  sessions = createSessionManager({
+    transport,
+    secureStorage: options.secureStorage,
+    sessionKey,
+    migrated: migrated.then(() => discardStaleSession(options.secureStorage, sessionKey)),
+    deviceKeys: options.deviceKeys ?? defaultDeviceKeys(namespace),
+    deviceKeyId: namespacedKey(DEVICE_KEY_ID, namespace),
+    refreshUrl: `${transport.baseUrl}${REFRESH_PATH}`,
+    now,
+  });
+  const manager = sessions;
   let connection: Connection | null = null;
   const stream = createEventStream({
     baseUrl: transport.baseUrl,
     fetch: doFetch,
-    getToken,
+    getToken: () => manager.freshToken(),
     isOnline: () => transport.isOnline(),
     onChange: () => {
       transport.notifyServerChange();
@@ -344,10 +344,8 @@ export function createRemoteConnection(options: RemoteConnectionOptions): Connec
     ...(options.streamRetryMs ? { minRetryMs: options.streamRetryMs.min, maxRetryMs: options.streamRetryMs.max } : {}),
   });
   connection = createConnection({
-    transport,
-    secureStorage: options.secureStorage,
-    sessionKey,
-    migrated,
+    transport: manager.wrap(transport),
+    sessions: manager,
     store: options.store ?? defaultStore(namespace),
     now,
     stream,
@@ -359,17 +357,28 @@ export function createRemoteConnection(options: RemoteConnectionOptions): Connec
 
 export interface LocalConnectionOptions {
   secureStorage: SecureStorage;
+  deviceKeys?: DeviceKeyStore;
   store?: KeyValueStore;
   now?: () => Date;
 }
 
 /** Same Connection over the in-process backend (demo mode and tests). Realtime hints come from the backend directly. */
 export function createLocalConnection(backend: MemoryBackend, options: LocalConnectionOptions): Connection & { transport: InProcessTransport } {
-  const transport = createInProcessTransport(backend, { getToken: async () => parseStoredSession(await options.secureStorage.get(SESSION_KEY))?.token ?? null });
-  const connection = createConnection({
+  let sessions: SessionManager | null = null;
+  const transport = createInProcessTransport(backend, { getToken: async () => (await sessions!.read())?.token ?? null });
+  sessions = createSessionManager({
     transport,
     secureStorage: options.secureStorage,
     sessionKey: SESSION_KEY,
+    migrated: discardStaleSession(options.secureStorage, SESSION_KEY),
+    deviceKeys: options.deviceKeys ?? createMemoryDeviceKeyStore(),
+    deviceKeyId: DEVICE_KEY_ID,
+    refreshUrl: `inprocess://synclife${REFRESH_PATH}`,
+    now: options.now ?? (() => new Date()),
+  });
+  const connection = createConnection({
+    transport: sessions.wrap(transport),
+    sessions,
     store: options.store ?? createMemoryKeyValueStore(),
     now: options.now ?? (() => new Date()),
     stream: null,
@@ -398,10 +407,25 @@ async function migrateLegacySession(secureStorage: SecureStorage, rawBaseUrl: st
   }
 }
 
-/** In-memory SecureStorage for tests and the web demo (the platform provides the real one). */
-export function createMemorySecureStorage(): SecureStorage & { snapshot(): Record<string, string> } {
+/**
+ * At start: a stored session that is not persistent belongs to an earlier app run (its
+ * refresh credentials were in memory only), so it is discarded: without "stay signed in"
+ * a restart means signing in again (ADR-020). Sprint 3 tokens are discarded the same way.
+ */
+async function discardStaleSession(secureStorage: SecureStorage, sessionKey: string): Promise<void> {
+  try {
+    const s = parseStoredSession(await secureStorage.get(sessionKey));
+    if (s && !s.persistent) await secureStorage.delete(sessionKey);
+  } catch {
+    // unreadable storage: nothing to discard
+  }
+}
+
+/** In-memory SecureStorage for tests and the web demo (the platform provides the real one). `protection` simulates a platform's. */
+export function createMemorySecureStorage(options: { protection?: SecureStorage['protection'] } = {}): SecureStorage & { snapshot(): Record<string, string> } {
   const data = new Map<string, string>();
   return {
+    ...(options.protection ? { protection: options.protection } : {}),
     get: async (k) => data.get(k) ?? null,
     set: async (k, v) => {
       data.set(k, v);

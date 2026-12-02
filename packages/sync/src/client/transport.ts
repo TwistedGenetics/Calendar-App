@@ -34,10 +34,11 @@ export interface TransportMethods {
   applyBatch: { args: [WireBatch, WriteMeta]; result: BatchResult };
   updateCalendar: { args: [string, CalendarPatch, RevisionedWriteMeta]; result: Calendar };
   pullChanges: { args: [ChangeCursor | null]; result: ChangeSet };
-  signOut: { args: []; result: null };
-  // accounts and pairing (v0.2)
-  signUp: { args: [{ email: string; password: string; displayName: string }]; result: AuthGrant };
-  signIn: { args: [{ email: string; password: string }]; result: AuthGrant };
+  signOut: { args: [] | [{ refreshToken?: string }]; result: null };
+  // accounts and pairing (v0.2); persistent sign-in (v0.3, ADR-020)
+  signUp: { args: [{ email: string; password: string; displayName: string; persist?: boolean; deviceKey?: unknown }]; result: AuthGrant };
+  signIn: { args: [{ email: string; password: string; persist?: boolean; deviceKey?: unknown }]; result: AuthGrant };
+  refreshSession: { args: [{ refreshToken: string; proof: string }]; result: AuthGrant };
   getAccount: { args: []; result: AccountInfo };
   createHousehold: { args: [{ name: string; workCalendar: { name: string; color: string }; familyCalendar?: { name: string; color: string } }]; result: AccountInfo };
   createInvite: { args: [{ ttlMinutes?: number }]; result: InviteTicket };
@@ -52,7 +53,7 @@ export interface TransportMethods {
 export type TransportMethod = keyof TransportMethods;
 
 /** Methods that do not need (or send) a session token. */
-export const UNAUTHENTICATED_METHODS: readonly TransportMethod[] = ['signUp', 'signIn'];
+export const UNAUTHENTICATED_METHODS: readonly TransportMethod[] = ['signUp', 'signIn', 'refreshSession'];
 
 export interface SyncTransport {
   /** Results are untrusted until the client validates them. `offline` means the request may or may not have reached the server. */
@@ -111,7 +112,9 @@ export async function dispatchToBackend(api: BackendApi, token: AccessToken, met
     case 'pullChanges':
       return api.pullChanges(token, args[0]);
     case 'signOut':
-      return api.signOut(token);
+      return api.signOut(token, args[0]);
+    case 'refreshSession':
+      return api.refreshSession(args[0], args[1] as { path?: string } | undefined);
     case 'signUp':
       return api.signUp(args[0]);
     case 'signIn':

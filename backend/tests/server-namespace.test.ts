@@ -5,8 +5,8 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { SESSION_KEY, createMemoryKeyValueStore, createMemorySecureStorage, createRemoteConnection, namespacedKey, serverNamespace } from '@synclife/sync';
-import type { Connection } from '@synclife/sync';
+import { SESSION_KEY, createMemoryDeviceKeyStore, createMemoryKeyValueStore, createMemorySecureStorage, createRemoteConnection, namespacedKey, serverNamespace } from '@synclife/sync';
+import type { Connection, DeviceKeyStore } from '@synclife/sync';
 import { startTestServer, waitFor } from './server-helpers';
 import type { TestServer } from './server-helpers';
 
@@ -28,10 +28,19 @@ describe('one namespace per household server', () => {
     await b.stop();
   });
 
+  /** One device: OS-protected secure storage and a durable key store, so "stay signed in" survives a restart. */
+  const keysOf = new WeakMap<object, DeviceKeyStore>();
+  const deviceStorage = () => {
+    const secure = createMemorySecureStorage({ protection: 'os' });
+    keysOf.set(secure, createMemoryDeviceKeyStore({ persistent: true }));
+    return secure;
+  };
+
   function connect(url: string, secure: ReturnType<typeof createMemorySecureStorage>, seen?: { url: string; auth: string | null }[]) {
     const c = createRemoteConnection({
       baseUrl: url,
       secureStorage: secure,
+      deviceKeys: keysOf.get(secure)!,
       store: createMemoryKeyValueStore(),
       syncIntervalMs: 0,
       fetch: (input, init) => {
@@ -45,9 +54,9 @@ describe('one namespace per household server', () => {
 
   test('the derivation is the sprint 3 UI’s, so its stored session is found without its wrapper', async () => {
     assert.equal(serverNamespace(a.url), uiNamespace(a.url));
-    const secure = createMemorySecureStorage();
+    const secure = deviceStorage();
     const first = connect(a.url, secure);
-    assert.ok((await first.auth.signUp({ email: 'ns-a@example.test', password: PASSWORD, displayName: 'A' })).ok);
+    assert.ok((await first.auth.signUp({ email: 'ns-a@example.test', password: PASSWORD, displayName: 'A', persist: true })).ok);
     const key = `synclife.session.v1:${uiNamespace(a.url)}`;
     assert.deepEqual(Object.keys(secure.snapshot()).filter((k) => k.startsWith('synclife.session')), [key], 'stored exactly where the UI wrapper put it');
     first.close();
@@ -58,7 +67,7 @@ describe('one namespace per household server', () => {
   });
 
   test('a second server never reads, sends or replaces the first server’s token', async () => {
-    const secure = createMemorySecureStorage();
+    const secure = deviceStorage();
     const toA = connect(a.url, secure);
     assert.ok((await toA.auth.signUp({ email: 'two-a@example.test', password: PASSWORD, displayName: 'Two' })).ok);
     const tokenA = JSON.parse(secure.snapshot()[namespacedKey(SESSION_KEY, serverNamespace(a.url))]!).token as string;
@@ -78,9 +87,9 @@ describe('one namespace per household server', () => {
   });
 
   test('a session the sprint 3 UI stored under its normalisation of an address ending in "//" is moved', async () => {
-    const secure = createMemorySecureStorage();
+    const secure = deviceStorage();
     const seed = connect(a.url, secure);
-    assert.ok((await seed.auth.signUp({ email: 'slash@example.test', password: PASSWORD, displayName: 'Slash' })).ok);
+    assert.ok((await seed.auth.signUp({ email: 'slash@example.test', password: PASSWORD, displayName: 'Slash', persist: true })).ok);
     seed.close();
     const value = secure.snapshot()[namespacedKey(SESSION_KEY, serverNamespace(a.url))]!;
     const legacyKey = `synclife.session.v1:${uiNamespace(`${a.url}/`)}`; // the UI kept one of the two slashes

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Instant } from '@synclife/contracts';
 import { createSyncCore } from '@synclife/sync';
-import type { BackendSeed, SyncCore } from '@synclife/sync';
+import type { BackendSeed, SessionPolicy, SyncCore } from '@synclife/sync';
 import { DeploymentError, resolveDeployment } from './deployment';
 import type { Deployment, DeploymentOptions } from './deployment';
 import { createRequestHandler } from './handler';
@@ -27,7 +27,12 @@ export interface ServerConfig extends Omit<DeploymentOptions, 'allowedOrigins'> 
   scrypt?: ScryptParams;
   /** Concurrent password hashes and how many may wait (SL-SEC-003). Default 2 and 16. */
   passwordHashing?: { maxConcurrent?: number; maxQueue?: number };
+  /** Access-token lifetime override (tests and demos; not bounded). Production uses `sessions`. */
   sessionTtlMinutes?: number;
+  /** ADR-020 session policy (lifetimes are an owner decision; out-of-bounds values are refused). */
+  sessions?: Partial<SessionPolicy>;
+  /** ADR-021 deleted-event retention in days (default 30; 7-365). */
+  deletedEventRetentionDays?: number;
   pageSize?: number;
   rateLimits?: Partial<RateLimits>;
   /** Server clock (tests). */
@@ -79,6 +84,8 @@ export function createSyncServerApp(config: ServerConfig, deployment: Deployment
     sha256,
     passwordHasher,
     ...(config.sessionTtlMinutes !== undefined ? { sessionTtlMinutes: config.sessionTtlMinutes } : {}),
+    ...(config.sessions ? { sessions: config.sessions } : {}),
+    ...(config.deletedEventRetentionDays !== undefined ? { deletedEventRetentionDays: config.deletedEventRetentionDays } : {}),
     ...(config.pageSize !== undefined ? { pageSize: config.pageSize } : {}),
     ...(config.seed && empty ? { seed: config.seed } : {}),
   });

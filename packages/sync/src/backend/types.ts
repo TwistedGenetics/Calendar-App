@@ -64,8 +64,13 @@ export interface AcceptInviteInput {
 
 /** Returned by sign-up and sign-in. The token goes straight into secure storage; it never crosses the AuthAdapter. */
 export interface AuthGrant {
+  /** Short-lived access token (bearer). */
   token: AccessToken;
   session: AuthSession;
+  /** ADR-020: present when the sign-in carried a device key. Single-use; each refresh returns the next one. */
+  refresh?: { token: string; renewableUntil: Instant; persistent: boolean };
+  /** Server clock at issue, so a device can estimate its clock offset for refresh proofs. */
+  serverTime?: Instant;
 }
 
 /**
@@ -110,8 +115,10 @@ export interface BackendApi {
   leaveHousehold(token: AccessToken): Result<null>;
   /** The caller removes their partner; the partner's access stops immediately. */
   removePartner(token: AccessToken): Result<null>;
-  /** Revokes this token (sign-out). */
-  signOut(token: AccessToken): Result<null>;
+  /** Sign-out: revokes this token and its session family (the refresh token may identify the family). */
+  signOut(token: AccessToken, input?: unknown): Result<null>;
+  /** ADR-020: exchanges a refresh token plus a device-key proof for new tokens. `path` is the request's path (proof binding). */
+  refreshSession(input: unknown, context?: { path?: string }): Promise<Result<AuthGrant>>;
 
   /** v0.2: e-mail + password accounts. Asynchronous because password hashing is. */
   signUp(input: unknown): Promise<Result<AuthGrant>>;
@@ -161,6 +168,10 @@ export interface MemoryBackendOptions {
   passwordHasher?: PasswordHasher;
   /** Change-feed page size. Default 500. */
   pageSize?: number;
+  /** ADR-020: session lifetimes and proof windows (defaults in DEFAULT_SESSION_POLICY; out-of-bounds values are refused). */
+  sessions?: Partial<import('../core/sessions').SessionPolicy>;
+  /** ADR-021: days a deleted event stays restorable before its tombstone is purged. Default 30; 7-365. */
+  deletedEventRetentionDays?: number;
 }
 
 export interface SyncCoreOptions extends MemoryBackendOptions {
@@ -199,7 +210,7 @@ export interface SyncCore extends BackendApi {
   /** Realtime hint (no data): fires after a commit that changed the household's feed or membership. */
   onChange(listener: (householdId: HouseholdId) => void): Unsubscribe;
   /** Housekeeping: purge old sessions and idempotency-log entries. */
-  maintenance(): { sessions: number; operations: number };
+  maintenance(): { sessions: number; families: number; operations: number; tombstones: number };
   /** Test-only inspection that bypasses authorisation. Never exposed through a transport. */
   readonly inspect: {
     event(id: string): CalendarEvent | undefined;
