@@ -125,3 +125,68 @@ Written by the lead from the agent's hand-back. Branch `feature/ui` from `9ea936
 **Integrated results (lead, `6debaab`):** typecheck 0 errors (root, desktop, mobile, web, backend); `npm test` **579/579**; UI build `app.js` 710.7 KB (the rota pipeline is now bundled); e2e **172/172**; `visual.mjs --strict` **58/58 match, 0 pending, 0 differ**; PWA 18/18; desktop `verify-bundle --browser` 14/14; RLS 29/29.
 
 **Open UI items:** browser OCR not wired into web/desktop shells (ADR-014, ISS-028); native OCR not registered in the mobile entry (ISS-029); backing out of a server sign-in does not return to the previous household (ISS-030); the unreachable-server message says "You're offline" (ISS-032); "Best times" ranking is an owner question (ISS-033); `app.js` size (ISS-034).
+
+# Sprint 3 (2 Dec 2026)
+
+Written by the Stream A agent. Branch `feature/ui` from integration `70eda15`. Code is final at `9d6806d`; this report is the only later commit. Approved visuals unchanged: **58/58 approved screens match**. Two new-screen-state proposals.
+
+| SHA | Subject |
+| --- | --- |
+| 0934bf9 | Accounts: transactional connection switch (ISS-030); name an unreachable server (ISS-032) |
+| d916198 | Rota Import ready for a real on-device OCR engine (ISS-028, UI side) |
+| c9321c8 | Rota Import: preprocess photos on the shared adapter too; test that the decoder is used |
+| ab1a478 | Undo of a rota import: pending offline, conflicts explained, honest toast (ISS-031 UI path) |
+| 93ed1ee | ISS-011 evaluation: proposal to self-host Inter 4.0 (not adopted) |
+| 9d6806d | Contract proposal ui-008: transport and OCR failure reasons; one namespace per server |
+
+## Tests (agent run at `9d6806d`)
+| Command | Result |
+| --- | --- |
+| `npm run typecheck` | exit 0 (root, desktop, mobile, web, backend) |
+| `npm test` (whole repository) | **611 tests: 610 pass, 0 fail, 1 todo** (integration had 579; 32 new) |
+| `node --import tsx --disable-warning=ExperimentalWarning --test "apps/ui/tests/unit/*.test.ts"` | 127 tests: 126 pass, 0 fail, 1 todo |
+| `npm run build` | `app.js` 725.1 KB (was 710.0 KB at `70eda15`), `app.css` 59.1 KB |
+| `node apps/ui/scripts/e2e.mjs` | **202 passed, 0 failed** (was 172); visual: 58 match, 2 match a pending proposal, 0 differ |
+| `node apps/ui/scripts/visual.mjs --strict` | **58 match**, 2 pending proposals (listed below), 0 differ; exit 1 only because of those two proposals |
+
+## What changed
+- **ISS-030 (transactional switch).** "Connect to" makes a different connection *pending*. Sign-in and create-account act on it; only success commits it. A failed or abandoned sign-in leaves the household, its session and its offline queue untouched. Back goes to "Connect to" (server and address kept), then back to where the user was. A server this device is still signed in to switches without a new sign-in. Each server now has its own session key and IndexedDB database (SHA-256 namespace). Before this, a second server received the first server's token from shared secure storage (see ui-008). Old un-namespaced data is left in place, unused. The e2e workaround comments are gone; the e2e asserts the kept household and the kept queue.
+- **ISS-032 (unreachable server).** The fetch given to `@synclife/sync` is observed. Device offline, server unreachable (DNS/TLS/refused/timeout/connect-src), server error and not-a-SYNC-LIFE-server get their own wording, for example "Can’t reach calendar.example.org. Check the address or try again later." This applies to forms, toasts and import errors; the sync badge says "Can’t reach server" in server mode only. e2e: a CSP-blocked address, a 500, a 404 page and device offline.
+- **ISS-028 (local OCR, UI side).** `services/rotaReader.ts`:
+  - real progress: the first step stays active until the text has been read; "Reading the text on this device. Nothing is uploaded." and the "Stays on this device" badge are shown;
+  - Cancel through an AbortSignal; the UI stops waiting even if an engine ignores the signal, and each read has its own adapter;
+  - a 2-minute time-out;
+  - typed messages: no engine (copy unchanged), cancelled, timed out, too large, unreadable, engine failed to start, engine failed;
+  - photos are preprocessed with the platform canvas decoder when an engine exists (per the lead's note: 210/231 vs 11/231 exact);
+  - the review photo is one object URL, revoked exactly once.
+
+  The e2e uses a separate **test bundle** (`tests/e2e/ocr-entry.ts`) with a fake engine, served only under `/__e2e-ocr/`. A check proves `dist/app.js` has no hook.
+- **ISS-031 (undo of an import, UI path).**
+  - Undo while offline waits as pending (one operation ID, nothing half-done). It counts in "N changes waiting to sync" and runs after reconnect, once the queue has replayed.
+  - A conflict names the entry, what happened and who did it, and never overwrites.
+  - "Your calendar is back as it was" is shown only after every touched event has been compared with its pre-import snapshot; otherwise an error toast says which entries or details didn't come back.
+  - The new e2e found a real bug: the check read `getState()` straight after a dispatch, which React leaves stale until the next render.
+
+## Baseline proposals
+`docs/ui/baseline-proposals/desktop-{dark,light}-19-rota-reading.png`: new screen state "reading a photo with an on-device engine", existing components only; source and reason in the proposals README. No approved screen is replaced.
+
+## Waiting on other streams
+- `test.todo` in `apps/ui/tests/unit/undo.test.ts`: "ISS-031 (waits for Stream C): undoing a delete while offline queues the restore as pending and brings back notes and location" (contract rule 2 refuses `restoreEvent` offline today).
+- The lead's planned one-line change to `controller.test.ts` (inverse = applied + delete ops after Stream D's fix): not touched here. The new undo tests compare content, not operation counts.
+
+## Proposals
+- `docs/contract-proposals/ui-008-…`: transport failure reasons (`device_offline`, `network`, `timeout`, `server_error`, `bad_response`); one session key and database per server inside `createRemoteConnection`; typed OCR reasons (`engine_unavailable`, `timeout`, `cancelled`, `unreadable_image`, `image_too_large`) and an optional `prepare()`; rule 2 and import undo.
+- `docs/ui/TYPOGRAPHY-PROPOSAL.md` (ISS-011, not adopted). Without Inter every screen differs (median 4.47 %). Release WOFF2: 0/58. A subset of the release OTFs (byte-identical to the baseline's fonts) with `@font-face` weight ranges that copy Chrome's system snapping (750→Bold): 34/58, every desktop and tablet screen pixel-identical, independent of system fonts. 24 mobile screens still differ on 17–18 px text (open). Seven faces, 455.9 KB WOFF. Needs an OFL-1.1 decision. Prototype on local branch `proto/iss-011-inter-webfont` (`ec5105e`), not handed back.
+
+## ISS-034 (lazy rota bundle): measured, not done
+Of `app.js` (725.1 KB), `@synclife/rota-import` is 97.8 KB and the UI's rota-only modules 45.9 KB (RotaPage 23.6 KB). A second IIFE bundle would save at most about 140 KB (19 %). Not done this sprint, because:
+- the PWA build copies only `app.js` and `app.css` (`apps/web/scripts/build.ts`, `UI_FILES`), and the desktop `app://` handler and `verify-bundle` would need the new file too (Stream E);
+- the approved upload screen draws the sample rota on first paint, so a late chunk risks the approved Rota Import screens.
+
+Plan: `rota.js` (IIFE) registers on a global; the main bundle keeps the upload screen's drawing and loads `rota.js` with a same-origin `<script>` on first use (allowed under `script-src 'self'` and from `file://`); E adds it to the PWA copy, precache and desktop allowlist.
+
+## Open items
+- **Start-up with an unreachable household server** shows the sign-in screen (now with "Couldn’t check your account. Can’t reach *host*…"), because `currentAccount()` fails. The cached calendar and its queue are kept but not shown. A fix would open the cached repository when the stored session exists; this needs `AuthAdapter` to say "signed in, server unreachable" (ui-008 follow-up).
+- Photo preprocessing runs on the main thread (0.5–2 s per phone photo, per Stream D); "Preparing the photo on this device." is shown first, but Cancel only takes effect when it finishes.
+- Stream B, recorded as asked (no approved screen affected, the demo has no timed leave): (1) with timed leave over part of a one-off shift, `describeReason` words the window from the event's stored end ("Office ends 17:00 (+30 min travel)" for a window starting 13:30); (2) the event editor can't create timed leave (`draftFromEditor` always sets kind `work` on work calendars).
+- ISS-011: the mobile @2x difference above; OFL-1.1 policy; the PWA build would need to copy `fonts/`.
