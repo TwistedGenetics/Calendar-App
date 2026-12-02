@@ -2,98 +2,88 @@
 
 **Owner:** Stream C (Sync), branch `feature/sync`. Only this stream edits this folder.
 
-Implements the contract's `RepositoryAdapter` (from `@synclife/contracts` v0.1) as a client with a local persistent cache and a durable operation queue, plus an authoritative in-process backend that simulates the hosted server. Browser-safe (no Node built-ins), so the UI can run the whole stack locally. Synthetic data only; no network calls. The PostgreSQL schema and RLS policies with the same rules live in [`backend/`](../../backend/README.md).
+Implements contract **v0.2** (`@synclife/contracts`): `RepositoryAdapterV2`, `AuthAdapter` and `PairingAdapter`, as a client with a local persistent cache and a durable operation queue, plus the **one** domain core that enforces every rule. The same core runs in-process (demo backend, tests) and inside the self-hosted server ([`backend/server`](../../backend/server/README.md)), so they cannot drift. Browser-safe: no Node built-ins in this package. Synthetic data only.
 
 ```
- UI / rota import                    (RepositoryAdapter from @synclife/contracts)
+ UI / rota import          (AuthAdapter, PairingAdapter, RepositoryAdapterV2 from @synclife/contracts)
         |
- createSyncClient ── KeyValueStore   (cache: server snapshot + ordered queue + conflicts)
+ createRemoteConnection / createLocalConnection   (token only in PlatformServices.secureStorage)
         |
-   SyncTransport                     (createInProcessTransport today; HTTPS later)
+ createSyncClient ── KeyValueStore        (cache: server snapshot + ordered queue + conflicts; IndexedDB in browsers)
         |
- createMemoryBackend                 (authoritative: token identity, AUTHZ_MATRIX, revisions,
-                                      idempotency log, change feed, atomic batches, pairing)
+   SyncTransport                          (HTTP + Server-Sent Events, or in-process)
+        |
+ createSyncCore ── SyncStore              (identity from the token, AUTHZ_MATRIX, revisions, idempotency,
+                                           change feed with paging, atomic batches, pairing, backups)
+    memory store (demo)   |   node:sqlite store (backend/server)
 ```
 
-## Quick start (UI and rota streams)
+## Quick start
+
+Against the self-hosted server (the factory the UI codes against):
 
 ```ts
-import { connectLocalClient, createFixtureSeed, createMemoryBackend } from '@synclife/sync';
-import { IDS } from '@synclife/contracts/fixtures';
+import { createRemoteConnection } from '@synclife/sync';
 
-const backend = createMemoryBackend({ seed: createFixtureSeed() });      // shared synthetic fixtures
-const { client, transport } = connectLocalClient(backend, IDS.jamie);   // simulated sign-in as Jamie
-
-await client.start();                          // load cache, then sync if online
-const events = await client.listEvents({ window: { start: '2026-12-01T00:00:00Z', end: '2027-01-01T00:00:00Z' } });
-const created = await client.createEvent(draft, { operationId: crypto.randomUUID() });
-client.onSyncState((s) => render(s.status, s.pendingOperations, s.conflicts));
-transport.setOnline(false);                    // offline simulation (writes queue; reads use the cache)
+const { auth, pairing, repository, backup, close } = createRemoteConnection({
+  baseUrl: 'https://synclife.home.example',      // http:// only for this machine, private addresses and *.local
+  secureStorage: platform.secureStorage,          // the session token lives only here
+});
+await auth.signUp({ email, password, displayName });   // or auth.signIn({ email, password })
+await pairing.createHousehold({ name: 'Jamie & Sam', workCalendar: { name: 'Jamie Work', color: '#4389EE' } });
+const { code } = (await pairing.createInvite()).value; // partner: pairing.acceptInvite({ code, workCalendar })
+repository.onSyncState((s) => render(s.status, s.pendingOperations, s.conflicts, s.rejected, s.authProblem));
 ```
 
-`client` is a `RepositoryAdapter`, so it can replace the UI's mock adapter one for one. Use one backend and two clients (`IDS.jamie`, `IDS.sam`) to demonstrate sharing and conflicts.
+Demo mode (no server), same shape: `createLocalConnection(createMemoryBackend(), { secureStorage })`. For the v0.1 style with fixtures: `connectLocalClient(createMemoryBackend({ seed: createFixtureSeed() }), IDS.jamie)` still works.
 
 ## Public API
 
 | Export | Purpose |
 | --- | --- |
-| `createSyncClient({ transport, store, clock?, newOperationId?, keyPrefix?, autoSyncOnReconnect?, realtime?, clearOnRevocation? })` | Returns `SyncClient` (a `RepositoryAdapter` plus the methods below). |
-| `createInProcessTransport(backend, { getToken, online? })` | Simulated network: JSON round trip, `setOnline()`, `injectFaults('drop-response' \| 'drop-request' \| 'server-error')`, `delivered` counters. |
-| `createMemoryKeyValueStore()` | In-memory `KeyValueStore` (`get`, `set`, `delete`, `keys(prefix)`); pass the same instance to a new client to simulate an app restart. |
-| `createMemoryBackend({ seed?, clock?, newId? })` | Authoritative backend (`BackendApi`, every call takes an access token) with `auth.registerUser`, `auth.issueToken`, `onChange` and test-only `inspect`. |
-| `createFixtureSeed()` | Backend seed from `@synclife/contracts/fixtures` (plus a private second member and family calendar for the outsider's household, `SYNC_IDS`). |
-| `connectLocalClient(backend, userId, options?)` | Convenience: issues a token, wires transport + store + client. Returns `{ client, transport, store, token }`. |
-| `encodePatch` / `decodePatch`, `PATCHABLE_KEYS`, `CLEARABLE_KEYS` | Wire form of patches (see below). |
+| `createRemoteConnection({ baseUrl, secureStorage, fetch?, now?, store?, syncIntervalMs?, allowInsecureHttp? })` | `{ auth, pairing, repository, backup, close }` over HTTP. Realtime through Server-Sent Events read with `fetch` (the token goes in the `Authorization` header, never in a URL), reconnect with backoff and `Last-Event-ID` resume; connectivity probe while offline; background retry every 60 s. Default cache store: IndexedDB where available, otherwise memory. |
+| `createLocalConnection(backend, { secureStorage, store?, now? })` | The same connection over the in-process backend. |
+| `createMemorySecureStorage()` | In-memory `SecureStorage` for tests and the web demo. |
+| `createSyncClient({ transport, store, clock?, ... })` | `SyncClient`: `RepositoryAdapterV2` plus `start`, `sync`, `whenIdle`, `getRejectedOperations`, `getLastError`, `signOut`, `dispose`. |
+| `createMemoryBackend({ seed?, clock?, newId?, passwordHasher?, pageSize? })` | The core over a memory store (`BackendApi` with `auth.registerUser`, `auth.issueToken`, `onChange`, `inspect`). |
+| `createSyncCore({ store, ... })`, `createMemoryStore()`, `SyncStore` | The shared core and its storage interface (synchronous, transactional). |
+| `createHttpTransport`, `createInProcessTransport`, `createEventStream` | Transports and the SSE reader. |
+| `createMemoryKeyValueStore()`, `createIndexedDbKeyValueStore()` | Cache stores. |
+| `ROUTES`, `encodeRequest`, `decodeArgs`, `statusFor` | HTTP protocol v1, shared with the server. |
+| `sha256Hex`, `constantTimeEqual`, `createPbkdf2Hasher`, `newInviteCode`, `normalizeInviteCode` | Browser-safe crypto helpers used by the core. |
+| `encodePatch` / `decodePatch`, `PATCHABLE_KEYS`, `CLEARABLE_KEYS` | Kept for v0.1 callers (see below). |
 
-`SyncClient` extras beyond `RepositoryAdapter`: `start()`, `sync()`, `whenIdle()`, `getRejectedOperations()`, `dismissRejected(id)`, `getLastError()`, `signOut()`, `clear()`, `dispose()`.
+**Changed for v0.2 (behaviour visible to callers):**
+- Patches: `null` clears a clearable field; `undefined` or an absent key leaves it unchanged (v0.1 used `undefined` to clear). `encodePatch` now drops `undefined` keys; `decodePatch` is the identity.
+- `updateEvent` on a tombstone is a `conflict` (reason `event_deleted`); bring it back with `restoreEvent` (or the batch `restore` op). "Keep my edit" after the partner deleted (`resolveConflict(id, { choose: 'local' })`) sends an atomic restore + update.
+- `applyBatch`, `restoreEvent`, `updateCalendar` and `resolveConflict` (except `{ choose: 'remote' }`) need the server: offline they return `offline` and queue nothing. Batch conflicts are returned, not recorded.
+- Every `conflict` from `createEvent`/`updateEvent`/`deleteEvent` is recorded in `SyncState.conflicts` under the call's operation ID, including conflicts found against the local view. A plain `restoreEvent` conflict is only returned (there is no `ConflictRecord` form for it; proposal sync-003).
+- `SyncState.rejected` and `SyncState.authProblem` are filled; `ConflictRecord.base` is set for replayed conflicts when the confirmed version the edit started from is known.
+- A rejected optimistic create is retracted: subscribers get a tombstone for it.
+- Errors carry `ContractError.reason` (`invalid_token`, `membership_revoked`, `household_not_paired`, `not_a_member`, `invalid_credentials`, `signup_refused`, `invite_*`, `event_deleted`, `not_deleted`, `revision_mismatch`, `id_in_use`, `operation_id_reused`, `invalid_cursor`, `rate_limited`, `forbidden`, `body_too_large`, `origin_not_allowed`, ...). The v0.1 `issues: [{ path: 'auth' | 'invite' }]` form is still sent.
+- `pullChanges` returns pages (default 500 rows) with `hasMore`; `sync()` follows them to the end.
+- Invite codes are `XXXXX-XXXXX-XXXXX-XXXXX` (Crockford base32, 100 random bits; case, spaces and hyphens are ignored when typed).
 
 ## Behaviour
 
-**Reads** (`listEvents`, `listCalendars`, `getSession`) are served from the cache, so they work offline. On first use while online, the client confirms the signed-in identity with the server and syncs first. `listEvents` window filtering is a conservative superset for all-day and recurring events; exact expansion is the calendar engine's job. Tombstones are returned only with `includeDeleted: true`.
+**Reads** (`listEvents`, `listCalendars`, `getSession`) come from the cache, so they work offline. `listEvents` window filtering is a conservative superset for all-day and recurring events; exact expansion is the calendar engine's job. Tombstones only with `includeDeleted: true`.
 
-**Writes** (`createEvent`, `updateEvent`, `deleteEvent`, `applyBatch`) are validated with the contract's strict validators, checked against the cached permissions (presentation only; the server re-checks everything) and checked against the visible revision. They are then written to the durable queue, applied optimistically and sent in order.
-- Online: the result is the server's answer (server revision and timestamps), or its error.
-- Offline (or after a transient failure): `ok` with the optimistic event (predicted revision, placeholder timestamps); `pendingOperations` counts it, and it replays in order on reconnect or the next `sync()`.
-- Every write needs a caller-generated `operationId` (UUID). Repeating a call with the same ID returns the original outcome; reusing an ID for a different request is `invalid`. The server keeps a per-user idempotency log, so a retry after a lost response never applies twice.
-- Clearing an optional field: pass the key with `undefined` (`{ location: undefined }`); on the wire it is `null`.
-- Deleting is a soft delete (tombstone). Deleting an already-deleted event returns the tombstone (not a conflict). Updating a tombstone at its current revision restores it (that is how "keep my edit" works after the partner deleted).
+**Single writes** (`createEvent`, `updateEvent`, `deleteEvent`) are validated with the contract validators, checked against cached permissions (presentation only; the server re-checks everything) and the visible revision, written to the durable queue, applied optimistically and sent in order. Online: the server's answer. Offline or after a transient failure: the optimistic event, replayed later with the same operation ID. The server keeps a per-user idempotency log, so a retry after a lost response never applies twice.
 
-**Conflicts** are never resolved silently. A revision mismatch on the server (or an online write against a stale cache) produces a `ConflictRecord` in `SyncState.conflicts` (an online caller also gets the `conflict` error with `current`). Later queued edits to the same event fold into the record's `local` intent. Resolve with `resolveConflict(operationId, { choose: 'local' } | { choose: 'remote' } | { merged: patch })`; local and merged are written against the remote revision you were shown, so if the remote changed again you get a new conflict.
+**Conflicts** are never resolved silently. Resolve with `resolveConflict(operationId, { choose: 'local' } | { choose: 'remote' } | { merged: patch })`; local and merged are written against the remote revision you were shown, so if it changed again you get a new conflict.
 
-**Rejected operations:** a queued write the server permanently refuses during background replay (for example permission lost, or a batch whose revisions changed) is removed from the queue, its optimistic effect disappears, and it is listed in `getRejectedOperations()` until dismissed. Batch conflicts are rejected whole (the rota stream should re-run compare and ask again).
+**Sign-out and revocation:** `auth.signOut()` revokes the token on the server (when reachable), then deletes it from secure storage and wipes the cache and queue. `membership_revoked` wipes the cache automatically and sets `authProblem`. An expired token (`invalid_token`) keeps queued writes until the same account signs in again; a different account on the device wipes the previous cache instead of replaying it.
 
-**Pull and notifications:** `sync()` replays the queue, then pulls from the stored cursor; `pullChanges(cursor)` exposes the raw feed. Deletes arrive as tombstones. `subscribe()` receives the visible versions of changed events (local and remote; `cursor` is `''` before the first pull). `onSyncState()` fires on status (`online` / `offline` / `syncing`), pending count, conflict and `lastSyncedAt` changes. With `realtime` (default on) the client pulls when the backend signals new changes; with `autoSyncOnReconnect` (default on) it replays and pulls when the transport comes back online.
+## Cache and queue
 
-**Sign-out and revocation:** `signOut()` revokes the token (best effort) and calls `clear()`, which deletes every key under the client's prefix and resets memory, including pending operations (show `pendingOperations` before signing out). If the server reports `membership_revoked`, the cache is wiped automatically (`clearOnRevocation`). An expired token (`invalid_token`) keeps the queue and reports `getLastError()` until the user signs in again.
-
-## Cache and queue design
-
-Keys (prefix `synclife.sync.v1:`):
-
-| Key | Contents |
-| --- | --- |
-| `meta` | user ID, household ID, change cursor, `lastSyncedAt`, last queue sequence number |
-| `session` | user ID, household ID, both members' display names and initials |
-| `calendars` | the household's three calendars |
-| `event:<id>` | last server-confirmed event; tombstones without `notes` and `location` |
-| `queue` | pending operations in order: operation ID, sequence, payload, attempts, enqueue time (informational only) |
-| `conflicts` | unresolved conflicts: your intended change and the server version |
-| `rejected` | operation ID, kind, event IDs and error only (no payloads) |
-
-Not cached: access or refresh tokens (they belong in `PlatformServices.secureStorage`), invite codes, other households' data, the server's operation log. The visible state is always recomputed as *server snapshot + queue*, so a crash at any point loses nothing and replays nothing twice. Everything loaded from the store is re-validated; unreadable entries are dropped and a full re-pull is forced. The store itself is not encrypted by this package: platform implementations should use OS-protected storage.
-
-## Security notes
-
-- The client never sends a user ID or role. The transport attaches the token; the server derives identity and household membership from it.
-- Client-side permission checks only make the UI responsive. The backend (and the RLS policies in `backend/`) enforce `AUTHZ_MATRIX`, cross-household isolation, strict payloads, revisions and server timestamps.
-- Queued operations are only sent after the cached identity has been confirmed with the server; a different account on the same device wipes the previous cache instead of replaying it.
-- Error messages never contain tokens or event content.
+Keys (prefix `synclife.sync.v1:`): `meta` (cursor, user and household IDs, last sync, queue sequence), `session` (names and initials), `calendars`, `event:<id>` (last confirmed version; tombstones without notes or location), `queue`, `conflicts` (with `base` when known), `rejected` (IDs, error code, message and reason only). Never cached: tokens, passwords, invite codes, other households' data. Everything loaded is re-validated; unreadable entries are dropped and a full re-pull is forced. The cache is not encrypted by this package: platform stores should use OS-protected storage.
 
 ## Tests
 
 From the repository root:
 
 ```sh
-node --import tsx --test "packages/sync/tests/**/*.test.ts"   # backend + client (in-process)
-node --import tsx --test backend/tests/rls.test.ts            # PostgreSQL RLS (needs local PostgreSQL)
+node --import tsx --test "packages/sync/tests/**/*.test.ts"                                    # core, in-process backend and client
+node --import tsx --disable-warning=ExperimentalWarning --test "backend/tests/server-*.test.ts" # real HTTP server (random port, temp SQLite)
+node --import tsx --test backend/tests/rls.test.ts                                             # PostgreSQL RLS (needs local PostgreSQL)
 ```
