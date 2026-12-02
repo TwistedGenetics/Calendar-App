@@ -247,3 +247,78 @@ All 60 synthetic runs were repeated at `31a3b2d`. Accuracy is identical to sprin
 - No real-photo testing.
 - pdf.js, pdf-lib and sharp are not approved dependencies.
 - Moving the OCR types into contracts is part of the v0.3 plan.
+
+# Sprint 4 (2 Dec 2026)
+
+The lead wrote this section from the agent's hand-back and the commits. Branch `feature/rota-import` went from `b8571da` to **`f280c03`**, merged into `integration` as `eaed12e`. Ten stream commits plus one merge of `integration` (contract v0.3.0). Apart from the merge, every file changed is under `packages/rota-import/` or `docs/rota-import/`, plus one proposal (`docs/contract-proposals/rota-004-leave-confirmation-and-undo-time.md`). The lead checked ownership.
+
+| SHA | Subject |
+| --- | --- |
+| 0f6f334 | Preprocessing as a generator with serialisable transforms (ISS-050) |
+| bdd5992 | Prepare images in a Web Worker with cancel (ISS-050) |
+| 911078a | Chrome long-task and cancel-latency test for worker preparation |
+| e6c544c | Adopt the contract v0.3 OCR boundary (types, failure reasons, confidence, MIME types, page) |
+| 45b1098 | `FieldEvidence.source` on every value |
+| 221b54b | `ShiftCodeDef.aliases` |
+| 2264278 | Leave that replaces work only on explicit confirmation; undo honours retention (v0.3, ADR-021) |
+| 6feb257 | Fall back to the main thread where no worker can run |
+| c88f58c | Docs: benchmark re-check and ISS-050 measurements |
+| f280c03 | Real-world acceptance harness and protocol (ISS-062) |
+
+## Tests
+
+**Lead re-run at `f280c03`:**
+- Command: `SYNCLIFE_REQUIRE_OCR_TOOLS=1 node --import tsx --test "packages/rota-import/tests/**/*.test.ts"`
+- Result: **131 passed, 0 failed, 2 skipped**. Both skips are the allowed `OCR-TOOLS-SKIP: missing pdfjs` (pdf.js is optional and not an approved dependency).
+
+**Benchmark.** All 60 synthetic runs were repeated at `6feb257`. Every run gives the same accuracy as sprint 3: the same exact entries, 0 wrong values and no colleague data leaked. Only timings changed (`BENCHMARK.md`). The worker and the main thread produce identical pixels (`tests/preparer.test.ts`).
+
+## Photo preparation off the UI thread (ISS-050)
+
+- **Generator pipeline.** Preprocessing yields between steps, and each yield is a checkpoint for the deadline, a cancel or a pause. The map from output to source pixels is plain data, so it can cross a worker boundary.
+- **Worker.** The existing `rota-ocr-worker.js` also answers `prepare`, so there is no new file and the CSP is unchanged. It decodes with `createImageBitmap`/`OffscreenCanvas`, checks the budgets, straightens and cleans the image, then transfers the result buffer back. Calling `abort()` terminates the worker.
+- **Fallback.** If a worker cannot be created, or fails before it ever answers, `createBrowserImagePreparer` decodes on a canvas and prepares in short steps on the main thread. If the worker crashes after it has worked, the error is `engine_failed`, not `cancelled`.
+- **Measured in Chrome**, on a 12 MP phone-sized photo read end to end with the WebAssembly engine:
+  - On the main thread: 7 to 9 long tasks per photo, the longest 1.1 to 3.1 s.
+  - In the worker: no long task at all.
+  - Cancel in the worker: answered 0 ms after `abort()`.
+  - Cancel on the fallback: waits for the current step, 214 to 523 ms (ISS-066).
+- **UI side.** Wiring `createBrowserImagePreparer` into the app is part of Stream A's follow-up.
+
+## Contract v0.3 adoption
+
+- **OCR boundary.** The OCR types come from `@synclife/contracts`; the package's copies are deleted and re-exported.
+- **Failures.** Every OCR failure carries an `OcrFailureReason`. The image budgets were renamed to `unreadable_image` and `timeout`.
+- **Confidence.** When an engine has `reportsConfidence: false`, its placeholder confidence never raises the low-confidence flag; parsing evidence still can.
+- **File types.** A type in `acceptsMimeTypes` that the engine decodes itself, such as HEIC, goes to it unchanged after size and container checks.
+- **`DraftBatch.page`** records the page size and kind.
+- **`FieldEvidence.source`** is one of:
+  - `printed`: read from the rota;
+  - `template`: from the user's template;
+  - `inferred`: worked out by the parser;
+  - `user`: the user's answer.
+
+  Learning now reads this instead of note wording.
+- **Aliases.** Each code can have up to 10 aliases, 1 to 12 characters, unique, and never equal to a code after trimming and upper-casing. Cells match through an alias but keep the canonical code. Learning suggests adding an alias instead of creating a duplicate code.
+
+## Leave and undo (rota-004)
+
+- **`RotaApprovalDecisions.leaveCoversWork`** lists the all-day leave drafts the user confirmed. It sets the v0.3 field on additions, updates and duplicates in the same atomic batch. It is never inferred: proposals that carry it are refused. Undo clears it exactly.
+- **Undo checks retention before writing.** An import older than `Session.retention.deletedEventDays` (default 30) fails with `not_found`/`restore_expired` before anything is written. The time comes from `meta.now`, then the adapter's `now` option, then the device clock. `undoAvailableUntil()` and `deletedEventDays()` are exposed for the UI.
+
+## Real-world acceptance harness (ISS-062)
+
+The harness is in `packages/rota-import/acceptance/` and the protocol in `docs/rota-import/ACCEPTANCE.md`.
+
+- **Local only.** The folder's own `.gitignore` ignores everything except the harness source, and the harness refuses to run on a folder git would commit.
+- **Ground truth.** The owner types it into a validated `truth.json`.
+- **Metrics per document:** exact, wrong, unresolved, missing and leaks.
+- **Output** is counts only. Details and recognised text appear only with a flag. `--delete-after` removes the photos once the run is done.
+- **CI** runs the harness on a synthetic set in the same format.
+- **Proposed pass criteria:** 0 wrong values, 0 leaks, every document read, and at least 85% exact. The 85% target is an owner decision.
+
+## Open
+
+- No real photos have been tested yet. That is the owner's run with the harness.
+- The main-thread fallback is not split into 50 ms tasks (ISS-066).
+- pdf.js, pdf-lib and sharp are still not approved dependencies (ISS-048).
