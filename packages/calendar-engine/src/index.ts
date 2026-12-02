@@ -10,7 +10,8 @@ import { validateEvent } from './validate';
 import { calculateWorkHours } from './workHours';
 
 export { calculateAvailability, calculateWorkHours, detectClashes, expandEvents, expandEventsDetailed, resolveLocalDateTime, validateEvent };
-export { GOOD_DAY_MINUTES, MAX_AVAILABILITY_DAYS } from './availability';
+export { GOOD_DAY_MINUTES, MAX_AVAILABILITY_DAYS, explainAbsences } from './availability';
+export type { AbsenceEffect } from './availability';
 export { MAX_OCCURRENCES_PER_SERIES } from './expand';
 export { LIMITS } from './validate';
 export { ABSENCE_KINDS, WORK_KINDS } from './kinds';
