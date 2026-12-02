@@ -231,11 +231,11 @@ async function createAccount(d, origin, { displayName, email, stay }) {
   await page.locator('form[aria-label="Create account"]').getByRole('button', { name: /Create/ }).click();
 }
 
-const secureStoreDump = (page) =>
+const secureStoreDump = (page, dbName = 'synclife-secure') =>
   page.evaluate(
-    () =>
+    (dbName) =>
       new Promise((resolve) => {
-        const open = indexedDB.open('synclife-secure');
+        const open = indexedDB.open(dbName);
         open.onerror = () => resolve({ error: String(open.error) });
         open.onupgradeneeded = () => {
           // The store did not exist: nothing persisted.
@@ -262,7 +262,15 @@ const secureStoreDump = (page) =>
           tx.oncomplete = () => resolve({ stores, entries });
         };
       }),
+    dbName,
   );
+/** Every IndexedDB database of the app's origin, with its entries. */
+async function allStores(page) {
+  const names = (await page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name))).filter(Boolean);
+  const out = {};
+  for (const n of names) out[n] = await secureStoreDump(page, n);
+  return out;
+}
 
 const jamie = await device('Jamie');
 const sam = await device('Sam');
@@ -381,7 +389,13 @@ try {
     for (const t of tokens) assert(!raw.includes(t), 'a token is stored in clear');
     assert(!/sl[tr]_|synthetic-password|jamie@example/.test(raw), 'clear text found in the secure store');
     const keys = dump.entries.map((e) => JSON.stringify(e.value)).filter((v) => v.includes('CryptoKey'));
-    assert(keys.length > 0 && keys.every((k) => !k.includes('extractable=true')), `keys are non-extractable: ${keys.join(' ')}`);
+    assert(keys.length > 0 && keys.every((k) => !/CryptoKey\((private|secret),extractable=true\)/.test(k)), `keys are non-extractable: ${keys.join(' ')}`);
+    const all = await allStores(jamie.page);
+    const keyDbs = Object.entries(all).filter(([n]) => n.startsWith('synclife-keys-'));
+    assert(keyDbs.length > 0 && keyDbs.some(([, d]) => d.entries.length > 0), `a device key is stored: ${Object.keys(all).join(', ')}`);
+    // Private and secret keys must be non-extractable (a public key is always extractable in WebCrypto).
+    for (const [n, d] of keyDbs) for (const e of d.entries) assert(!/CryptoKey\((private|secret),extractable=true\)/.test(JSON.stringify(e.value)), `${n}: extractable private key ${JSON.stringify(e.value)}`);
+    assert(keyDbs.some(([, d]) => d.entries.some((e) => /CryptoKey\(private,extractable=false\)/.test(JSON.stringify(e.value)))), `a non-extractable private key: ${JSON.stringify(keyDbs.map(([, d]) => d.entries.map((e) => e.value)))}`);
     const local = await jamie.page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }));
     assert(!/sl[tr]_/.test(local), 'no token in localStorage or sessionStorage');
   });
@@ -421,9 +435,13 @@ try {
   await check('signing out of server B wipes everything this device stored for it', async () => {
     await toConnectScreen(jamie.page);
     const dump = await secureStoreDump(jamie.page);
-    const persisted = (dump.entries ?? []).filter((e) => !/device-key|devicekey|wrapping|aes/i.test(e.key));
-    for (const t of [...(jamie.issued.get(serverOrigins[1]) ?? []), ...(jamie.issued.get(serverOrigins[0]) ?? [])]) assert(!(dump.entries ?? []).some((e) => e.raw.includes(t)), 'token left behind');
-    assert(persisted.length === 0, `stored entries left after sign-out: ${persisted.map((e) => `${e.store}/${e.key}`).join(', ')}`);
+    // Every IndexedDB database of the origin (secure store, device keys, sync caches per server) is empty.
+    const all = await allStores(jamie.page);
+    assert(Object.keys(all).length > 0, 'the app had created IndexedDB databases');
+    const left = Object.entries(all).flatMap(([n, d]) => (d.entries ?? []).map((e) => `${n}/${e.store}/${e.key}`));
+    assert(left.length === 0, `left on the device after sign-out: ${left.join(', ')}`);
+    const raw = JSON.stringify(all);
+    for (const t of [...(jamie.issued.get(serverOrigins[1]) ?? []), ...(jamie.issued.get(serverOrigins[0]) ?? [])]) assert(!raw.includes(t), 'token left behind');
     await jamie.page.reload();
     await jamie.page.getByRole('heading', { name: /Sign in/ }).first().waitFor({ timeout: 20_000 });
   });
