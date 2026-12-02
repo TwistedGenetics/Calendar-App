@@ -166,3 +166,84 @@ Written by the lead from the agent's hand-back (the agent's tool environment ref
 **Limitations:** accuracy is on synthetic rotas only; a blotted cell reads as blank and can only lead to a *possible* cancellation; sideways photos are only corrected by EXIF orientation; no handwriting; English only; invisible PDF text cannot be detected. `restore` assumes the server keeps notes and location on deleted events (Stream C's client cache drops them; ISS-031). Real rota photos stay off the cloud; Phase 4 gate still applies.
 
 **Lead integration (sprint 2):** rota-import now proposes rest/leave markers itself, so the UI's stopgap marker planner wrote them twice. Fixed in `3678021` (ADR-015). Contract proposal `rota-003`: move `OcrEngine` types into contracts (overlaps `platform-005`), add `DraftBatch.page`, add `ShiftCodeDef.aliases`.
+
+# Sprint 3 (2 Dec 2026)
+
+The lead wrote this section from the agent's hand-back. Branch `feature/rota-import` started at `70eda15`; its head is **`b8571da`**, merged into `integration` as `e9d4968`. 33 files changed, all within the stream's own paths (ownership checked by the lead).
+
+| SHA | Subject |
+| --- | --- |
+| 82ef57d | No build-machine paths; tools come from options or env only (ISS-036) |
+| 4f6d1ba | Mandatory OCR tools mode for CI (ISS-037) |
+| ec3ffb7 | Undo restores every event field exactly (SL-DATA-001, ISS-031) |
+| e2b372d | Budgets for untrusted images in the in-app path |
+| 31a3b2d | Lazily loaded browser OCR engine factory for the shells (ISS-028) |
+| ec77cf3 | Docs: benchmark re-run, budgets, browser factory, CI test mode |
+| b8571da | Docs: the real summary line from the required-mode run |
+
+## Tests
+
+**Lead re-run at `b8571da`:**
+- Command: `SYNCLIFE_REQUIRE_OCR_TOOLS=1 node --import tsx --test "packages/rota-import/tests/**/*.test.ts"`
+- Result: **112 passed, 0 failed, 2 skipped**. Both skips are `OCR-TOOLS-SKIP: missing pdfjs`; pdf.js is optional and not an approved dependency.
+
+**Agent results:**
+- With `SYNCLIFE_NPM_TOOLS` set, 114/114 pass.
+- With Tesseract and Chrome pointed at missing paths, required mode fails 7 tests, each marked `OCR-TOOLS-MISSING`.
+
+**On integration, lead, local:** `npm test` in required mode gives 625 tests: 623 pass, 0 fail, 2 allowed skips. This is after the one-line UI test change below.
+
+## SL-DATA-001: undo
+
+**Removed events.** Undo sends `restore(id, R)` followed by `update(id, fullContentPatch(original), R+1)`, in one atomic batch.
+- The patch sets every client field: title, kind, zone, timing with its dates, location, notes, breakMinutes, shiftCode, recurrence, recurrenceOf and source.
+- It sets `null` for clearable fields the original lacked.
+- It makes no assumption about what a tombstone keeps.
+
+**What the server must guarantee:**
+- `restore` keeps the id, calendar, household, creator and creation time.
+- Two operations on the same event in one batch are applied in order.
+- `applyBatch` returns `offline` without applying anything.
+- Retrying an `operationId` replays its earlier result.
+
+**Updated events.** Undo writes the original values, plus `null` for fields the update added. When a marker had become a shift, it also writes the full original timing.
+
+**Pre-check.** Undo replays the inverse in order and lists every conflict at once.
+
+**Tests:**
+- Every field comes back, with both full and slim tombstones.
+- Offline undo and approve write nothing.
+- An edited, re-deleted or externally restored event blocks the whole undo.
+- 12 seeded random calendars round-trip exactly.
+
+**Integration note.** The UI controller test now expects one extra inverse operation per removed event (`8e7566e`).
+
+## Untrusted image budgets
+
+- **Defaults:** 50 MP and 20,000 px per side by header, 16 MP decoded, 15 s to decode, 30 s to decode and prepare.
+- **Typed errors:** `invalid` with reason `image_too_large`, `image_too_small`, `image_unreadable` or `image_timeout`.
+- **Order of checks:** the header is checked (PNG, JPEG, WebP and TIFF) before any decoding.
+- **In-browser behaviour:** the canvas decoder lets the browser shrink oversized photos before any pixel reaches JavaScript.
+- **Tested in Chrome:** a 900 MP header is refused without decoding; a 24 MP image comes back as 4 MP; a 1 ms budget times out.
+
+## Browser engine factory (ISS-028)
+
+`createBrowserOcrEngine({ assetBase, fetchBytes })`, also available as `@synclife/rota-import/browser`, loads nothing until the first photo.
+- Assets are same-origin only and SHA-256 pinned, as before.
+- `createTesseractWorkerEngine`, `bundle-worker.ts` and `VENDORED_TESSERACT` are unchanged.
+- The package version is now 0.3.0.
+
+## Benchmark
+
+All 60 synthetic runs were repeated at `31a3b2d`. Accuracy is identical to sprint 2 in every run, with 0 wrong values and no colleague data leaked. Only timings changed (`BENCHMARK.md`).
+
+## For other streams
+
+- **UI photo accuracy (sent to Stream A).** The UI adapter has no image decoder, so photos skip preprocessing: 11/231 exact entries without it against 210/231 with it. `imageDecoder: 'auto'` or `createCanvasImageDecoder()` fixes this.
+- **Preprocessing runs on the calling thread** (ISS-050).
+
+## Open
+
+- No real-photo testing.
+- pdf.js, pdf-lib and sharp are not approved dependencies.
+- Moving the OCR types into contracts is part of the v0.3 plan.
