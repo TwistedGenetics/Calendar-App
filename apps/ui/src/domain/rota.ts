@@ -15,8 +15,12 @@
 // `planRestMarkers` only adds what a proposal does not cover (a v0.1 batch, or an
 // older adapter), so the same marker is never written twice; with today's package it
 // plans nothing. A rest day the user keeps a shift on is excluded (approvalDecisions).
+//
+// All-day leave (rota-004): the owner may confirm, row by row, that a leave day replaces
+// their shifts (event field `leaveCoversWork`). Off by default and never inferred; it goes
+// into the same atomic batch through RotaApprovalDecisions.leaveCoversWork. Leave the
+// calendar already marks so is shown as such (the import never clears it).
 import type {
-  ApprovalDecisions,
   BatchOperation,
   CalendarEvent,
   DraftBatch,
@@ -27,6 +31,7 @@ import type {
   LocalDate,
   RotaTemplate,
 } from '@synclife/contracts';
+import type { RotaApprovalDecisions } from '@synclife/rota-import';
 import { parseDateKey } from './dates';
 import { addLocalDays } from './zoned';
 
@@ -72,6 +77,12 @@ export interface ReviewRow extends RotaRow {
   cancellations: CalendarEvent[];
   /** Existing rest/leave markers this entry replaces. */
   replacesMarkers: CalendarEvent[];
+  /**
+   * rota-004, all-day leave this import writes: does it replace the owner's shifts that day?
+   * The owner's choice (false by default); 'already' when the calendar's leave says so; null
+   * for every other row.
+   */
+  coversWork: boolean | 'already' | null;
 }
 
 export interface RowChoices {
@@ -79,9 +90,26 @@ export interface RowChoices {
   excluded: Set<string>;
   /** Keep / remove answers for possible cancellations, by draft ID. */
   decisions: Map<string, 'keep' | 'remove'>;
+  /** rota-004: draft IDs of leave the owner confirmed replaces their shifts that day. */
+  coversWork?: Set<string>;
 }
 
-export const emptyChoices = (): RowChoices => ({ excluded: new Set(), decisions: new Map() });
+export const emptyChoices = (): RowChoices => ({ excluded: new Set(), decisions: new Map(), coversWork: new Set() });
+
+const isAllDayLeave = (e: { kind: string; timing: string }) => e.kind === 'leave' && e.timing === 'all-day';
+
+/**
+ * All-day leave the import writes, as rota-import's approve() accepts it in leaveCoversWork
+ * (additions, updates and duplicates of all-day leave), by draft ID: true when the calendar's
+ * leave already replaces work.
+ */
+export function leaveDecisionRows(proposal: ImportProposal): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  for (const a of proposal.additions) if (isAllDayLeave(a.draft)) out.set(a.draftId, false);
+  for (const u of proposal.updates) if (isAllDayLeave(u.proposed.draft)) out.set(u.proposed.draftId, u.existing.leaveCoversWork === true);
+  for (const x of proposal.duplicates) if (isAllDayLeave(x.existing)) out.set(x.draftId, x.existing.leaveCoversWork === true);
+  return out;
+}
 
 export const CONFIDENCE_LABEL: Record<Confidence, string> = {
   high: 'High confidence',
@@ -154,6 +182,7 @@ export function reviewRows(batch: DraftBatch, proposal: ImportProposal, existing
   const updated = new Set(proposal.updates.map((u) => u.proposed.draftId));
   const duplicate = new Set(proposal.duplicates.map((d) => d.draftId));
   const unresolved = new Set(proposal.unresolvedDraftIds);
+  const leave = leaveDecisionRows(proposal);
   const cancellationsOn = (date: LocalDate | null) => (date ? proposal.possibleCancellations.filter((c) => localDate(c.existing) === date).map((c) => c.existing) : []);
   return batch.shifts.map((s, column) => {
     const date = s.date.value;
@@ -197,7 +226,8 @@ export function reviewRows(batch: DraftBatch, proposal: ImportProposal, existing
       status = replacesMarkers.length || (unresolved.has(s.draftId) && hasShift) ? 'changed' : 'new';
       if (!added.has(s.draftId) && !unresolved.has(s.draftId)) replacesMarkers = [];
     }
-    const review: ReviewRow = { ...row, status, issues: [], cancellations, replacesMarkers };
+    const coversWork = !leave.has(s.draftId) ? null : leave.get(s.draftId) ? ('already' as const) : !!choices.coversWork?.has(s.draftId);
+    const review: ReviewRow = { ...row, status, issues: [], cancellations, replacesMarkers, coversWork };
     review.issues = rowIssues(review, unresolved.has(s.draftId), s, proposal);
     return review;
   });
@@ -232,14 +262,17 @@ export function uncertainTime(row: RotaRow): number | null {
   return field ? (field.percent ?? 0) : null;
 }
 
-/** The user's explicit decisions in the contract's terms. */
-export function approvalDecisions(rows: ReviewRow[], proposal: ImportProposal): ApprovalDecisions {
+/** The user's explicit decisions in the contract's terms (plus rota-004's leaveCoversWork). */
+export function approvalDecisions(rows: ReviewRow[], proposal: ImportProposal): RotaApprovalDecisions {
   const listed = new Set([...proposal.additions.map((a) => a.draftId), ...proposal.updates.map((u) => u.proposed.draftId), ...proposal.duplicates.map((d) => d.draftId), ...proposal.unresolvedDraftIds]);
   // An OFF entry over an existing shift the user keeps writes no rest-day marker.
   const keptOverShift = (r: ReviewRow) => r.include && r.kind === 'off' && r.status === 'cancelled' && r.decision !== 'remove';
+  // Only leave the owner confirmed here; absent means "not written" (an earlier confirmation stays).
+  const covers = rows.filter((r) => r.include && r.coversWork === true).map((r) => r.id);
   return {
     excluded: rows.filter((r) => (!r.include || keptOverShift(r)) && listed.has(r.id)).map((r) => r.id),
     removeCancelled: rows.filter((r) => r.include && r.status === 'cancelled' && r.decision === 'remove').flatMap((r) => r.cancellations.map((e) => e.id)),
+    ...(covers.length ? { leaveCoversWork: covers } : {}),
   };
 }
 
@@ -301,6 +334,10 @@ export interface ImportCounts {
   duplicates: number;
   /** Rows that write nothing (duplicates, excluded, kept or not yet answered). */
   skipped: number;
+  /** rota-004: leave days the owner confirmed replace their shifts. */
+  coversWork: number;
+  /** Of those, leave already in the calendar: only the confirmation is written (counted in `changed`). */
+  coversWorkOnly: number;
 }
 
 /** What approving would write, from the proposal and the user's choices (markers: one per included rest day). */
@@ -313,9 +350,13 @@ export function importCounts(rows: ReviewRow[], proposal: ImportProposal): Impor
   const restDays = inc.filter((r) => r.status === 'off').length;
   const changed = inc.filter((r) => r.status === 'changed' && (addedIds.has(r.id) || updatedIds.has(r.id))).length;
   const removed = inc.filter((r) => r.status === 'cancelled' && r.decision === 'remove').length;
-  const duplicates = inc.filter((r) => r.status === 'duplicate').length;
+  const coversWork = inc.filter((r) => r.coversWork === true).length;
+  // Confirming leave already in the calendar changes that event (one field), so it is not "unchanged".
+  const coversWorkOnly = inc.filter((r) => r.coversWork === true && r.status === 'duplicate').length;
+  const duplicates = inc.filter((r) => r.status === 'duplicate').length - coversWorkOnly;
   const added = addedShifts + leave + restDays;
-  return { added, addedShifts, leave, restDays, changed, removed, duplicates, skipped: rows.length - added - changed - removed };
+  const changedAll = changed + coversWorkOnly;
+  return { added, addedShifts, leave, restDays, changed: changedAll, removed, duplicates, skipped: rows.length - added - changedAll - removed, coversWork, coversWorkOnly };
 }
 
 /** Plain-language summary under the review list. */
@@ -325,8 +366,12 @@ export function summaryText(counts: ImportCounts): string {
   if (counts.addedShifts) parts.push(`add ${plural(counts.addedShifts, 'shift')}`);
   if (counts.restDays) parts.push(`mark ${plural(counts.restDays, 'rest day')}`);
   if (counts.leave) parts.push(`add ${plural(counts.leave, 'leave day')}`);
-  if (counts.changed) parts.push(`change ${plural(counts.changed, 'shift')}`);
+  const shiftsChanged = counts.changed - (counts.coversWorkOnly ?? 0);
+  if (shiftsChanged) parts.push(`change ${plural(shiftsChanged, 'shift')}`);
   if (counts.removed) parts.push(`remove ${plural(counts.removed, 'shift')}`);
-  const lead = parts.length ? `This will ${parts.join(', ')}.` : 'Nothing will change.';
-  return counts.duplicates ? `${lead} ${plural(counts.duplicates, 'shift is', 'shifts are')} already in your calendar.` : lead;
+  const sentences = parts.length ? [`This will ${parts.join(', ')}.`] : [];
+  if (counts.coversWork) sentences.push(`${plural(counts.coversWork, 'leave day')} will replace your shifts.`);
+  if (!sentences.length) sentences.push('Nothing will change.');
+  if (counts.duplicates) sentences.push(`${plural(counts.duplicates, 'shift is', 'shifts are')} already in your calendar.`);
+  return sentences.join(' ');
 }

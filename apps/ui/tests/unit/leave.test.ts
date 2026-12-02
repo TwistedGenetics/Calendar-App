@@ -11,6 +11,9 @@ import { sequentialUuids } from '../../src/domain/ids';
 import { describeReason, type TogetherSource } from '../../src/domain/together';
 import { demoHouseholdIndex } from '../../src/model/household';
 import type { EditorValues } from '../../src/model/mapping';
+import { approvalDecisions, importCounts, planRestMarkers, reviewRows } from '../../src/domain/rota';
+import { sampleRota } from '../../src/data/sampleRota';
+import { templateFor } from '../../src/services/rota';
 import { createHarness } from './harness';
 
 const uuid = sequentialUuids('8100');
@@ -54,4 +57,27 @@ test('ISS-049: an office day cut short by leave is worded from the window, not t
   const before = { start: '2026-12-16T06:30:00Z', end: '2026-12-16T16:30:00Z', minutes: 600, startReason: { code: 'wake-start', at: '06:30' }, endReason: starts } as FreeWindow;
   assert.equal(describeReason(starts, before, source), 'Jamie’s Office starts 17:00 after Annual leave (−30 min travel)');
   void NOW;
+});
+
+test('rota-004: leave confirmed in the rota review is written in the import’s one batch, and undo takes it away again', async () => {
+  const h = await createHarness({ user: 'sam' });
+  const template = templateFor(IDS.sam, 'Sam', 'Europe/London');
+  const sample = sampleRota(NOW, 'second', 'Sam');
+  const read = await h.controller.rota.extract({ kind: 'ocr', name: 'sample', document: sample.document }, template, { calendarId: IDS.samWork, now: '2026-12-01T10:30:00Z' });
+  assert.ok(read.ok);
+  const batch = read.value;
+  const events = Object.values(h.state.records).filter((e) => !e.deletedAt);
+  const proposal = h.controller.rota.compare(batch, events);
+  const al = batch.shifts.find((s) => s.code.value === 'AL')!.draftId;
+  const excluded = new Set([5, 8, 13].map((i) => batch.shifts[i]!.draftId));
+  const rows = reviewRows(batch, proposal, events, { excluded, decisions: new Map(), coversWork: new Set([al]) });
+  const decisions = approvalDecisions(rows, proposal);
+  assert.deepEqual(decisions.leaveCoversWork, [al]);
+  const r = await h.commands.importRota({ batch, proposal, decisions, markers: planRestMarkers(batch, rows, template, uuid, proposal), counts: importCounts(rows, proposal), calendarId: 'sam-work', coverageUntil: batch.dateRange!.end });
+  assert.ok(r.ok);
+  const leave = Object.values(h.state.records).find((e) => e.source?.importBatchId === batch.batchId && e.kind === 'leave')!;
+  assert.deepEqual([leave.timing, h.backend().inspect.event(leave.id)!.leaveCoversWork], ['all-day', true], 'on the server, from the same batch');
+  assert.equal(Object.values(h.state.records).filter((e) => e.source?.importBatchId === batch.batchId && e.leaveCoversWork).length, 1, 'only the confirmed day');
+  await h.commands.undoImport(batch.batchId);
+  assert.ok(h.backend().inspect.event(leave.id)!.deletedAt, 'undone with the import');
 });

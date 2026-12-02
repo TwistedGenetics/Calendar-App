@@ -13,7 +13,7 @@ import { approvalDecisions, importCounts, planRestMarkers, reviewRows } from '..
 import { sampleRota } from '../../src/data/sampleRota';
 import { templateFor } from '../../src/services/rota';
 import { createDemoConnection, type DemoConnection } from '../../src/services/demoConnection';
-import { entryName, importUndoExpired, undoConflicts, undoConflictText, undoDifferences, undoDifferenceText, undoWaitingText } from '../../src/model/importUndo';
+import { entryName, importUndoExpired, importUndoExpiredText, importUndoUntil, importUndoUntilText, undoConflicts, undoConflictText, undoDifferences, undoDifferenceText, undoWaitingText } from '../../src/model/importUndo';
 import { buildHouseholdIndex } from '../../src/model/household';
 import type { UiRepository } from '../../src/services/repositoryV2';
 import { toInstant } from '../../src/domain/zoned';
@@ -391,9 +391,9 @@ test('ADR-021: undo of an import older than the retention period is unavailable,
   const h = await createHarness({ user: 'sam', createConnection: withRetention(30, () => purged), clock: () => clock });
   const { batch, request } = await samImport(h);
   assert.ok((await h.commands.importRota(request)).ok);
-  assert.equal(importUndoExpired(h.state.imports[0]!.at, NOW, 30), false);
+  assert.equal(importUndoExpired(h.state.imports[0]!, NOW, 30), false);
   clock = new Date(NOW.getTime() + 31 * 86_400_000);
-  assert.equal(importUndoExpired(h.state.imports[0]!.at, clock, 30), true);
+  assert.equal(importUndoExpired(h.state.imports[0]!, clock, 30), true);
   await h.commands.undoImport(batch.batchId);
   assert.equal(h.state.imports[0]!.undone, false);
   assert.deepEqual([h.state.toast?.tone, h.state.toast?.message], ['error', 'Undo isn’t available: deleted entries are kept for 30 days, and this import is older than that.']);
@@ -403,7 +403,16 @@ test('ADR-021: undo of an import older than the retention period is unavailable,
   await h.commands.undoImport(batch.batchId);
   assert.equal(h.state.imports[0]!.undone, false);
   assert.equal(h.state.toast?.message, 'Nothing was undone: this import removed entries that are no longer kept (deleted entries are kept for 30 days).');
-  assert.equal(importUndoExpired(NOW, new Date(NOW.getTime() + 400 * 86_400_000), null), false, 'unknown retention never blocks undo on this device');
+  // rota-import's undoAvailableUntil() decides (the rule undo() applies): without a session retention, its 30-day default.
+  const receipt = { receipt: { approvedAt: toInstant(NOW) } };
+  assert.deepEqual(importUndoUntil(receipt, 30), new Date(NOW.getTime() + 30 * 86_400_000));
+  assert.deepEqual(importUndoUntil(receipt, null), new Date(NOW.getTime() + 30 * 86_400_000), 'unknown retention: the adapter’s default');
+  assert.deepEqual(importUndoUntil(receipt, 90), new Date(NOW.getTime() + 90 * 86_400_000));
+  assert.equal(importUndoExpired(receipt, new Date(NOW.getTime() + 30 * 86_400_000), null), false, 'available up to the instant itself');
+  assert.equal(importUndoExpired(receipt, new Date(NOW.getTime() + 30 * 86_400_000 + 1000), null), true);
+  assert.equal(importUndoUntilText(receipt, NOW, 30), 'The whole import is one batch, so you can undo it in one step until 10:30 on Thursday 31 December.');
+  assert.equal(importUndoUntilText(receipt, NOW, 60), 'The whole import is one batch, so you can undo it in one step until 10:30 on Saturday, 30 January 2027.');
+  assert.equal(importUndoExpiredText(null), 'Undo isn’t available: deleted entries are kept for 30 days, and this import is older than that.');
 });
 
 test('ADR-021: the retention check runs on the app’s clock: a device clock a year ahead does not expire a fresh import', async (t) => {

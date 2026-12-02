@@ -8,7 +8,6 @@
 import { err, ok } from '@synclife/contracts';
 import type {
   AccountInfo,
-  ApprovalDecisions,
   BatchOperation,
   BatchResult,
   CalendarEvent,
@@ -29,7 +28,7 @@ import type {
 } from '@synclife/contracts';
 import { randomUuid } from '../domain/ids';
 import { markerOperations, type ImportCounts, type MarkerPlan } from '../domain/rota';
-import type { ImageDecoder, ImagePreparer, RotaImportAdapter } from '@synclife/rota-import';
+import type { ImageDecoder, ImagePreparer, RotaApprovalDecisions, RotaImportAdapter } from '@synclife/rota-import';
 import { createUiRotaAdapter, platformImageDecoder, platformImagePreparer } from '../services/rota';
 import { createRotaReader, type RotaReader } from '../services/rotaReader';
 import type { CalendarId, UserId } from '../domain/types';
@@ -51,7 +50,8 @@ export type SaveOutcome =
 export interface ImportRequest {
   batch: DraftBatch;
   proposal: ImportProposal;
-  decisions: ApprovalDecisions;
+  /** rota-import's decisions: the contract's plus rota-004 leaveCoversWork. */
+  decisions: RotaApprovalDecisions;
   /** Rest-day markers added to the same atomic batch (domain/rota.ts, ui-004). */
   markers: MarkerPlan;
   counts: ImportCounts;
@@ -608,7 +608,7 @@ export function createController(deps: ControllerDeps): Controller {
     const repo = requireRepo();
     const batch = getState().imports.find((b) => b.id === id);
     if (!repo || !batch || batch.undone || undoing.has(id)) return;
-    if (importUndoExpired(batch.at, now(), getState().retentionDays)) {
+    if (importUndoExpired(batch, now(), getState().retentionDays)) {
       dispatch({ type: 'importUndoCleared', id });
       return dispatch({ type: 'toast', message: importUndoExpiredText(getState().retentionDays), tone: 'error' });
     }

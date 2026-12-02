@@ -7,7 +7,8 @@
 //  * undoWaitingText: undo asked for while offline waits and shows as pending.
 // Messages name entries by their title and day only (never notes or other content).
 import type { CalendarEvent, ContractError, EventDraft, ImportReceipt } from '@synclife/contracts';
-import { formatShortDate, parseDateKey } from '../domain/dates';
+import { deletedEventDays, undoAvailableUntil } from '@synclife/rota-import';
+import { formatFullDate, formatFullDateYear, formatShortDate, formatTime, parseDateKey } from '../domain/dates';
 import type { HouseholdIndex } from './household';
 
 /** Fields that make up what the user sees of an event (identity, revision and timestamps excluded). */
@@ -130,18 +131,35 @@ export function undoWaitingText(unreachableHost: string | null): string {
 
 // ---------------------------------------------------------------- retention (ADR-021)
 
-const DAY_MS = 86_400_000;
+/**
+ * When undo of this import stops being available (ADR-021): rota-import's undoAvailableUntil(),
+ * the same rule its undo() checks, so the UI offers undo exactly as long as undo() accepts it.
+ * The session's retention, or rota-import's default (30 days) when the session has none.
+ */
+export function importUndoUntil(batch: { receipt: Pick<ImportReceipt, 'approvedAt'> }, retentionDays: number | null): Date | null {
+  const until = undoAvailableUntil(batch.receipt, retentionDays === null ? null : { retention: { deletedEventDays: retentionDays } });
+  return until === null ? null : new Date(until);
+}
 
 /** Undo of an import needs every entry it removed; after the retention period those are purged. */
-export function importUndoExpired(at: Date, now: Date, retentionDays: number | null): boolean {
-  return retentionDays !== null && now.getTime() - at.getTime() > retentionDays * DAY_MS;
+export function importUndoExpired(batch: { receipt: Pick<ImportReceipt, 'approvedAt'> }, now: Date, retentionDays: number | null): boolean {
+  const until = importUndoUntil(batch, retentionDays);
+  return until !== null && now.getTime() > until.getTime();
+}
+
+/** The done card's undo line: until when the import can be undone. */
+export function importUndoUntilText(batch: { receipt: Pick<ImportReceipt, 'approvedAt'> }, now: Date, retentionDays: number | null): string {
+  const until = importUndoUntil(batch, retentionDays);
+  if (!until) return 'The whole import is one batch, so you can undo it in one step.';
+  const day = until.getFullYear() === now.getFullYear() ? formatFullDate(until) : formatFullDateYear(until);
+  return `The whole import is one batch, so you can undo it in one step until ${formatTime(until)} on ${day}.`;
 }
 
 const keptFor = (days: number | null) => (days === null ? 'are only kept for a limited time' : `are kept for ${days} day${days === 1 ? '' : 's'}`);
 
-/** Why "Undo import" is not offered (Rota Import, Recent imports). */
+/** Why "Undo import" is not offered (Rota Import, Recent imports); the period undo() applies. */
 export function importUndoExpiredText(retentionDays: number | null): string {
-  return `Undo isn’t available: deleted entries ${keptFor(retentionDays)}, and this import is older than that.`;
+  return `Undo isn’t available: deleted entries ${keptFor(deletedEventDays(retentionDays === null ? null : { retention: { deletedEventDays: retentionDays } }))}, and this import is older than that.`;
 }
 
 /** restoreEvent refused with reason restore_expired. */

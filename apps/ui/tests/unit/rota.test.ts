@@ -206,3 +206,47 @@ test('v0.3 FieldEvidence.source decides whether a time came from the template; t
   assert.equal(view(adapter, tweak('template')).rows[0]!.start.confidence, 'high');
   assert.equal(view(adapter, tweak('printed')).rows[0]!.start.confidence, 'medium');
 });
+
+// ---------------------------------------------------------------- rota-004: leave that replaces work
+
+test('rota-004: all-day leave asks whether it replaces the shifts that day, No by default; only an explicit Yes reaches approve()', async () => {
+  const { adapter, batch } = await read('sam');
+  const { rows, proposal } = view(adapter, batch);
+  const al = rows.find((r) => r.status === 'leave')!;
+  assert.equal(al.code.value, 'AL');
+  assert.deepEqual(rows.map((r) => r.coversWork).filter((c) => c !== null), [false], 'offered on the one all-day leave row only, off by default');
+  assert.ok(!('leaveCoversWork' in approvalDecisions(rows, proposal)), 'nothing is written unless the owner says so');
+
+  const yes = view(adapter, batch, { ...emptyChoices(), coversWork: new Set([al.id]) });
+  assert.equal(yes.rows.find((r) => r.id === al.id)!.coversWork, true);
+  assert.deepEqual(approvalDecisions(yes.rows, yes.proposal).leaveCoversWork, [al.id]);
+  const counts = importCounts(yes.rows, yes.proposal);
+  assert.deepEqual([counts.coversWork, counts.coversWorkOnly], [1, 0]);
+  assert.match(summaryText(counts), /add 1 leave day.*\. 1 leave day will replace your shifts\./);
+
+  // Leaving the day out of the import drops the confirmation with it.
+  const out = view(adapter, batch, { ...emptyChoices(), excluded: new Set([al.id]), coversWork: new Set([al.id]) });
+  assert.ok(!('leaveCoversWork' in approvalDecisions(out.rows, out.proposal)));
+});
+
+test('rota-004: leave already in the calendar: confirming writes only that (a change, not "unchanged"); an earlier confirmation is shown and never cleared', async () => {
+  const { adapter, batch } = await read('sam');
+  const first = view(adapter, batch);
+  const al = first.proposal.additions.find((a) => a.draft.kind === 'leave')!.draft;
+  const stored = (extra: Partial<CalendarEvent>): CalendarEvent =>
+    ({ ...al, id: 'f0000000-0000-4000-8000-000000000001', householdId: IDS.household, revision: 1, createdBy: IDS.sam, updatedBy: IDS.sam, createdAt: at, updatedAt: at, ...extra }) as CalendarEvent;
+
+  const plain = view(adapter, batch, emptyChoices(), [...existing, stored({})]);
+  const dup = plain.rows.find((r) => r.code.value === 'AL')!;
+  assert.deepEqual([dup.status, dup.coversWork], ['duplicate', false]);
+  const before = importCounts(plain.rows, plain.proposal);
+  const yes = view(adapter, batch, { ...emptyChoices(), coversWork: new Set([dup.id]) }, [...existing, stored({})]);
+  const after = importCounts(yes.rows, yes.proposal);
+  assert.deepEqual([after.changed - before.changed, before.duplicates - after.duplicates, after.coversWorkOnly], [1, 1, 1], 'counted as a change');
+  assert.deepEqual(approvalDecisions(yes.rows, yes.proposal).leaveCoversWork, [dup.id]);
+  assert.ok(summaryText(after).includes('1 leave day will replace your shifts.'));
+
+  const confirmed = view(adapter, batch, { ...emptyChoices(), coversWork: new Set([dup.id]) }, [...existing, stored({ leaveCoversWork: true })]);
+  assert.equal(confirmed.rows.find((r) => r.id === dup.id)!.coversWork, 'already');
+  assert.ok(!('leaveCoversWork' in approvalDecisions(confirmed.rows, confirmed.proposal)), 'nothing to write');
+});

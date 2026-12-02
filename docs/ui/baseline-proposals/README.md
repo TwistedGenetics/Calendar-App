@@ -1,8 +1,8 @@
-# Baseline proposals (Stream A, sprint 4)
+# Baseline proposals (Stream A, sprint 4 and follow-up)
 
 Proposed additions to `docs/design/approved/` (lead-owned), rendered by `node apps/ui/scripts/e2e.mjs` under the baseline's conditions: Chrome for Testing 158.0.8127.88, fonts-inter 4.0, clock frozen at Tue 1 Dec 2026 10:30 Europe/London, desktop 1440 x 900 @1x, strict CSP.
 
-**All are new screen states, not changes to approved screens.** The 60 approved screens still match (`visual.mjs --strict`: 60 match; these seven are the only proposals). Every one uses existing components only, and each passes the new accessibility audits (names, landmarks and headings, reduced motion, AA contrast).
+**All are new screen states, not changes to approved screens.** The 60 approved screens still match (`visual.mjs --strict`: 60 match; these nine are the only proposals). Every one uses existing components only, and each passes the new accessibility audits (names, landmarks and headings, reduced motion, AA contrast).
 
 | Screen | Source (e2e check) | Reason | SHA-256 |
 | --- | --- | --- | --- |
@@ -13,11 +13,15 @@ Proposed additions to `docs/design/approved/` (lead-owned), rendered by `node ap
 | `desktop-light-22-session-ended.png` | Same, Day | Same (Day). | `043390a0863ed1c866e40c77ebdaf4055fa45e70b6f7c9441ff6258c0bb2b157` |
 | `desktop-dark-23-editor-leave.png` | "[states dark] the editor offers Work or Leave…" | ISS-049 / ISS-060. New event on the user's own work calendar: "Type" Work / Leave (existing segmented control) and, for all-day leave only, the explicit "This leave replaces my shifts on these days" switch (off by default) with its hint. There is no approved editor screen; Family events look as before. | `5722e4a942ca441aa223b3f88a25021b351adb6460f6ed6147c45d70ad908436` |
 | `desktop-light-23-editor-leave.png` | Same, Day | Same (Day). | `a5933687c12e44b49e48d1a5de40427d3d7ffce9eb865becf835df16daa27fbd` |
+| `desktop-dark-24-rota-review-leave.png` | "[dark] review (as Sam): the leave day asks whether it replaces the shifts that day, No by default" (main build, Sam's sample rota) | rota-004 / ISS-060, follow-up item 5. On an all-day leave row the review asks "Does this leave replace your shifts that day?" with the review's existing Keep/Remove decision buttons, here No / Yes (No pressed by default; only Yes sends `leaveCoversWork` in the import's one batch). The approved `desktop-*-11-rota-review-blocked` is unchanged: the leave row (Thu 7 Jan) is below its viewport. | `c9665749aba5aac35257dd5b450f446e36d8666dd96b8628101fd1571f71b919` |
+| `desktop-light-24-rota-review-leave.png` | Same, Day | Same (Day). | `2bbd949005e6db46360d39b846fb2d5a59126d6b4bbecf76c1022c05370502ce` |
 
 Copy-only states without a screenshot (existing elements, not on any approved screen):
 - Restore conflict wording in the conflict panel ("You restored "X" on this device, but Sam deleted it again…").
 - Retention messages: toasts, and "too old to undo" in Recent imports.
 - An offline restore toast ("Restored "X" on this device. It syncs when you're back online.").
 - OCR messages "too small to read" and "isn't an image this device can read".
+- Rota review: "Your calendar already counts this leave as replacing your shifts that day." (leave already confirmed in the editor), and the summary sentence "1 leave day will replace your shifts."
+- Rota import done card: "…you can undo it in one step until 10:30 on Thursday 31 December." (from rota-import's `undoAvailableUntil()`).
 
 To promote: copy the PNGs into `docs/design/approved/`, add their `MANIFEST.json` entries (full SHA-256 above), record the revision (source and reason, ADR-017 as amended), then delete them here.

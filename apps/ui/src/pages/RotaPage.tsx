@@ -49,7 +49,7 @@ import { SHIFT_TEMPLATE, shiftDef } from '../data/demo';
 import { sampleRota, type SampleRota } from '../data/sampleRota';
 import { templateFor } from '../services/rota';
 import { READ_TIMEOUT_MS, readProblemText, type ReadPhase } from '../services/rotaReader';
-import { importUndoExpired, importUndoExpiredText } from '../model/importUndo';
+import { importUndoExpired, importUndoExpiredText, importUndoUntilText } from '../model/importUndo';
 import { randomUuid } from '../domain/ids';
 import { calVars, OwnerDot } from '../components/ui';
 import { MobileTopBar } from '../components/MobileBar';
@@ -339,6 +339,13 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
         return { ...c, excluded };
       }),
     decide: (id, decision) => setChoices((c) => ({ ...c, decisions: new Map(c.decisions).set(id, decision) })),
+    covers: (id, replaces) =>
+      setChoices((c) => {
+        const coversWork = new Set(c.coversWork);
+        if (replaces) coversWork.add(id);
+        else coversWork.delete(id);
+        return { ...c, coversWork };
+      }),
     code: (id, code) => revise(id, { code }),
     time: (row, field, text) => {
       const minutes = parseHHMM(text);
@@ -578,12 +585,14 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
             {state.privacy.deleteRotaImages ? 'The original image has been discarded from this device. ' : ''}
             {batch?.undoPending
               ? 'The import will be undone in one step when you’re back online. Until then its shifts stay in your calendar.'
-              : batch && !batch.undone && importUndoExpired(batch.at, state.now, state.retentionDays)
+              : batch && !batch.undone && importUndoExpired(batch, state.now, state.retentionDays)
                 ? importUndoExpiredText(state.retentionDays)
-                : 'The whole import is one batch, so you can undo it in one step.'}
+                : batch && !batch.undone
+                  ? importUndoUntilText(batch, state.now, state.retentionDays)
+                  : 'The whole import is one batch, so you can undo it in one step.'}
           </p>
           <div className="done-actions">
-            {!batch?.undone && !batch?.undoPending && !(batch && importUndoExpired(batch.at, state.now, state.retentionDays)) ? (
+            {!batch?.undone && !batch?.undoPending && !(batch && importUndoExpired(batch, state.now, state.retentionDays)) ? (
               <button type="button" className="btn" onClick={() => void commands.undoImport(result.batchId)}>
                 <LuUndo2 aria-hidden="true" />
                 Undo import
@@ -813,9 +822,9 @@ function ImportDetails({ destinationId }: { destinationId: CalendarId }) {
               <div key={b.id} className="recent-import">
                 <span>
                   {plural(b.addedCount, 'entry', 'entries')} · {state.calendars[b.calendarId].name}
-                  {b.undone ? ' · undone' : b.undoPending ? ' · undo waiting to sync' : importUndoExpired(b.at, state.now, state.retentionDays) ? ' · too old to undo' : ''}
+                  {b.undone ? ' · undone' : b.undoPending ? ' · undo waiting to sync' : importUndoExpired(b, state.now, state.retentionDays) ? ' · too old to undo' : ''}
                 </span>
-                {!b.undone && !b.undoPending && !importUndoExpired(b.at, state.now, state.retentionDays) ? (
+                {!b.undone && !b.undoPending && !importUndoExpired(b, state.now, state.retentionDays) ? (
                   <button type="button" className="btn btn-sm" onClick={() => void commands.undoImport(b.id)}>
                     <LuUndo2 aria-hidden="true" />
                     Undo
@@ -858,6 +867,8 @@ function SourceThumb({ source, image }: { source: Source | null; image: ReactNod
 interface RowHandlers {
   toggle(id: string): void;
   decide(id: string, decision: 'keep' | 'remove'): void;
+  /** rota-004: the owner's answer to "does this leave replace your shifts that day?". */
+  covers(id: string, replaces: boolean): void;
   /** Revises the code through rota-import reviseDraft (times follow the template). */
   code(id: string, code: string): void;
   time(row: RotaRow, field: 'start' | 'end', text: string): void;
@@ -1000,6 +1011,21 @@ function ReviewItem({ row, editing, focused, onFocusRow, handlers }: { row: Revi
           </button>
           <button type="button" aria-pressed={row.decision === 'remove'} onClick={() => handlers.decide(row.id, 'remove')}>
             Remove
+          </button>
+        </div>
+      ) : null}
+      {row.include && row.coversWork === 'already' ? (
+        <div className="rv-decision">
+          <span>Your calendar already counts this leave as replacing your shifts that day.</span>
+        </div>
+      ) : row.include && row.coversWork !== null ? (
+        <div className="rv-decision" role="group" aria-label={`Does the leave on ${when} replace your shifts?`}>
+          <span>Does this leave replace your shifts that day? Choose Yes only if you won’t work any shift then: Together Time counts the day as free. Otherwise your shifts there stay busy.</span>
+          <button type="button" aria-pressed={row.coversWork === false} onClick={() => handlers.covers(row.id, false)}>
+            No
+          </button>
+          <button type="button" aria-pressed={row.coversWork === true} onClick={() => handlers.covers(row.id, true)}>
+            Yes
           </button>
         </div>
       ) : null}

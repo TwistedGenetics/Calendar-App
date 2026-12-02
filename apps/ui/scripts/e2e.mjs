@@ -645,6 +645,26 @@ for (const scheme of ['dark', 'light']) {
   });
   await page.locator('.rv-row.issue').first().scrollIntoViewIfNeeded();
   await shot(page, `${p}-11-rota-review-blocked`);
+  // rota-004: all-day leave asks whether it replaces the shifts that day; No until the owner says Yes.
+  const leaveChoice = page.getByRole('group', { name: /^Does the leave on .+ replace your shifts\?$/ });
+  await check(`[${scheme}] review (as Sam): the leave day asks whether it replaces the shifts that day, No by default`, async () => {
+    assert((await leaveChoice.count()) === 1, 'offered on the one all-day leave row');
+    assert((await leaveChoice.getAttribute('aria-label')) === 'Does the leave on Thu 7 Jan replace your shifts?', await leaveChoice.getAttribute('aria-label'));
+    assert((await leaveChoice.getByRole('button', { name: 'No' }).getAttribute('aria-pressed')) === 'true', 'No by default');
+    assert((await leaveChoice.getByRole('button', { name: 'Yes' }).getAttribute('aria-pressed')) === 'false', 'Yes only when chosen');
+    assert(!/will replace your shifts/.test(await page.locator('.rv-summary').innerText()), 'nothing said before the owner chooses');
+  });
+  await leaveChoice.scrollIntoViewIfNeeded();
+  await page.mouse.move(0, 0);
+  await shot(page, `${p}-24-rota-review-leave`);
+  await check(`[${scheme}] Yes and No answer the leave question; one is pressed at a time`, async () => {
+    const pressed = async () => [await leaveChoice.getByRole('button', { name: 'No' }).getAttribute('aria-pressed'), await leaveChoice.getByRole('button', { name: 'Yes' }).getAttribute('aria-pressed')].join('/');
+    await leaveChoice.getByRole('button', { name: 'Yes' }).click();
+    assert((await pressed()) === 'false/true', `after Yes: ${await pressed()}`);
+    await leaveChoice.getByRole('button', { name: 'No' }).click();
+    assert((await pressed()) === 'true/false', `after No: ${await pressed()}`);
+    await leaveChoice.getByRole('button', { name: 'Yes' }).click();
+  });
   await check(`[${scheme}] answering enables import; import and undo work`, async () => {
     const rows = page.locator('.rv-row');
     await rows.nth(5).getByRole('button', { name: 'Remove' }).click();
@@ -654,8 +674,12 @@ for (const scheme of ['dark', 'light']) {
     await rows.nth(13).getByLabel(/^Shift code for /).selectOption('N');
     const btn = page.getByRole('button', { name: /^Import/ });
     assert(await btn.isEnabled(), 'import enabled once answered');
+    const summary = await page.locator('.rv-summary').innerText();
+    assert(/1 leave day will replace your shifts\./.test(summary), `the leave confirmed above is in the summary: ${summary}`);
     await btn.click();
     await page.getByText(/Rota imported into Sam Work/).waitFor({ timeout: 5000 });
+    const undoLine = await page.locator('.done-body p.muted').innerText();
+    assert(/you can undo it in one step until 10:30 on Thursday 31 December\./.test(undoLine), `undo window from undoAvailableUntil(): ${undoLine}`);
     await page.getByRole('button', { name: 'Undo import' }).click();
     await page.locator('.toast').filter({ hasText: 'Import undone. Your calendar is back as it was.' }).waitFor({ timeout: 5000 });
   });
