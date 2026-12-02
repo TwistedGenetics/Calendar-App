@@ -174,6 +174,11 @@ const ACCOUNT_MESSAGES: Record<string, string> = {
   household_not_pending: 'That household isn’t accepting a partner any more.',
   unsupported: 'Connecting to a household server isn’t available in this version yet. Use the demo for now.',
   rate_limited: 'Too many attempts. Wait a minute and try again.',
+  // v0.3 KnownErrorReason (ADR-019, ADR-020)
+  server_busy: 'The server is busy. Wait a minute and try again.',
+  https_required: 'This server only accepts secure connections. Use its address starting with https://.',
+  session_expired: 'You’ve been signed out. Sign in again; changes waiting on this device are kept.',
+  device_key_mismatch: 'This device’s sign-in no longer matches the server. Sign in again; changes waiting on this device are kept.',
 };
 
 function formError(error: ContractError, fieldMap: Record<string, string> = {}): FormOutcome {

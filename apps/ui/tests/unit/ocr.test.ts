@@ -168,9 +168,9 @@ test('too large and unreadable images are refused before the engine sees them', 
   heavy.set(png());
   assert.deepEqual(checkImage(heavy), { ok: false, problem: 'too-large' }, 'over 25 MB');
   const text = await reader.read(image(new TextEncoder().encode('Day Late Night')), template, ctx);
-  assert.ok(!text.ok && text.problem === 'unreadable', 'not an image');
+  assert.ok(!text.ok && text.problem === 'unsupported-type', 'not an image');
   const tiny = await reader.read(image(png(4, 4)), template, ctx);
-  assert.ok(!tiny.ok && tiny.problem === 'unreadable', 'too small to be a rota');
+  assert.ok(!tiny.ok && tiny.problem === 'too-small', 'too small to be a rota');
   assert.equal(calls.length, 0, 'the engine never saw any of them');
   assert.match(readProblemText('too-large', 'rota.png'), /too large to read on this device/);
 });
@@ -239,4 +239,27 @@ test('platformImageDecoder(): the canvas decoder where the runtime can decode im
   } finally {
     delete g.createImageBitmap;
   }
+});
+
+test('v0.3 OcrFailureReason (ui-008) is used as it is; message matching is only the fallback', async () => {
+  const { problemFromOcrReason } = await import('../../src/services/rotaReader');
+  assert.deepEqual(
+    ['engine_unavailable', 'engine_failed', 'timeout', 'cancelled', 'unreadable_image', 'image_too_large', 'image_too_small', 'unsupported_type', 'something_new', undefined].map(problemFromOcrReason),
+    ['engine-unavailable', 'engine-failed', 'timeout', 'cancelled', 'unreadable', 'too-large', 'too-small', 'unsupported-type', undefined, undefined],
+  );
+  for (const [reason, problem] of [
+    ['engine_failed', 'engine-failed'],
+    ['image_too_small', 'too-small'],
+    ['unsupported_type', 'unsupported-type'],
+    ['unreadable_image', 'unreadable'],
+  ] as const) {
+    // A message that the fallback would misread proves the reason wins.
+    const engine: OcrEngine = { name: 'typed-engine', recognize: async () => err('unknown', 'Text recognition could not start.', { reason }) };
+    registerOcrEngine(engine);
+    const h = await createHarness();
+    const r = await h.controller.reader.read(image(), template, ctx);
+    assert.deepEqual(r.ok ? 'ok' : r.problem, problem, reason);
+  }
+  assert.equal(readProblemText('too-small', 'tiny.png'), '“tiny.png” is too small to read. Try a larger photo or screenshot of the rota.');
+  assert.equal(readProblemText('unsupported-type', 'notes.txt'), '“notes.txt” isn’t an image this device can read. Use a PNG, JPEG, WebP or TIFF photo or screenshot of the rota.');
 });

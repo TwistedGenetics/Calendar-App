@@ -15,7 +15,7 @@
 // Each read uses its own adapter instance, so a cancelled read that is still finishing
 // in the background can never report into the next one.
 import { err } from '@synclife/contracts';
-import type { ContractError, DraftBatch, Instant, Result, RotaInput, RotaTemplate } from '@synclife/contracts';
+import type { ContractError, DraftBatch, Instant, OcrFailureReason, Result, RotaInput, RotaTemplate } from '@synclife/contracts';
 import { checkImageHeader, createRotaAdapter, imageDimensions, MAX_IMAGE_BYTES, sniffImageType } from '@synclife/rota-import';
 import type { ImageDecoder, OcrEngine, RotaImportAdapter } from '@synclife/rota-import';
 
@@ -28,6 +28,10 @@ export type ReadProblem =
   | 'timeout'
   /** Over 25 MB, or more pixels than the pipeline accepts. */
   | 'too-large'
+  /** Too few pixels to hold a rota (OcrFailureReason image_too_small). */
+  | 'too-small'
+  /** Not a PNG, JPEG, WebP or TIFF image (OcrFailureReason unsupported_type). */
+  | 'unsupported-type'
   /** Not an image this device can decode, too small, or the engine could not read it. */
   | 'unreadable'
   /** The engine could not start (assets missing, blocked, or failed to compile). */
@@ -57,27 +61,44 @@ export interface RotaReader {
 /** Two minutes: the first read also loads about 7 MB of recognition data on the PWA and desktop. */
 export const READ_TIMEOUT_MS = 120_000;
 
-/** Typed reasons an engine may give (proposal ui-008); messages are the fallback for today's engines. */
+/** Contract v0.3 OcrFailureReason (ui-008), used as it is. */
+const OCR_REASONS: Record<OcrFailureReason, ReadProblem> = {
+  engine_unavailable: 'engine-unavailable',
+  engine_failed: 'engine-failed',
+  timeout: 'timeout',
+  cancelled: 'cancelled',
+  unreadable_image: 'unreadable',
+  image_too_large: 'too-large',
+  image_too_small: 'too-small',
+  unsupported_type: 'unsupported-type',
+};
+
+/** The problem an OcrFailureReason names, or undefined for none (or an unknown reason). */
+export function problemFromOcrReason(reason: string | undefined): ReadProblem | undefined {
+  return reason && Object.hasOwn(OCR_REASONS, reason) ? OCR_REASONS[reason as OcrFailureReason] : undefined;
+}
+
 function engineProblem(error: ContractError): ReadProblem {
-  const reason = error.reason ?? '';
-  if (reason === 'engine_unavailable' || /could not start|couldn.t start|not available|failed to load/i.test(error.message)) return 'engine-unavailable';
-  if (reason === 'timeout' || /took too long|timed out/i.test(error.message)) return 'timeout';
-  if (reason === 'cancelled') return 'cancelled';
-  if (reason === 'image_too_large') return 'too-large';
-  if (error.code === 'invalid' || reason === 'unreadable_image') return 'unreadable';
+  const typed = problemFromOcrReason(error.reason);
+  if (typed) return typed;
+  // FALLBACK for engines without v0.3 reasons (Stream D/E before their sprint 4 adoption): today's
+  // worker engine messages. Delete once every engine sets an OcrFailureReason.
+  if (/could not start|couldn.t start|not available|failed to load/i.test(error.message)) return 'engine-unavailable';
+  if (/took too long|timed out/i.test(error.message)) return 'timeout';
+  if (error.code === 'invalid') return 'unreadable';
   return 'engine-failed';
 }
 
 /** Checks an image before any decoding or recognition: size, real type and declared dimensions. */
-export function checkImage(bytes: Uint8Array): { ok: true } | { ok: false; problem: 'too-large' | 'unreadable' } {
+export function checkImage(bytes: Uint8Array): { ok: true } | { ok: false; problem: 'too-large' | 'too-small' | 'unsupported-type' | 'unreadable' } {
   if (bytes.length > MAX_IMAGE_BYTES) return { ok: false, problem: 'too-large' };
   const type = sniffImageType(bytes);
-  if (!type) return { ok: false, problem: 'unreadable' };
+  if (!type) return { ok: false, problem: 'unsupported-type' };
   const header = checkImageHeader(bytes, type);
   if (header.ok) return { ok: true };
   const dims = imageDimensions(bytes, type);
-  // The header declares a size: too small to be a rota is unreadable; anything else refused is too large.
-  return { ok: false, problem: dims && dims.width >= 8 && dims.height >= 8 ? 'too-large' : 'unreadable' };
+  if (!dims) return { ok: false, problem: 'unreadable' };
+  return { ok: false, problem: dims.width < 8 || dims.height < 8 ? 'too-small' : 'too-large' };
 }
 
 export function createRotaReader(engine: OcrEngine | null, shared: RotaImportAdapter, options: { imageDecoder?: ImageDecoder | null; newId?: () => string } = {}): RotaReader {
@@ -150,6 +171,8 @@ export function createRotaReader(engine: OcrEngine | null, shared: RotaImportAda
       if (!result) return fail('cancelled');
       if (!result.ok) {
         if (reported) return fail(reported, result.error.message);
+        const typed = problemFromOcrReason(result.error.reason);
+        if (typed) return fail(typed, result.error.message);
         if (input.kind === 'pdf') return fail('pdf-unsupported', result.error.message);
         if (input.kind === 'image' && result.error.code === 'invalid') return fail('unreadable', result.error.message);
         return fail('not-read', result.error.message);
@@ -176,6 +199,10 @@ export function readProblemText(problem: ReadProblem, name: string, timeoutMs = 
       return `“${name}” is too large to read on this device (over 25 MB or 50 megapixels). Try a screenshot or a smaller photo.`;
     case 'unreadable':
       return `“${name}” couldn’t be read. Try a clear photo or screenshot of the rota (PNG, JPEG, WebP or TIFF).`;
+    case 'too-small':
+      return `“${name}” is too small to read. Try a larger photo or screenshot of the rota.`;
+    case 'unsupported-type':
+      return `“${name}” isn’t an image this device can read. Use a PNG, JPEG, WebP or TIFF photo or screenshot of the rota.`;
     case 'engine-unavailable':
       return 'Text recognition couldn’t start on this device, so the photo wasn’t read. Nothing was uploaded. Try again, or try the sample rota.';
     case 'engine-failed':
