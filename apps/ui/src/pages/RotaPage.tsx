@@ -50,7 +50,7 @@ const STEPS = ['Straighten and crop the photo', 'Find your row and the date head
 const STATUS_TEXT: Record<RowStatus, string> = {
   new: 'New',
   changed: 'Changed',
-  duplicate: 'Already in calendar',
+  duplicate: 'Already added',
   cancelled: 'Not on new rota',
   off: 'Rest day',
   leave: 'Leave',
@@ -263,7 +263,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
         onDrop={onDrop}
       >
         <div className="viewfinder-frame">
-          {sampleImage(preview, null)}
+          {preview.layout === 'week-table' ? <RotaPhoto title={preview.title} rows={preview.rows} focusRow={null} tall={mobile} /> : sampleImage(preview, null)}
           <span className="vf-corner tl" aria-hidden="true" />
           <span className="vf-corner tr" aria-hidden="true" />
           <span className="vf-corner bl" aria-hidden="true" />

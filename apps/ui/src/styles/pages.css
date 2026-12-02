@@ -800,6 +800,17 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0.75rem;
+  order: 2;
+}
+.rv-list,
+.rv-uncertain {
+  order: 1;
+}
+.rv-summary {
+  order: 1;
+}
+.rv-discard {
+  order: 4;
 }
 .rv-secondary {
   min-height: 3.25rem;

@@ -1,0 +1,592 @@
+/* Mobile (iPhone / Android, < 760 px): mockup screens 1-6. No bottom tab bar. */
+.app[data-layout='mobile'] {
+  background: var(--canvas);
+}
+
+/* ---------- Top bars ---------- */
+.m-head {
+  flex: none;
+  display: grid;
+  gap: 0.75rem;
+  padding: calc(env(safe-area-inset-top, 0px) + 0.6rem) 1rem 0.65rem;
+  background: var(--canvas);
+}
+.m-topbar {
+  display: grid;
+  grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 3rem;
+}
+.m-screen > .m-topbar {
+  flex: none;
+  padding: calc(env(safe-area-inset-top, 0px) + 0.6rem) 1rem 0.6rem;
+}
+.m-topbar-title {
+  font-family: var(--font-display);
+  font-size: 1.3125rem;
+  font-weight: 750;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text);
+}
+.m-icon svg {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+.m-icon:hover {
+  background: var(--panel-raised);
+}
+.m-cal-icon svg {
+  color: var(--accent-text);
+}
+.m-title-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1rem;
+  min-width: 0;
+}
+.m-step {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+}
+.m-step svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+.m-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+.m-tabs button {
+  padding: 0 0.25rem;
+  min-height: 2.75rem;
+  font-size: 1.0625rem;
+}
+.m-main {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.m-pad {
+  padding: 0.25rem 1rem 1.5rem;
+}
+.m-screen {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.m-screen-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* ---------- Month (mockup screen 2) ---------- */
+.m-month {
+  padding: 0.25rem 0.75rem 0.5rem;
+}
+.m-month-head {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  padding-bottom: 0.4rem;
+}
+.m-month-head div {
+  text-align: center;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.m-month-grid {
+  display: grid;
+  gap: 0.1rem;
+}
+.m-month-row {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+}
+.m-day {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 0.15rem;
+  height: 3.35rem;
+  padding: 0.2rem 0 0;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--text);
+}
+.m-day.empty {
+  pointer-events: none;
+}
+.m-day-num {
+  display: grid;
+  place-items: center;
+  width: 2.45rem;
+  height: 2.45rem;
+  border-radius: 50%;
+  font-size: 1.25rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.m-day.today .m-day-num {
+  color: var(--accent-text);
+  font-weight: 800;
+}
+.m-day.selected .m-day-num {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 800;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.m-dots {
+  display: flex;
+  gap: 3px;
+  height: 7px;
+}
+.m-dots span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c);
+}
+
+/* Calendar list under the grid */
+.m-cal-list {
+  list-style: none;
+  display: grid;
+  gap: 0.4rem;
+  margin: 0.4rem 1rem 0;
+}
+.m-cal-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem 0.25rem 0.2rem 0.75rem;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+.m-cal-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  min-height: 3rem;
+  min-width: 0;
+  cursor: pointer;
+}
+.m-cal-toggle .cal-check {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+.m-cal-name {
+  font-size: 1.0625rem;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-cal-whose {
+  font-weight: 450;
+  color: var(--muted);
+}
+.m-cal-kind {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  color: var(--text);
+}
+.m-cal-kind svg {
+  width: 1.35rem;
+  height: 1.35rem;
+}
+.m-cal-more svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+.m-dayhead {
+  display: grid;
+  gap: 0.55rem;
+  padding: 1.1rem 1rem 1.5rem;
+}
+.m-dayhead h2 {
+  font-family: var(--font-display);
+  font-size: 1.1875rem;
+  font-weight: 750;
+}
+.m-dayhead .agenda-today,
+.app[data-layout='mobile'] .agenda-today {
+  color: var(--accent-text);
+}
+
+/* Agenda (mockup screen 3) */
+.app[data-layout='mobile'] .agenda {
+  gap: 1rem;
+}
+.app[data-layout='mobile'] .event-row {
+  grid-template-columns: 3.4rem minmax(0, 1fr);
+  min-height: 4.1rem;
+}
+.app[data-layout='mobile'] .event-row .extra {
+  display: none;
+}
+.app[data-layout='mobile'] .event-row .title {
+  font-size: 1.1875rem;
+}
+.app[data-layout='mobile'] .event-row .sub {
+  font-size: 1.0625rem;
+}
+
+/* ---------- Together Time / Availability (mockup screen 6) ---------- */
+.m-avail {
+  display: grid;
+  gap: 0.9rem;
+}
+.app[data-layout='mobile'] .strip-row {
+  grid-template-columns: 6.25rem minmax(0, 1fr);
+  gap: 0.6rem;
+}
+.app[data-layout='mobile'] .strip-who .avatar {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+.app[data-layout='mobile'] .seg {
+  height: 2.6rem;
+}
+.app[data-layout='mobile'] .legend-row {
+  font-size: 0.9375rem;
+  gap: 0.4rem 0.9rem;
+}
+.app[data-layout='mobile'] .week-select {
+  padding: 0.55rem 0.5rem;
+}
+
+/* ---------- Navigation menu (top-left calendar icon) ---------- */
+.m-menu-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(5, 9, 16, 0.55);
+  display: flex;
+}
+.m-menu {
+  width: min(20rem, 86vw);
+  height: 100%;
+  padding: calc(env(safe-area-inset-top, 0px) + 0.8rem) 0.85rem 1rem;
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  animation: slide-in 160ms var(--ease);
+}
+@keyframes slide-in {
+  from {
+    transform: translateX(-12px);
+    opacity: 0;
+  }
+}
+.m-menu-head {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0 0.25rem 0.6rem;
+  font-family: var(--font-display);
+  font-size: 1.3125rem;
+  font-weight: 800;
+}
+.m-menu-icon {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+.m-menu nav {
+  display: grid;
+  gap: 0.25rem;
+}
+.m-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  min-height: 3.25rem;
+  padding: 0 0.85rem;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text);
+  font-size: 1.125rem;
+  font-weight: 600;
+  text-align: left;
+}
+.m-menu-item svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+.m-menu-item[aria-current='page'] {
+  background: var(--nav-active);
+  color: var(--nav-active-text);
+}
+.m-menu-who {
+  margin-top: auto;
+  color: var(--muted);
+  font-size: 0.9375rem;
+  padding: 0 0.5rem;
+}
+
+/* ---------- Welcome (mockup screen 1) ---------- */
+.app.welcome {
+  background:
+    radial-gradient(120% 60% at 110% 8%, rgba(32, 150, 220, 0.42), transparent 60%),
+    radial-gradient(90% 55% at -20% 30%, rgba(124, 58, 237, 0.32), transparent 62%),
+    radial-gradient(80% 40% at 110% 105%, rgba(124, 58, 237, 0.28), transparent 60%),
+    var(--canvas);
+}
+:root[data-theme='light'] .app.welcome {
+  background:
+    radial-gradient(120% 60% at 110% 8%, rgba(32, 150, 220, 0.18), transparent 60%),
+    radial-gradient(90% 55% at -20% 30%, rgba(124, 58, 237, 0.12), transparent 62%),
+    var(--canvas);
+}
+.welcome-body {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: calc(env(safe-area-inset-top, 0px) + 5.5rem) 1.75rem 2rem;
+  text-align: center;
+}
+.welcome-icon {
+  width: 6.5rem;
+  height: 6.5rem;
+  filter: drop-shadow(0 8px 24px rgba(25, 200, 234, 0.35));
+}
+.welcome-title {
+  margin-top: 1rem;
+  font-family: var(--font-display);
+  font-size: 2.75rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+.welcome-sub {
+  margin-top: 0.75rem;
+  font-size: 1.25rem;
+  max-width: 14rem;
+}
+.welcome-list {
+  list-style: none;
+  display: grid;
+  gap: 0.85rem;
+  margin: 2rem 0 2.25rem;
+  text-align: left;
+}
+.welcome-list li {
+  display: flex;
+  align-items: center;
+  gap: 1.1rem;
+  font-size: 1.25rem;
+}
+.welcome-tile {
+  display: grid;
+  place-items: center;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 50%;
+  background: var(--together-surface);
+  color: var(--together-text);
+}
+.welcome-tile svg {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+.welcome-start {
+  min-height: 3.6rem;
+  border-radius: 999px;
+  font-size: 1.3125rem;
+}
+.welcome-link {
+  margin-top: 1rem;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 1.0625rem;
+  padding: 0.5rem;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+}
+.welcome-link:hover {
+  text-decoration-color: currentColor;
+}
+.welcome-note {
+  margin-top: 0.5rem;
+  padding: 0.8rem 1rem;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 1rem;
+  text-align: left;
+}
+
+/* ---------- Import Rota (mockup screen 4) ---------- */
+.m-import {
+  display: grid;
+  gap: 0.9rem;
+  padding: 0.25rem 1rem 1.5rem;
+  justify-items: center;
+}
+.m-import .viewfinder {
+  width: 100%;
+  padding: 0.6rem;
+  border-radius: 20px;
+}
+.m-import-caption {
+  text-align: center;
+  font-size: 1.125rem;
+  line-height: 1.45;
+}
+.m-sample {
+  font-size: 1rem;
+}
+.camera-controls {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  justify-items: center;
+  padding-top: 0.5rem;
+}
+.cam-btn {
+  display: grid;
+  place-items: center;
+  width: 3.75rem;
+  height: 3.75rem;
+  border-radius: 50%;
+  border: 0;
+  background: color-mix(in srgb, var(--text) 8%, var(--canvas));
+  color: var(--text);
+}
+.cam-btn svg {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+.cam-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.shutter {
+  display: grid;
+  place-items: center;
+  width: 5.25rem;
+  height: 5.25rem;
+  border-radius: 50%;
+  border: 5px solid #ffffff;
+  background: transparent;
+  padding: 0;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
+}
+:root[data-theme='light'] .shutter {
+  border-color: #1d232c;
+}
+.shutter span {
+  width: 4.1rem;
+  height: 4.1rem;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15);
+}
+
+/* ---------- Review Shifts (mockup screen 5) ---------- */
+.m-review {
+  display: grid;
+  align-content: start;
+}
+.m-review .rv-intro {
+  margin: 0.25rem 1rem 0.75rem;
+  border-radius: 16px;
+}
+.m-review .rv-sheet {
+  min-height: 100%;
+  border-radius: 20px 20px 0 0;
+  padding: 0.85rem 0.85rem 1.5rem;
+}
+.m-review .rv-main {
+  grid-template-columns: auto minmax(0, 1.1fr) minmax(0, 1fr) auto;
+  gap: 0.6rem;
+}
+/* Buttons straight after the list and card, as in the mockup; the summary follows them. */
+.m-review .rv-summary {
+  order: 3;
+}
+.m-review .rv-fields,
+.m-review .rv-decision,
+.m-review .rv-notes {
+  padding-left: 0;
+}
+.m-screen .card {
+  border-radius: 16px;
+}
+
+/* ---------- Sub-pages (Calendars, Settings) on mobile ---------- */
+.m-page .page {
+  overflow: visible;
+}
+.m-page .page-header {
+  padding: 0.25rem 1rem 0;
+}
+.m-page .page-title {
+  display: none;
+}
+.m-page .page-pad {
+  padding: 1rem 1rem 1.5rem;
+}
+
+/* ---------- Dialogs as bottom sheets on phones ---------- */
+@media (max-width: 759px) {
+  dialog.sheet {
+    width: 100vw;
+    max-width: 100vw;
+    max-height: calc(100vh - 2.5rem);
+    margin: auto 0 0;
+    border-radius: 20px 20px 0 0;
+  }
+  .sheet-foot {
+    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.9rem);
+  }
+  .rota-layout,
+  .review-layout,
+  .tt-layout,
+  .avail-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cal-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .toast {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 1rem);
+  }
+}

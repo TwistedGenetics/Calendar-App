@@ -15,7 +15,7 @@ function printedTime(row: RotaRow): string {
   return `${minutesToHHMM(def.start)} – ${minutesToHHMM(def.end)}`;
 }
 
-export function RotaPhoto({ title, rows, focusRow }: { title: string; rows: RotaRow[]; focusRow: number | null }) {
+export function RotaPhoto({ title, rows, focusRow, tall }: { title: string; rows: RotaRow[]; focusRow: number | null; tall?: boolean }) {
   const W = 520;
   const H = 400;
   const left = 70;
@@ -24,7 +24,7 @@ export function RotaPhoto({ title, rows, focusRow }: { title: string; rows: Rota
   const cols = [0, 150, 255, 410];
   const id = useId().replace(/:/g, '');
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Synthetic sample photo: ${title}, ${rows.length} rows.`} className="rota-photo">
+    <svg viewBox={tall ? `0 -80 ${W} ${H + 160}` : `0 0 ${W} ${H}`} role="img" aria-label={`Synthetic sample photo: ${title}, ${rows.length} rows.`} className="rota-photo">
       <defs>
         <radialGradient id={`${id}-desk`} cx="50%" cy="40%" r="75%">
           <stop offset="0" stopColor="#3B3A38" />
@@ -36,7 +36,7 @@ export function RotaPhoto({ title, rows, focusRow }: { title: string; rows: Rota
           <stop offset="1" stopColor="#C9CDD4" />
         </linearGradient>
       </defs>
-      <rect width={W} height={H} fill={`url(#${id}-desk)`} />
+      <rect y={tall ? -80 : 0} width={W} height={tall ? H + 160 : H} fill={`url(#${id}-desk)`} />
       <g transform="rotate(-3 260 200)">
         <rect x="38" y="36" width="452" height="338" rx="4" fill="#000" opacity="0.35" transform="translate(6 8)" />
         <rect x="38" y="36" width="452" height="338" rx="4" fill={`url(#${id}-paper)`} />
