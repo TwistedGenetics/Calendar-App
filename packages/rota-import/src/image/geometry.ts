@@ -11,10 +11,40 @@ export interface Point {
 export type PointMap = (p: Point) => Point;
 
 /**
+ * A serialisable PointMap (so a worker can hand it back with the image): scale, the inverse
+ * of a deskew rotation, or a homography from the rectified page to the photo.
+ */
+export type TransformStep =
+  | { kind: 'scale'; fx: number; fy: number }
+  | { kind: 'rotate'; cos: number; sin: number; cx: number; cy: number; ox: number; oy: number }
+  | { kind: 'homography'; h: number[] };
+
+export function applyStep(step: TransformStep, p: Point): Point {
+  switch (step.kind) {
+    case 'scale':
+      return { x: p.x * step.fx, y: p.y * step.fy };
+    case 'rotate': {
+      const dx = p.x - step.ox;
+      const dy = p.y - step.oy;
+      return { x: dx * step.cos - dy * step.sin + step.cx, y: dx * step.sin + dy * step.cos + step.cy };
+    }
+    case 'homography':
+      return applyHomography(step.h, p);
+  }
+}
+
+/** Applies steps from the last transform back to the first (output -> source). */
+export function applySteps(steps: readonly TransformStep[], p: Point): Point {
+  let q = p;
+  for (let i = steps.length - 1; i >= 0; i--) q = applyStep(steps[i]!, q);
+  return q;
+}
+
+/**
  * Levels content whose text lines slope by `skewDeg` (positive: lines go down to the
  * right, y axis pointing down). The canvas grows so no corner is cut; new area is `fill`.
  */
-export function rotateToLevel(g: GrayImage, skewDeg: number, fill = 255): { image: GrayImage; toSource: PointMap } {
+export function rotateToLevel(g: GrayImage, skewDeg: number, fill = 255): { image: GrayImage; toSource: PointMap; step: TransformStep } {
   const t = (skewDeg * Math.PI) / 180;
   const cos = Math.cos(t);
   const sin = Math.sin(t);
@@ -34,12 +64,8 @@ export function rotateToLevel(g: GrayImage, skewDeg: number, fill = 255): { imag
       out[y * w + x] = sampleBilinear(g, sx, sy, fill);
     }
   }
-  const toSource: PointMap = (p) => {
-    const dx = p.x - ox;
-    const dy = p.y - oy;
-    return { x: dx * cos - dy * sin + cx, y: dx * sin + dy * cos + cy };
-  };
-  return { image: { width: w, height: h, data: out }, toSource };
+  const step: TransformStep = { kind: 'rotate', cos, sin, cx, cy, ox, oy };
+  return { image: { width: w, height: h, data: out }, toSource: (p) => applyStep(step, p), step };
 }
 
 /** 3x3 homography as 9 numbers (row-major, h[8] = 1). */
@@ -81,7 +107,7 @@ export function applyHomography(h: Homography, p: Point): Point {
  * Rectifies the quadrilateral `quad` (top-left, top-right, bottom-right, bottom-left, in
  * source pixels) into a `width` x `height` image.
  */
-export function warpQuad(g: GrayImage, quad: Point[], width: number, height: number, fill = 255): { image: GrayImage; toSource: PointMap } | null {
+export function warpQuad(g: GrayImage, quad: Point[], width: number, height: number, fill = 255): { image: GrayImage; toSource: PointMap; step: TransformStep } | null {
   width = Math.max(8, Math.round(width));
   height = Math.max(8, Math.round(height));
   const h = solveHomography(
@@ -105,7 +131,7 @@ export function warpQuad(g: GrayImage, quad: Point[], width: number, height: num
       out[y * width + x] = sampleBilinear(g, sx, sy, fill);
     }
   }
-  return { image: { width, height, data: out }, toSource: (p) => applyHomography(h, p) };
+  return { image: { width, height, data: out }, toSource: (p) => applyHomography(h, p), step: { kind: 'homography', h } };
 }
 
 export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
