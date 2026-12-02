@@ -1,92 +1,174 @@
-# Rota import: synthetic OCR benchmark (Stream D)
+# Rota import: synthetic OCR benchmark (Stream D, sprint 2)
 
-**Scope of these numbers:** three synthetic, computer-rendered rota tables with fictional data, read by Tesseract 5.3.4 on a development machine. They say nothing about photos of paper rotas, real employer layouts, handwriting, glare, skew or other OCR engines. No accuracy claim is made beyond these measurements. The roadmap gate (accuracy and privacy review, owner testing real rotas locally) still applies.
+**Scope of these numbers:** four synthetic, computer-generated rota layouts with fictional data, rendered by Chrome as flat screenshots, as synthetic "photographs" and as PDFs, and read by Tesseract 5.3.4 (CLI) and by the vendored WebAssembly Tesseract (tesseract.js-core 7.0.0, LSTM, `eng` from tessdata_fast). They say nothing about real employer rotas, real phone cameras, handwriting, glare, curled paper, other languages, or the native recognisers (Apple Vision, ML Kit) that Stream E is building. No accuracy claim is made beyond these measurements. The roadmap gate (accuracy and privacy review, owner testing real rotas locally) still applies.
 
-Measured on branch `feature/rota-import` at commit `73c8550`, 1 December 2026.
+Measured on branch `feature/rota-import` at commit `f351291`, 2 December 2026, on the shared 2-CPU development machine (`Tesseract CLI 5.3.4; WebAssembly tesseract.js-core 7.0.0; template Ward 7 (synthetic); now 2026-12-01T10:30:00Z`).
 
 ## Method
-1. **Formats** (`packages/rota-import/bench/formats.ts`). Each is one structured schedule for the user ("Sam") plus five fictional colleagues, rendered as an HTML table by `fixtures/builder.ts` (`renderHtml`).
-   - **A grid, two weeks:** 7-20 Dec 2026, "December 2026" title, separate weekday line and day-number line, codes only except two inline time overrides that wrap onto two lines in their cells. Arial 15 px, grey borders.
-   - **B weekly blocks across the year end:** 28 Dec 2026 - 17 Jan 2027, three blocks with "Mon 28/12" headers, week-commencing captions on weeks 1 and 3 only (week 2 continues from week 1), three inline overrides (one overnight 20:00-08:00), user's label "Sam Roberts". Verdana 14 px.
-   - **C dense, compact times:** 14-27 Dec 2026, "14-Dec" headers, "14/12/2026 - 27/12/2026" title, every shift printed with compact times ("E 0700-1500"), zebra rows. Arial 12 px.
-2. **Ground truth** is generated from the structured schedule and the template, never from the parser. A unit test (`tests/bench.test.ts`) checks that a perfect OCR document of each format scores 100%.
-3. **Pipeline:** Playwright 1.63 + Chrome renders the table and takes an element screenshot (PNG held in memory, never written to disk) at device scale 1x and 2x. `TesseractCliOcrEngine` (stdin, TSV, 1 thread, `eng`) reads it with page segmentation modes (PSM) 3, 4 and 11. The OCR result goes through the same `extract()` path as an image upload. 18 runs in total.
-4. **Metrics** (`bench/metrics.ts`), for the user's row only. Predictions are paired with truth by date (in time order within a date); drafts with an unknown date are aligned with otherwise unmatched truth entries in column order.
-   - Per field (date, kind, code, start, end): precision = correct non-null values / all non-null values; recall = correct values / truth values. A null (unknown) value is a miss, not an error.
-   - **Exact entries:** date, kind, code, start, end and overnight flag all correct.
-   - **Exact date+time:** truth shifts with times whose date, start, end and overnight flag are all correct.
-   - **Importable as-is:** exact and nothing left unresolved.
-   - **Wrong values:** non-null values that are wrong. This is the dangerous error, because a confident wrong value can be approved by mistake.
-   - **Other staff leaked:** whether any colleague's name appears anywhere in the DraftBatch.
+1. **Formats** (`packages/rota-import/bench/formats.ts`). Each is one structured schedule for the user ("Sam") plus fictional colleagues; ground truth comes from the structured schedule and the template, never from the parser. A unit test checks that a perfect OCR document of every format scores 100%.
+   - **A** two-week grid, 7-20 Dec 2026, "December 2026" title, weekday line + day numbers, two inline time overrides that wrap in their cells; 6 staff rows; Arial 15 px.
+   - **B** three weekly blocks across the year end (28 Dec 2026 - 17 Jan 2027), "Mon 28/12" headers, week-commencing captions on weeks 1 and 3 only, three overrides (one overnight); Verdana 14 px.
+   - **C** dense two-week table, "14-Dec" headers, compact times on every shift ("E 0700-1500"), zebra rows; Arial 12 px.
+   - **D** (new) personal four-week grid: Mon..Sun columns, one row per week labelled "w/c 21/12/2026", "Rota for Sam Roberts" title, a shift key in the footer, no colleagues; Georgia 15 px.
+2. **Inputs** (rendered in memory with Playwright 1.63 + Chrome; nothing written to disk):
+   - **screen 1x**: element screenshot of the sheet (PNG, device scale 1), as in sprint 1.
+   - **photo mild / moderate / hard** (`fixtures/photo.ts`): the sheet on a desk with in-plane rotation (2.5 / -5 / 8 degrees), perspective tilt (4,-3 / 9,7 / 14,-10 degrees about the x and y axes), lens blur (0.4 / 0.7 / 1.0 px), vignette, a lighting gradient, a shadow band across the sheet (none / 35% / 50%), seeded noise (6 / 10 / 14% opacity) and paper tint; device scale 1.5; JPEG quality 80.
+   - **pdf text**: the sheet printed to an A4 landscape PDF by Chrome (11 px text), read through pdf.js (pdfjs-dist 6.2.108, from `/opt/npm-tools`) text layer, no OCR.
+   - **pdf scan**: the 1x screenshot embedded as an image in a PDF (pdf-lib 1.17.1), rendered by pdf.js at 3x (216 dpi) and read through the photo pipeline with the Tesseract CLI.
+3. **Pipelines:** "no preprocessing" sends the image as it is (Tesseract PSM 4, the sprint-1 path); "preprocessed" decodes it (sharp in Node for JPEG, the built-in PNG decoder otherwise; the app uses the canvas decoder), runs `preprocessRota` (paper detection and rectification, deskew, text-height scaling to 32 px, background flattening, ink normalisation, table-rule removal) and reads the grey result as one block (PSM 6). The raw-photo baseline is measured with the CLI only.
+4. **Metrics** (`bench/metrics.ts`), for the user's row only, as in sprint 1: per-field precision/recall (date, kind, code, start, end; a null value is a miss, never an error); **exact entries** (all fields and the overnight flag right); **exact date+time** (truth shifts with times whose date, start, end and overnight flag are right); **wrong values** (non-null values that are wrong, the dangerous error); **colleague leaked** (any colleague's name anywhere in the `extractDetailed` result, including the key entries and pass log). Undated drafts are paired with the truth entry between their dated neighbours (fixed this sprint; sprint 1 paired them by order).
 
 ## Reproduce
-From the repository root (needs the `tesseract` binary and Playwright with Chrome; local only, no network):
+From the repository root (local only; needs Chrome for Playwright, the `tesseract` binary for the CLI rows, and pdf.js / pdf-lib / sharp from `node_modules` or `SYNCLIFE_NPM_TOOLS`, default `/opt/npm-tools/node_modules`):
 ```sh
-node --import tsx packages/rota-import/bench/run.ts --scale 1,2 --psm 3,4,11
-node --import tsx packages/rota-import/bench/run.ts --json    # machine-readable
+node --import tsx packages/rota-import/bench/run.ts                       # all suites (about 90 s here)
+node --import tsx packages/rota-import/bench/run.ts --suite photo --engines wasm --presets hard --formats A,C
+node --import tsx packages/rota-import/bench/run.ts --json                # machine-readable
 ```
-Wall time for the 18 runs was 11.6 s on the shared 2-CPU machine.
+
+## Summary (60 runs)
+- **Wrong values: 0 in all 60 runs**, including the raw-photo baseline. **No colleague's name leaked** in any run.
+- **Photos need preprocessing.** Raw photos sent straight to Tesseract: 11/231 exact entries over 12 runs (the row was not found in 9 of them; nothing wrong was imported). Preprocessed: 210/231 (90.9%) with the CLI and 210/231 (90.9%) with WebAssembly; by severity (both engines): mild 154/154, moderate 150/154, hard 116/154.
+- **Screenshots:** preprocessing also fixes small text (format C at 1x was "row not found" in sprint 1): 154/154 exact over 8 runs, against 116/154 without it.
+- **WebAssembly matches the CLI:** same exact-entry totals on photos (210/231 each); per-run differences are one entry either way (B moderate, C moderate).
+- **PDF:** the text layer is exact where cells do not wrap (B and D: 21/21 and 28/28); wrapped override cells (A) and compact times split over two lines (C) are left unresolved (69/77 overall, 0 wrong). Scanned PDFs through the photo pipeline: 76/77.
+- **Failures (all safe):** C (12 px text) "hard" photo: row not found by either engine. A "hard": 3 entries unresolved (`ambiguous_date` and `unknown_code`: unreadable header days are left null with a "probably" note, an unreadable code stays null). D "hard": 2 codes unreadable.
+- **Time** (2 shared CPUs, single-threaded Tesseract): preprocessed photos 0.9-3.3 s per image end to end in Node; the in-browser test (Chrome, worker) read a moderate photo of A in about 2.4 s.
 
 ## Results
 
-| Format | Scale | PSM | Image px | OCR ms | Person row | Entries truth/pred | Exact entries | Exact date+time (shifts) | Importable as-is | Wrong values | Unresolved | Other staff leaked |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| A-grid-two-week | 1x | 3 | 2196x362 | 419 | found | 14/14 | 12/14 (85.7%) | 7/9 (77.8%) | 12 | 0 | 2 | no |
-| A-grid-two-week | 1x | 4 | 2196x362 | 464 | found | 14/14 | 12/14 (85.7%) | 7/9 (77.8%) | 12 | 0 | 2 | no |
-| A-grid-two-week | 1x | 11 | 2196x362 | 321 | found | 14/8 | 7/14 (50.0%) | 2/9 (22.2%) | 7 | 0 | 1 | no |
-| A-grid-two-week | 2x | 3 | 4392x724 | 601 | found | 14/14 | 14/14 (100.0%) | 9/9 (100.0%) | 14 | 0 | 0 | no |
-| A-grid-two-week | 2x | 4 | 4392x724 | 407 | found | 14/14 | 14/14 (100.0%) | 9/9 (100.0%) | 14 | 0 | 0 | no |
-| A-grid-two-week | 2x | 11 | 4392x724 | 387 | found | 14/8 | 8/14 (57.1%) | 3/9 (33.3%) | 8 | 0 | 0 | no |
-| B-weekly-blocks-rollover | 1x | 3 | 1146x837 | 691 | found | 21/20 | 17/21 (81.0%) | 9/13 (69.2%) | 17 | 0 | 3 | no |
-| B-weekly-blocks-rollover | 1x | 4 | 1146x837 | 515 | found | 21/20 | 19/21 (90.5%) | 11/13 (84.6%) | 19 | 0 | 1 | no |
-| B-weekly-blocks-rollover | 1x | 11 | 1146x837 | 470 | found | 21/21 | 19/21 (90.5%) | 11/13 (84.6%) | 19 | 0 | 2 | no |
-| B-weekly-blocks-rollover | 2x | 3 | 2292x1674 | 949 | found | 21/21 | 21/21 (100.0%) | 13/13 (100.0%) | 21 | 0 | 0 | no |
-| B-weekly-blocks-rollover | 2x | 4 | 2292x1674 | 622 | found | 21/21 | 21/21 (100.0%) | 13/13 (100.0%) | 21 | 0 | 0 | no |
-| B-weekly-blocks-rollover | 2x | 11 | 2292x1674 | 750 | found | 21/21 | 21/21 (100.0%) | 13/13 (100.0%) | 21 | 0 | 0 | no |
-| C-dense-compact-times | 1x | 3 | 1762x280 | 398 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/8 (0.0%) | 0 | 0 | 0 | no |
-| C-dense-compact-times | 1x | 4 | 1762x280 | 263 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/8 (0.0%) | 0 | 0 | 0 | no |
-| C-dense-compact-times | 1x | 11 | 1762x280 | 257 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/8 (0.0%) | 0 | 0 | 0 | no |
-| C-dense-compact-times | 2x | 3 | 3524x560 | 549 | found | 14/14 | 14/14 (100.0%) | 8/8 (100.0%) | 14 | 0 | 0 | no |
-| C-dense-compact-times | 2x | 4 | 3524x560 | 448 | found | 14/14 | 14/14 (100.0%) | 8/8 (100.0%) | 14 | 0 | 0 | no |
-| C-dense-compact-times | 2x | 11 | 3524x560 | 417 | found | 14/14 | 14/14 (100.0%) | 8/8 (100.0%) | 14 | 0 | 0 | no |
+| Suite | Format | Pipeline | Image px | ms | Row | Truth/pred | Exact entries | Exact date+time | Wrong values | Unresolved | Colleague leaked |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| screen 1x | A-grid-two-week | cli, no preprocessing | 2196x362 | 427 | found | 14/14 | 12/14 (85.7%) | 7/9 | **0** | 2 | no |
+| screen 1x | A-grid-two-week | cli, preprocessed | 2196x362 | 1859 | found | 14/14 | 14/14 (100.0%) | 9/9 | **0** | 0 | no |
+| screen 1x | A-grid-two-week | wasm, no preprocessing | 2196x362 | 979 | found | 14/14 | 12/14 (85.7%) | 7/9 | **0** | 2 | no |
+| screen 1x | A-grid-two-week | wasm, preprocessed | 2196x362 | 1650 | found | 14/14 | 14/14 (100.0%) | 9/9 | **0** | 0 | no |
+| photo mild | A-grid-two-week | cli, no preprocessing | 3501x855 | 348 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/9 | **0** | 0 | no |
+| photo mild | A-grid-two-week | cli, preprocessed | 3501x855 | 2048 | found | 14/14 | 14/14 (100.0%) | 9/9 | **0** | 0 | no |
+| photo mild | A-grid-two-week | wasm, preprocessed | 3501x855 | 1787 | found | 14/14 | 14/14 (100.0%) | 9/9 | **0** | 0 | no |
+| photo moderate | A-grid-two-week | cli, no preprocessing | 3563x978 | 329 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/9 | **0** | 0 | no |
+| photo moderate | A-grid-two-week | cli, preprocessed | 3563x978 | 1555 | found | 14/14 | 14/14 (100.0%) | 9/9 | **0** | 0 | no |
+| photo moderate | A-grid-two-week | wasm, preprocessed | 3563x978 | 1453 | found | 14/14 | 14/14 (100.0%) | 9/9 | **0** | 0 | no |
+| photo hard | A-grid-two-week | cli, no preprocessing | 3621x1103 | 368 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/9 | **0** | 0 | no |
+| photo hard | A-grid-two-week | cli, preprocessed | 3621x1103 | 1733 | found | 14/14 | 11/14 (78.6%) | 7/9 | **0** | 3 | no |
+| photo hard | A-grid-two-week | wasm, preprocessed | 3621x1103 | 1755 | found | 14/14 | 11/14 (78.6%) | 7/9 | **0** | 3 | no |
+| pdf text | A-grid-two-week | pdf.js text layer (no OCR) | A4 | 657 | found | 14/14 | 12/14 (85.7%) | 7/9 | **0** | 2 | no |
+| pdf scan | A-grid-two-week | pdf.js render x3 + preprocessed cli | A4-wide | 2856 | found | 14/14 | 14/14 (100.0%) | 9/9 | **0** | 0 | no |
+| screen 1x | B-weekly-blocks-rollover | cli, no preprocessing | 1146x837 | 490 | found | 21/20 | 19/21 (90.5%) | 11/13 | **0** | 1 | no |
+| screen 1x | B-weekly-blocks-rollover | cli, preprocessed | 1146x837 | 2975 | found | 21/21 | 21/21 (100.0%) | 13/13 | **0** | 0 | no |
+| screen 1x | B-weekly-blocks-rollover | wasm, no preprocessing | 1146x837 | 647 | found | 21/19 | 17/21 (81.0%) | 9/13 | **0** | 2 | no |
+| screen 1x | B-weekly-blocks-rollover | wasm, preprocessed | 1146x837 | 2838 | found | 21/21 | 21/21 (100.0%) | 13/13 | **0** | 0 | no |
+| photo mild | B-weekly-blocks-rollover | cli, no preprocessing | 1950x1503 | 710 | found | 21/11 | 10/21 (47.6%) | 7/13 | **0** | 1 | no |
+| photo mild | B-weekly-blocks-rollover | cli, preprocessed | 1950x1503 | 2921 | found | 21/21 | 21/21 (100.0%) | 13/13 | **0** | 0 | no |
+| photo mild | B-weekly-blocks-rollover | wasm, preprocessed | 1950x1503 | 3269 | found | 21/21 | 21/21 (100.0%) | 13/13 | **0** | 0 | no |
+| photo moderate | B-weekly-blocks-rollover | cli, no preprocessing | 2019x1577 | 525 | found | 21/1 | 1/21 (4.8%) | 1/13 | **0** | 0 | no |
+| photo moderate | B-weekly-blocks-rollover | cli, preprocessed | 2019x1577 | 2827 | found | 21/21 | 21/21 (100.0%) | 13/13 | **0** | 0 | no |
+| photo moderate | B-weekly-blocks-rollover | wasm, preprocessed | 2019x1577 | 2674 | found | 21/21 | 20/21 (95.2%) | 12/13 | **0** | 1 | no |
+| photo hard | B-weekly-blocks-rollover | cli, no preprocessing | 2090x1646 | 389 | NOT FOUND | 21/0 | 0/21 (0.0%) | 0/13 | **0** | 0 | no |
+| photo hard | B-weekly-blocks-rollover | cli, preprocessed | 2090x1646 | 2770 | found | 21/21 | 21/21 (100.0%) | 13/13 | **0** | 0 | no |
+| photo hard | B-weekly-blocks-rollover | wasm, preprocessed | 2090x1646 | 2752 | found | 21/21 | 21/21 (100.0%) | 13/13 | **0** | 0 | no |
+| pdf text | B-weekly-blocks-rollover | pdf.js text layer (no OCR) | A4 | 36 | found | 21/21 | 21/21 (100.0%) | 13/13 | **0** | 0 | no |
+| pdf scan | B-weekly-blocks-rollover | pdf.js render x3 + preprocessed cli | A4-wide | 3182 | found | 21/21 | 21/21 (100.0%) | 13/13 | **0** | 0 | no |
+| screen 1x | C-dense-compact-times | cli, no preprocessing | 1762x280 | 291 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/8 | **0** | 0 | no |
+| screen 1x | C-dense-compact-times | cli, preprocessed | 1762x280 | 1566 | found | 14/14 | 14/14 (100.0%) | 8/8 | **0** | 0 | no |
+| screen 1x | C-dense-compact-times | wasm, no preprocessing | 1762x280 | 235 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/8 | **0** | 0 | no |
+| screen 1x | C-dense-compact-times | wasm, preprocessed | 1762x280 | 1802 | found | 14/14 | 14/14 (100.0%) | 8/8 | **0** | 0 | no |
+| photo mild | C-dense-compact-times | cli, no preprocessing | 2838x705 | 280 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/8 | **0** | 0 | no |
+| photo mild | C-dense-compact-times | cli, preprocessed | 2838x705 | 1851 | found | 14/14 | 14/14 (100.0%) | 8/8 | **0** | 0 | no |
+| photo mild | C-dense-compact-times | wasm, preprocessed | 2838x705 | 1734 | found | 14/14 | 14/14 (100.0%) | 8/8 | **0** | 0 | no |
+| photo moderate | C-dense-compact-times | cli, no preprocessing | 2879x809 | 216 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/8 | **0** | 0 | no |
+| photo moderate | C-dense-compact-times | cli, preprocessed | 2879x809 | 1706 | found | 14/14 | 12/14 (85.7%) | 7/8 | **0** | 2 | no |
+| photo moderate | C-dense-compact-times | wasm, preprocessed | 2879x809 | 1527 | found | 14/14 | 13/14 (92.9%) | 8/8 | **0** | 1 | no |
+| photo hard | C-dense-compact-times | cli, no preprocessing | 2912x909 | 197 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/8 | **0** | 0 | no |
+| photo hard | C-dense-compact-times | cli, preprocessed | 2912x909 | 1488 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/8 | **0** | 0 | no |
+| photo hard | C-dense-compact-times | wasm, preprocessed | 2912x909 | 1625 | NOT FOUND | 14/0 | 0/14 (0.0%) | 0/8 | **0** | 0 | no |
+| pdf text | C-dense-compact-times | pdf.js text layer (no OCR) | A4 | 33 | found | 14/14 | 8/14 (57.1%) | 2/8 | **0** | 6 | no |
+| pdf scan | C-dense-compact-times | pdf.js render x3 + preprocessed cli | A4-wide | 1793 | found | 14/14 | 13/14 (92.9%) | 8/8 | **0** | 1 | no |
+| screen 1x | D-personal-weeks-key | cli, no preprocessing | 1222x341 | 274 | found | 28/28 | 28/28 (100.0%) | 18/18 | **0** | 0 | no |
+| screen 1x | D-personal-weeks-key | cli, preprocessed | 1222x341 | 1240 | found | 28/28 | 28/28 (100.0%) | 18/18 | **0** | 0 | no |
+| screen 1x | D-personal-weeks-key | wasm, no preprocessing | 1222x341 | 254 | found | 28/28 | 28/28 (100.0%) | 18/18 | **0** | 0 | no |
+| screen 1x | D-personal-weeks-key | wasm, preprocessed | 1222x341 | 966 | found | 28/28 | 28/28 (100.0%) | 18/18 | **0** | 0 | no |
+| photo mild | D-personal-weeks-key | cli, no preprocessing | 2033x765 | 289 | NOT FOUND | 28/0 | 0/28 (0.0%) | 0/18 | **0** | 0 | no |
+| photo mild | D-personal-weeks-key | cli, preprocessed | 2033x765 | 1163 | found | 28/28 | 28/28 (100.0%) | 18/18 | **0** | 0 | no |
+| photo mild | D-personal-weeks-key | wasm, preprocessed | 2033x765 | 1200 | found | 28/28 | 28/28 (100.0%) | 18/18 | **0** | 0 | no |
+| photo moderate | D-personal-weeks-key | cli, no preprocessing | 2070x842 | 320 | NOT FOUND | 28/0 | 0/28 (0.0%) | 0/18 | **0** | 0 | no |
+| photo moderate | D-personal-weeks-key | cli, preprocessed | 2070x842 | 1249 | found | 28/28 | 28/28 (100.0%) | 18/18 | **0** | 0 | no |
+| photo moderate | D-personal-weeks-key | wasm, preprocessed | 2070x842 | 942 | found | 28/28 | 28/28 (100.0%) | 18/18 | **0** | 0 | no |
+| photo hard | D-personal-weeks-key | cli, no preprocessing | 2106x915 | 192 | NOT FOUND | 28/0 | 0/28 (0.0%) | 0/18 | **0** | 0 | no |
+| photo hard | D-personal-weeks-key | cli, preprocessed | 2106x915 | 1110 | found | 28/28 | 26/28 (92.9%) | 17/18 | **0** | 2 | no |
+| photo hard | D-personal-weeks-key | wasm, preprocessed | 2106x915 | 1081 | found | 28/28 | 26/28 (92.9%) | 17/18 | **0** | 2 | no |
+| pdf text | D-personal-weeks-key | pdf.js text layer (no OCR) | A4 | 38 | found | 28/28 | 28/28 (100.0%) | 18/18 | **0** | 0 | no |
+| pdf scan | D-personal-weeks-key | pdf.js render x3 + preprocessed cli | A4-wide | 1470 | found | 28/28 | 28/28 (100.0%) | 18/18 | **0** | 0 | no |
 
 Per-field precision / recall:
 
-| Format | Scale | PSM | date P / R | kind P / R | code P / R | start P / R | end P / R |
+| Suite | Format | Pipeline | date P / R | kind P / R | code P / R | start P / R | end P / R |
 |---|---|---|---|---|---|---|---|
-| A-grid-two-week | 1x | 3 | 100.0% / 92.9% | 100.0% / 92.9% | 100.0% / 92.9% | 100.0% / 88.9% | 100.0% / 88.9% |
-| A-grid-two-week | 1x | 4 | 100.0% / 92.9% | 100.0% / 100.0% | 100.0% / 92.9% | 100.0% / 88.9% | 100.0% / 88.9% |
-| A-grid-two-week | 1x | 11 | 100.0% / 57.1% | 100.0% / 57.1% | 100.0% / 50.0% | 100.0% / 22.2% | 100.0% / 22.2% |
-| A-grid-two-week | 2x | 3 | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
-| A-grid-two-week | 2x | 4 | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
-| A-grid-two-week | 2x | 11 | 100.0% / 57.1% | 100.0% / 57.1% | 100.0% / 57.1% | 100.0% / 33.3% | 100.0% / 33.3% |
-| B-weekly-blocks-rollover | 1x | 3 | 100.0% / 95.2% | 100.0% / 85.7% | 100.0% / 81.0% | 100.0% / 69.2% | 100.0% / 69.2% |
-| B-weekly-blocks-rollover | 1x | 4 | 100.0% / 95.2% | 100.0% / 95.2% | 100.0% / 90.5% | 100.0% / 84.6% | 100.0% / 84.6% |
-| B-weekly-blocks-rollover | 1x | 11 | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 95.2% | 100.0% / 84.6% | 100.0% / 84.6% |
-| B-weekly-blocks-rollover | 2x | 3 | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
-| B-weekly-blocks-rollover | 2x | 4 | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
-| B-weekly-blocks-rollover | 2x | 11 | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
-| C-dense-compact-times | 1x | 3 | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
-| C-dense-compact-times | 1x | 4 | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
-| C-dense-compact-times | 1x | 11 | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
-| C-dense-compact-times | 2x | 3 | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
-| C-dense-compact-times | 2x | 4 | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
-| C-dense-compact-times | 2x | 11 | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| screen 1x | A-grid-two-week | cli, no preprocessing | 100.0% / 92.9% | 100.0% / 100.0% | 100.0% / 92.9% | 100.0% / 88.9% | 100.0% / 88.9% |
+| screen 1x | A-grid-two-week | cli, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| screen 1x | A-grid-two-week | wasm, no preprocessing | 100.0% / 92.9% | 100.0% / 100.0% | 100.0% / 92.9% | 100.0% / 88.9% | 100.0% / 88.9% |
+| screen 1x | A-grid-two-week | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo mild | A-grid-two-week | cli, no preprocessing | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| photo mild | A-grid-two-week | cli, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo mild | A-grid-two-week | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo moderate | A-grid-two-week | cli, no preprocessing | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| photo moderate | A-grid-two-week | cli, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo moderate | A-grid-two-week | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo hard | A-grid-two-week | cli, no preprocessing | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| photo hard | A-grid-two-week | cli, preprocessed | 100.0% / 85.7% | 100.0% / 92.9% | 100.0% / 92.9% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo hard | A-grid-two-week | wasm, preprocessed | 100.0% / 85.7% | 100.0% / 92.9% | 100.0% / 92.9% | 100.0% / 100.0% | 100.0% / 100.0% |
+| pdf text | A-grid-two-week | pdf.js text layer (no OCR) | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 85.7% | 100.0% / 77.8% | 100.0% / 77.8% |
+| pdf scan | A-grid-two-week | pdf.js render x3 + preprocessed cli | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| screen 1x | B-weekly-blocks-rollover | cli, no preprocessing | 100.0% / 95.2% | 100.0% / 95.2% | 100.0% / 90.5% | 100.0% / 84.6% | 100.0% / 84.6% |
+| screen 1x | B-weekly-blocks-rollover | cli, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| screen 1x | B-weekly-blocks-rollover | wasm, no preprocessing | 100.0% / 90.5% | 100.0% / 81.0% | 100.0% / 81.0% | 100.0% / 69.2% | 100.0% / 69.2% |
+| screen 1x | B-weekly-blocks-rollover | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo mild | B-weekly-blocks-rollover | cli, no preprocessing | 100.0% / 52.4% | 100.0% / 52.4% | 100.0% / 47.6% | 100.0% / 53.8% | 100.0% / 53.8% |
+| photo mild | B-weekly-blocks-rollover | cli, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo mild | B-weekly-blocks-rollover | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo moderate | B-weekly-blocks-rollover | cli, no preprocessing | 100.0% / 4.8% | 100.0% / 4.8% | 100.0% / 4.8% | 100.0% / 7.7% | 100.0% / 7.7% |
+| photo moderate | B-weekly-blocks-rollover | cli, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo moderate | B-weekly-blocks-rollover | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 95.2% | 100.0% / 95.2% | 100.0% / 92.3% | 100.0% / 92.3% |
+| photo hard | B-weekly-blocks-rollover | cli, no preprocessing | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| photo hard | B-weekly-blocks-rollover | cli, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo hard | B-weekly-blocks-rollover | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| pdf text | B-weekly-blocks-rollover | pdf.js text layer (no OCR) | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| pdf scan | B-weekly-blocks-rollover | pdf.js render x3 + preprocessed cli | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| screen 1x | C-dense-compact-times | cli, no preprocessing | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| screen 1x | C-dense-compact-times | cli, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| screen 1x | C-dense-compact-times | wasm, no preprocessing | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| screen 1x | C-dense-compact-times | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo mild | C-dense-compact-times | cli, no preprocessing | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| photo mild | C-dense-compact-times | cli, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo mild | C-dense-compact-times | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo moderate | C-dense-compact-times | cli, no preprocessing | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| photo moderate | C-dense-compact-times | cli, preprocessed | 100.0% / 100.0% | 100.0% / 92.9% | 100.0% / 92.9% | 100.0% / 87.5% | 100.0% / 87.5% |
+| photo moderate | C-dense-compact-times | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 92.9% | 100.0% / 92.9% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo hard | C-dense-compact-times | cli, no preprocessing | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| photo hard | C-dense-compact-times | cli, preprocessed | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| photo hard | C-dense-compact-times | wasm, preprocessed | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| pdf text | C-dense-compact-times | pdf.js text layer (no OCR) | 100.0% / 100.0% | 100.0% / 57.1% | 100.0% / 57.1% | 100.0% / 25.0% | 100.0% / 25.0% |
+| pdf scan | C-dense-compact-times | pdf.js render x3 + preprocessed cli | 100.0% / 100.0% | 100.0% / 92.9% | 100.0% / 92.9% | 100.0% / 100.0% | 100.0% / 100.0% |
+| screen 1x | D-personal-weeks-key | cli, no preprocessing | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| screen 1x | D-personal-weeks-key | cli, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| screen 1x | D-personal-weeks-key | wasm, no preprocessing | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| screen 1x | D-personal-weeks-key | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo mild | D-personal-weeks-key | cli, no preprocessing | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| photo mild | D-personal-weeks-key | cli, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo mild | D-personal-weeks-key | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo moderate | D-personal-weeks-key | cli, no preprocessing | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| photo moderate | D-personal-weeks-key | cli, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo moderate | D-personal-weeks-key | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| photo hard | D-personal-weeks-key | cli, no preprocessing | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% | n/a / 0.0% |
+| photo hard | D-personal-weeks-key | cli, preprocessed | 100.0% / 100.0% | 100.0% / 96.4% | 100.0% / 92.9% | 100.0% / 94.4% | 100.0% / 94.4% |
+| photo hard | D-personal-weeks-key | wasm, preprocessed | 100.0% / 100.0% | 100.0% / 96.4% | 100.0% / 92.9% | 100.0% / 94.4% | 100.0% / 94.4% |
+| pdf text | D-personal-weeks-key | pdf.js text layer (no OCR) | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
+| pdf scan | D-personal-weeks-key | pdf.js render x3 + preprocessed cli | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% | 100.0% / 100.0% |
 
-Warnings raised: A 1x: `ambiguous_date` (the "11" header was read as "1", so that column's date was left unknown); B: `year_rollover` in every run; C 1x: `person_not_found`; some runs also raised `unknown_code` and `low_confidence`.
-
-## What the numbers show
-- **No wrong values in any of the 18 runs.** Every value that was not read reliably was left unknown, so it blocks import until the user answers. Precision was 100% wherever anything was predicted. No colleague's name reached any DraftBatch.
-- **Resolution matters most.** At 2x, PSM 3 and 4 gave 100% exact entries on all three formats (49/49 entries). At 1x the same formats lost single-letter codes, a header digit ("11" read as "1") and wrapped override cells.
-- **PSM 11 (sparse text) drops isolated single letters** (E, L, N) on the code-only grid (A: 50% and 57% exact). PSM 4 was best or joint best at 1x, so it is now the engine default.
-- **Small text at 1x failed safely.** C at 12 px and 1x: OCR read "SAM R." as "SAM." with the initial lost, so no row was chosen. The user gets "Your row was not found" rather than another person's shifts.
-
-## Problems found and fixed using the benchmark
-The pilot runs, before commit `f393da2`, exposed problems that the unit fixtures had missed. Each is fixed and covered by a regression test in `tests/layout.test.ts`:
-1. **Confidently wrong month.** In A at 1x with PSM 3, "11" was read as "1". That looked like a month wrap, and the old title-month rule put all 14 entries in November, giving 55 wrong values. The title month is now chosen by scoring both readings over the whole sequence.
-2. The weekday line sat 2.7 text heights above the day numbers at 1x, beyond the old 2.5-height merge limit, so weekdays were not used as a check. The limit is now 4 heights.
-3. "SAM R." was read as "SAMR,." and not matched. A matching tier that ignores spaces was added.
-4. The renderer let wide tables be squeezed by the viewport, which made cells overflow. This was unrealistic, so the screenshot is now cropped to the table at its natural width. Only the harness changed.
+## What changed since sprint 1 and why
+1. **Image pipeline.** Without it, a 2.5 degree rotation was enough to merge rows (sprint-1 layout); one pilot run produced 62 wrong values (rows mixed, a misread "2" turning the rota into November). Fixes, each with a regression test: word-box levelling, geometry-bounded header dates, no month guess without printed weekdays, the row-coherence guard, and distrust of a code next to unrecognised text.
+2. **Rule removal** made Tesseract read preprocessed tables row by row (PSM 6); with the grid lines left in, it read columns.
+3. **The binary second pass** (Sauvola, larger text) never beat the grey reading in a full run, so it is off by default (`BINARY_PASS` remains available).
 
 ## Not measured
-Photos (perspective, blur, lighting, paper texture), PDFs (not supported in v0.1), handwriting, merged cells spanning several days, other languages and other OCR engines (Phase 4 on-device engine), as well as running time on phones.
+Real photos and real employer layouts; handwriting; folded, curled or glossy paper; very low light; photos rotated by 90 or 180 degrees (EXIF orientation is applied by the decoder, but an unrotated sideways photo is not detected); the native recognisers; phones (time and memory); languages other than English.
