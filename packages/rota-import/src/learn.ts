@@ -7,6 +7,7 @@
 import type { DraftBatch, DraftShift, RotaTemplate } from '@synclife/contracts';
 import type { TemplateSuggestion } from './legend';
 import { cleanText, looksSuspicious, normaliseKey } from './text';
+import { MAX_ALIASES, MAX_ALIAS_LENGTH } from './template';
 
 const keyOf = (s: string) => normaliseKey(s).replace(/ /g, '');
 const BY_USER = 'Entered by you.';
@@ -27,8 +28,8 @@ export interface LearnInput {
  * Suggestions for the user's template from a confirmed import:
  *  - add-alias: the user's row label as printed, when it matched only loosely (OCR-tolerant,
  *    initials or a near match);
- *  - add-code: a printed code the user mapped to one of their codes every time it appeared
- *    (contract templates have no code aliases, so the mapping is a code with the same definition);
+ *  - add-code-alias: a printed code the user mapped to one of their codes every time it appeared
+ *    becomes an alias of that code (v0.3 ShiftCodeDef.aliases; events keep the code itself);
  *  - update-code: times the user entered for a code at least twice, identically, that differ
  *    from the template.
  */
@@ -56,17 +57,16 @@ export function learnFromConfirmedImport(input: LearnInput): TemplateSuggestion[
     const printed = old?.code.value === null ? old.code.evidence?.text : undefined;
     if (!printed || !/^[A-Za-z0-9/]{1,8}$/.test(printed)) continue;
     const k = keyOf(printed);
-    if (!k || template.codes.some((c) => keyOf(c.code) === k)) continue;
+    if (!k || template.codes.some((c) => keyOf(c.code) === k || (c.aliases ?? []).some((a) => keyOf(a) === k))) continue;
     mapped.set(printed, new Set([...(mapped.get(printed) ?? []), s.code.value]));
     if (!firstEvidence.has(printed)) firstEvidence.set(printed, old!.code.evidence);
   }
   for (const [printed, targets] of mapped) {
     if (targets.size !== 1) continue; // the same mark meant different things: nothing to learn
     const target = template.codes.find((c) => keyOf(c.code) === keyOf([...targets][0]!));
-    if (!target || printed.length > 12) continue;
-    const def = { ...target, code: printed };
+    if (!target || printed.length > MAX_ALIAS_LENGTH || (target.aliases ?? []).length >= MAX_ALIASES) continue;
     const evidence = firstEvidence.get(printed);
-    out.push({ type: 'add-code', def, reason: `You chose ${target.code} (${target.label}) for "${printed}" on this rota.`, ...(evidence ? { evidence } : {}) });
+    out.push({ type: 'add-code-alias', code: target.code, alias: printed, reason: `You chose ${target.code} (${target.label}) for "${printed}" on this rota.`, ...(evidence ? { evidence } : {}) });
   }
 
   // 3. Times the user keeps entering for a code.

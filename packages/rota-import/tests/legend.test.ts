@@ -105,10 +105,12 @@ test('learning from a confirmed import: printed code mapping, row alias as print
     }
   }
   const learnt = learnFromConfirmedImport({ template: SAM_TEMPLATE, extracted: extracted.value, confirmed });
-  const view = learnt.map((x) => (x.type === 'add-alias' ? ['alias', x.alias] : x.type === 'add-code' ? ['code', x.def.code, x.def.label] : ['times', x.code, x.changes.start, x.changes.end]));
+  const view = learnt.map((x) =>
+    x.type === 'add-alias' ? ['alias', x.alias] : x.type === 'add-code' ? ['code', x.def.code, x.def.label] : x.type === 'add-code-alias' ? ['code alias', x.code, x.alias] : ['times', x.code, x.changes.start, x.changes.end],
+  );
   assert.deepEqual(view, [
     ['alias', 'S. ROBERTS'],
-    ['code', 'XT', 'Training'],
+    ['code alias', 'TR', 'XT'],
     ['times', 'TR', '09:00', '17:00'],
     ['times', 'E', '07:30', '15:30'],
   ]);
@@ -116,6 +118,12 @@ test('learning from a confirmed import: printed code mapping, row alias as print
   assert.ok(applied.ok);
   assert.ok(applied.value.personAliases.includes('S. ROBERTS'));
   assert.equal(applied.value.shared, false);
+  // v0.3: "XT" is now an alias of TR, so the next import reads it as TR (the event keeps "TR").
+  assert.deepEqual(applied.value.codes.find((c) => c.code === 'TR')!.aliases, ['XT']);
+  const again = await a.extract({ kind: 'ocr', name: 'r.png', document: buildOcrDocument(spec) }, applied.value, SAM_CTX);
+  assert.ok(again.ok);
+  assert.deepEqual(again.value.shifts.map((x) => x.code.value), ['TR', 'E', 'TR', 'E', 'E', 'OFF', 'OFF']);
+  assert.ok(learnFromConfirmedImport({ template: applied.value, extracted: extracted.value, confirmed }).every((x) => x.type !== 'add-code-alias'), 'nothing to learn twice');
 
   // The same mark mapped to two different codes teaches nothing; excluded drafts are ignored.
   let mixed: DraftBatch = extracted.value;
@@ -125,6 +133,6 @@ test('learning from a confirmed import: printed code mapping, row alias as print
     assert.ok(r.ok);
     mixed = r.value;
   }
-  assert.ok(!learnFromConfirmedImport({ template: SAM_TEMPLATE, extracted: extracted.value, confirmed: mixed }).some((x) => x.type === 'add-code'));
+  assert.ok(!learnFromConfirmedImport({ template: SAM_TEMPLATE, extracted: extracted.value, confirmed: mixed }).some((x) => x.type === 'add-code' || x.type === 'add-code-alias'));
   assert.deepEqual(learnFromConfirmedImport({ template: { ...SAM_TEMPLATE, id: SAM_CTX.calendarId }, extracted: extracted.value, confirmed }), [], 'another template learns nothing');
 });

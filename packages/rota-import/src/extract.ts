@@ -223,7 +223,11 @@ export function codeSnapshot(template: RotaTemplate, shifts: DraftShift[]): NonN
   return [...template.codes]
     .sort((a, b) => rank(a) - rank(b))
     .slice(0, 50)
-    .map((c) => ({ code: c.code.trim(), label: c.label.trim().slice(0, 40), kind: c.kind }));
+    .map((c) => {
+      // v0.3: with the code's aliases (the owner's own data, validated with the template).
+      const aliases = (c.aliases ?? []).map((a) => a.trim()).filter(Boolean);
+      return { code: c.code.trim(), label: c.label.trim().slice(0, 40), kind: c.kind, ...(aliases.length ? { aliases } : {}) };
+    });
 }
 
 export interface ExtractDetails {

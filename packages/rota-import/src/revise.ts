@@ -44,8 +44,9 @@ export function reviseDraft(batch: DraftBatch, template: RotaTemplate, draftId: 
       s.code = userField(old.code, null);
       s.kind = 'unknown';
     } else {
+      // The template's code, or one of its aliases (v0.3): the draft always keeps the code itself.
       const key = normaliseKey(changes.code).replace(/ /g, '');
-      const def = template.codes.find((c) => normaliseKey(c.code).replace(/ /g, '') === key);
+      const def = template.codes.find((c) => normaliseKey(c.code).replace(/ /g, '') === key) ?? template.codes.find((c) => (c.aliases ?? []).some((a) => normaliseKey(a).replace(/ /g, '') === key));
       if (!def) return err('invalid', 'Choose a code from your template.', { issues: [{ path: 'code', message: 'Unknown code' }] });
       s.code = userField(old.code, def.code);
       s.kind = def.kind;

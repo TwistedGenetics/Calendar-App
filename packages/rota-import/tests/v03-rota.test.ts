@@ -2,10 +2,11 @@
 // replaces work (only on explicit confirmation) and deleted-event retention on undo.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { parseDraftBatch } from '@synclife/contracts';
 import type { DraftBatch, FieldEvidence } from '@synclife/contracts';
 import { buildOcrDocument } from '../fixtures/builder';
 import { ALL_FIXTURES, doc, NIGHTS, SAM_TEMPLATE, TWO_WEEK } from '../fixtures/rotas';
-import { reviseDraft } from '../src/index';
+import { reviseDraft, suggestFromLegend, validateTemplate } from '../src/index';
 import { adapter, extractDoc, extractFixture } from './helpers/setup';
 
 const fieldsOf = (b: DraftBatch) => b.shifts.flatMap((s) => [s.date, s.code, s.start, s.end, s.breakMinutes] as FieldEvidence<unknown>[]);
@@ -47,4 +48,57 @@ test('v0.3 FieldEvidence.source: every value says where it came from; empty fiel
   assert.ok(cleared.ok);
   const c = cleared.value.shifts.find((s) => s.draftId === target.draftId)!;
   assert.deepEqual([c.start.value, c.start.source, c.end.source], [null, undefined, 'user']);
+});
+
+const withAliases = (aliases: Record<string, string[]>) => ({ ...SAM_TEMPLATE, codes: SAM_TEMPLATE.codes.map((c) => (aliases[c.code] ? { ...c, aliases: aliases[c.code] } : { ...c })) });
+
+test('v0.3 ShiftCodeDef.aliases: validated with the template (at most 10, 1-12 characters, unique, never a code)', () => {
+  const okT = validateTemplate(withAliases({ TR: ['XT', 'T/R'], AL: ['A/L', 'HOL'] }));
+  assert.ok(okT.ok, JSON.stringify(!okT.ok && okT.error));
+  const bad = (aliases: Record<string, string[]>, message: RegExp) => {
+    const r = validateTemplate(withAliases(aliases));
+    assert.ok(!r.ok && r.error.issues!.some((i) => /aliases/.test(i.path) && message.test(i.message)), JSON.stringify(aliases));
+  };
+  bad({ TR: Array.from({ length: 11 }, (_, i) => `T${i}`) }, /at most 10/);
+  bad({ TR: ['THIRTEENCHARS'] }, /1 to 12/);
+  bad({ TR: ['  '] }, /1 to 12/);
+  bad({ TR: [42 as unknown as string] }, /1 to 12/);
+  bad({ TR: [' e '] }, /same as a code/);
+  bad({ TR: ['al'] }, /same as a code/);
+  bad({ TR: ['XT'], E: [' xt'] }, /Duplicate alias/);
+  bad({ SL: ['A/L'] }, /reads the same as another code/);
+  bad({ TR: ['X-T'], E: ['XT'] }, /reads the same/);
+});
+
+test('v0.3 ShiftCodeDef.aliases: matching uses aliases, events keep the canonical code', async () => {
+  const template = withAliases({ TR: ['XT', 'T/R'], AL: ['A/L', 'HOL'], OFF: ['R'] });
+  const spec = {
+    title: ['Ward 7 Rota December 2026'],
+    blocks: [{ weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], header: ['7', '8', '9', '10', '11', '12', '13'], rows: [{ label: 'SAM R.', cells: ['XT', 't/r', 'A/L', 'HOL', 'R', 'E', 'XT 09:00-17:00'] }] }],
+  };
+  const b = await extractDoc(adapter(), buildOcrDocument(spec), template);
+  assert.deepEqual(
+    b.shifts.map((s) => [s.code.value, s.kind, s.unresolved.length]),
+    [['TR', 'shift', 2], ['TR', 'shift', 2], ['AL', 'leave', 0], ['AL', 'leave', 0], ['OFF', 'off', 0], ['E', 'shift', 0], ['TR', 'shift', 0]],
+  );
+  const viaAlias = b.shifts[0]!.code;
+  assert.ok(viaAlias.source === 'printed' && viaAlias.confidence > 0.9 && /your alias for TR/.test(viaAlias.note ?? ''));
+  assert.equal(b.shifts[5]!.code.note, undefined, 'a code printed as itself has no alias note');
+  assert.deepEqual([b.shifts[6]!.start.value, b.shifts[6]!.end.value], ['09:00', '17:00']);
+  // The codes snapshot carries the aliases and still passes the contract's checks.
+  assert.deepEqual(b.codes!.find((c) => c.code === 'TR')!.aliases, ['XT', 'T/R']);
+  assert.ok(parseDraftBatch(b).ok);
+  // Without the aliases those cells are not in the template.
+  const plain = await extractDoc(adapter(), buildOcrDocument(spec));
+  assert.ok(plain.shifts.filter((s) => s.code.value === null).length >= 3);
+  // The review screen accepts an alias for a code and stores the code itself.
+  const r = reviseDraft(b, template, b.shifts[4]!.draftId, { code: 'hol' });
+  assert.ok(r.ok && r.value.shifts[4]!.code.value === 'AL' && r.value.shifts[4]!.code.source === 'user');
+  // Events created from the batch carry the canonical code.
+  const proposal = adapter({ templates: [template] }).compare(b, []);
+  const codes = proposal.additions.map((a) => (a.draft as { shiftCode?: string }).shiftCode).filter(Boolean);
+  assert.ok(codes.length && codes.every((c) => ['TR', 'AL', 'OFF', 'E'].includes(c!)));
+  // A rota key that lists an alias explains the code it belongs to (no duplicate code is suggested).
+  const s = suggestFromLegend(template, [{ code: 'XT', label: 'Training', kind: 'shift', start: '09:00', end: '17:00', evidence: { bbox: { x0: 0, y0: 0, x1: 1, y1: 1 }, text: 'XT Training' }, confidence: 0.9 }]);
+  assert.deepEqual(s.map((x) => [x.type, x.type === 'update-code' ? x.code : '']), [['update-code', 'TR']]);
 });

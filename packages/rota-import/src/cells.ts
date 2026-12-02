@@ -191,26 +191,35 @@ interface CodeHit {
 
 function matchCodes(cell: CellText, template: RotaTemplate): { hits: CodeHit[]; unknown: Piece[]; marks: boolean } {
   const hits: CodeHit[] = [];
-  // Codes that contain separators ("A/L") are matched before the text is split.
-  const separated = template.codes.filter((c) => /[^A-Za-z0-9]/.test(c.code.trim())).sort((a, b) => b.code.length - a.code.length);
-  for (const def of separated) {
-    const pattern = Array.from(def.code.trim(), (ch) => (/[A-Za-z0-9]/.test(ch) ? ch : `\\s*${ch.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')}\\s*`)).join('');
+  // Every printed form of each code: the code itself, then its aliases (v0.3). A hit always
+  // records the canonical def, so events keep the template's code.
+  const forms = template.codes.flatMap((def) => [{ def, text: def.code.trim(), alias: false }, ...(def.aliases ?? []).map((a) => ({ def, text: a.trim(), alias: true }))]).filter((f) => f.text);
+  const aliasNote = (f: { def: ShiftCodeDef; alias: boolean }, printed: string) => (f.alias ? `Printed as "${evidenceText(printed, 20)}", your alias for ${f.def.code}.` : undefined);
+  // Forms that contain separators ("A/L") are matched before the text is split.
+  const separated = forms.filter((f) => /[^A-Za-z0-9]/.test(f.text)).sort((a, b) => b.text.length - a.text.length);
+  for (const form of separated) {
+    const pattern = Array.from(form.text, (ch) => (/[A-Za-z0-9]/.test(ch) ? ch : `\\s*${ch.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')}\\s*`)).join('');
     const re = new RegExp(`(?:^|(?<=[\\s,;+&]))${pattern}(?=$|[\\s,;+&])`, 'gi');
     let m: RegExpExecArray | null;
     const text = cell.remaining();
     while ((m = re.exec(text))) {
-      hits.push({ def, piece: cell.piece(m.index, m.index + m[0].length), confidence: 1 });
+      const note = aliasNote(form, m[0]);
+      hits.push({ def: form.def, piece: cell.piece(m.index, m.index + m[0].length), confidence: 1, ...(note ? { note } : {}) });
       cell.consume(m.index, m.index + m[0].length);
     }
   }
-  const byKey = new Map<string, ShiftCodeDef>();
+  const byKey = new Map<string, (typeof forms)[number]>();
   const byFolded = new Map<string, ShiftCodeDef[]>();
   const byLabel = new Map<string, ShiftCodeDef[]>();
-  for (const def of template.codes) {
-    const k = compact(def.code);
-    byKey.set(k, def);
+  for (const form of forms) {
+    const k = compact(form.text);
+    if (!k) continue;
+    if (!byKey.has(k)) byKey.set(k, form);
     const f = foldConfusables(k);
-    byFolded.set(f, [...(byFolded.get(f) ?? []), def]);
+    const list = byFolded.get(f) ?? [];
+    if (!list.includes(form.def)) byFolded.set(f, [...list, form.def]);
+  }
+  for (const def of template.codes) {
     const l = compact(def.label);
     if (l.length >= 3) byLabel.set(l, [...(byLabel.get(l) ?? []), def]);
   }
@@ -229,7 +238,8 @@ function matchCodes(cell: CellText, template: RotaTemplate): { hits: CodeHit[]; 
     const key = compact(core);
     const exact = byKey.get(key);
     if (exact) {
-      hits.push({ def: exact, piece, confidence: 1 });
+      const note = aliasNote(exact, core);
+      hits.push({ def: exact.def, piece, confidence: 1, ...(note ? { note } : {}) });
       continue;
     }
     const folded = byFolded.get(foldConfusables(key));
