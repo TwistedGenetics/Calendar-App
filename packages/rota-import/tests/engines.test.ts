@@ -188,3 +188,36 @@ test('in-thread WebAssembly engine: raw image bytes and preprocessed pixels', as
   assert.ok(sPre.exactEntries >= 12, `exact ${sPre.exactEntries}/14 after preprocessing`);
   await engine.dispose?.();
 });
+
+test('worker engine: a hung worker times out, an abort stops it, and both terminate the worker', async () => {
+  const made: { terminated: boolean }[] = [];
+  const silentWorker = (): WorkerLike & { terminated: boolean } => {
+    const listeners: ((e: { data: FromWorker }) => void)[] = [];
+    const w = {
+      terminated: false,
+      postMessage(m: ToWorker) {
+        if (m.type === 'init') queueMicrotask(() => listeners.forEach((l) => l({ data: { type: 'ready' } })));
+        // recognize: never answers
+      },
+      addEventListener(type: 'message' | 'error', l: (e: never) => void) {
+        if (type === 'message') listeners.push(l as (e: { data: FromWorker }) => void);
+      },
+      terminate() {
+        w.terminated = true;
+      },
+    };
+    made.push(w);
+    return w;
+  };
+  const engine = createTesseractWorkerEngine({ createWorker: silentWorker, coreScriptUrl: '/ocr/x.js', loadWasm: async () => new Uint8Array(4), loadLangData: async () => new Uint8Array(4), timeoutMs: 50 });
+  const image = { bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), mimeType: 'image/png' };
+  const timedOut = await engine.recognize(image);
+  assert.ok(!timedOut.ok && /too long/.test(timedOut.error.message));
+  assert.equal(made[0]!.terminated, true);
+  const controller = new AbortController();
+  const pending = engine.recognize(image, { signal: controller.signal });
+  setTimeout(() => controller.abort(), 10);
+  const aborted = await pending;
+  assert.ok(!aborted.ok && /cancelled/.test(aborted.error.message));
+  assert.equal(made[1]!.terminated, true, 'a new worker was started and then stopped');
+});

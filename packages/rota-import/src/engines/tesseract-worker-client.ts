@@ -107,11 +107,16 @@ export function createTesseractWorkerEngine(options: TesseractWorkerEngineOption
           resolve(r);
         };
         pending.set(id, finish);
-        opts.signal?.addEventListener('abort', () => {
-          pending.delete(id);
-          finish(err('unknown', 'Text recognition was cancelled.'));
-          reset(); // a running WebAssembly call can only be stopped with the worker
-        });
+        opts.signal?.addEventListener(
+          'abort',
+          () => {
+            if (!pending.has(id)) return; // already finished
+            pending.delete(id);
+            finish(err('unknown', 'Text recognition was cancelled.'));
+            reset(); // a running WebAssembly call can only be stopped with the worker
+          },
+          { once: true },
+        );
         if (image.pixels) {
           const data = copyBuffer(image.pixels.data);
           w.postMessage({ type: 'recognize', id, psm, pixels: { width: image.pixels.width, height: image.pixels.height, channels: image.pixels.channels, data } }, [data]);
