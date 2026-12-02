@@ -16,10 +16,11 @@ import type {
   UserId,
 } from '@synclife/contracts';
 import type { HouseholdBackup, MemoryBackend, RestoreSummary } from '../backend/types';
+import { sha256Hex } from '../core/crypto';
 import { clone, isPlainObject, isUuid, randomUuid } from '../util';
 import { createEventStream } from './event-stream';
 import type { EventStream } from './event-stream';
-import { createHttpTransport } from './http-transport';
+import { createHttpTransport, normaliseBaseUrl } from './http-transport';
 import type { HttpTransport } from './http-transport';
 import { createMemoryKeyValueStore } from './kv';
 import type { KeyValueStore } from './kv';
@@ -29,8 +30,36 @@ import type { SyncClient } from './sync-client';
 import { createInProcessTransport } from './transport';
 import type { InProcessTransport, SyncTransport } from './transport';
 
-/** SecureStorage key of the session (token, user ID, expiry). */
+/** SecureStorage key of the session (token, user ID, expiry). For a household server it is namespaced: see serverNamespace. */
 export const SESSION_KEY = 'synclife.session.v1';
+
+/**
+ * ui-008: one namespace per household server, so credentials and caches are never
+ * shared between servers (ISS-052). The first 128 bits of
+ * SHA-256("synclife-server:" + normalised base URL), hex. This is the derivation
+ * Stream A used in sprint 3, so data it stored is found unchanged.
+ */
+export function serverNamespace(normalisedBaseUrl: string): string {
+  return sha256Hex(`synclife-server:${normalisedBaseUrl}`).slice(0, 32);
+}
+
+/** A secure-storage key inside a server's namespace (`key:<namespace>`; within the platform key pattern). */
+export const namespacedKey = (key: string, namespace: string): string => `${key}:${namespace}`;
+
+/** The default IndexedDB database of a server's cache and queue. */
+export const cacheDatabaseName = (namespace: string): string => `synclife-sync-${namespace}`;
+
+/** Sprint 3 UI normalisation (it kept one trailing slash fewer), used only to find data stored under it. */
+function legacyUiNormalisation(baseUrl: string): string | null {
+  try {
+    const url = new URL(baseUrl.trim());
+    url.hash = '';
+    url.search = '';
+    return url.toString().replace(/\/$/, '');
+  } catch {
+    return null;
+  }
+}
 
 export interface Connection {
   auth: AuthAdapter;
@@ -102,6 +131,8 @@ const unreadable = (): Result<never> => err('unknown', 'The server sent data thi
 interface ConnectionParts {
   transport: SyncTransport;
   secureStorage: SecureStorage;
+  /** Secure-storage key of this connection's session. */
+  sessionKey: string;
   store: KeyValueStore;
   now: () => Date;
   stream: EventStream | null;
@@ -114,7 +145,7 @@ function createConnection(parts: ConnectionParts): Connection {
   let closed = false;
   const repository = createSyncClient({ transport, store, clock: () => parts.now().toISOString() });
 
-  const readSession = async (): Promise<StoredSession | null> => parseStoredSession(await secureStorage.get(SESSION_KEY));
+  const readSession = async (): Promise<StoredSession | null> => parseStoredSession(await secureStorage.get(parts.sessionKey));
 
   const startBackground = () => {
     if (closed) return;
@@ -124,7 +155,7 @@ function createConnection(parts: ConnectionParts): Connection {
 
   async function establish(grant: { token: string; session: AuthSession }): Promise<Result<AuthSession>> {
     const stored: StoredSession = { token: grant.token, userId: grant.session.userId, expiresAt: grant.session.expiresAt };
-    await secureStorage.set(SESSION_KEY, JSON.stringify(stored));
+    await secureStorage.set(parts.sessionKey, JSON.stringify(stored));
     startBackground();
     return ok(clone(grant.session));
   }
@@ -170,7 +201,7 @@ function createConnection(parts: ConnectionParts): Connection {
       stream?.stop();
       // Revoke on the server when reachable (the client sends the token), then wipe the token, cache and queue.
       await repository.signOut();
-      await secureStorage.delete(SESSION_KEY);
+      await secureStorage.delete(parts.sessionKey);
       return ok(null);
     },
     async currentAccount() {
@@ -180,7 +211,7 @@ function createConnection(parts: ConnectionParts): Connection {
         if (r.error.code === 'unauthorized' && r.error.reason === 'invalid_token') {
           // Expired or revoked: forget the token, keep queued work for the next sign-in of the same account.
           stream?.stop();
-          await secureStorage.delete(SESSION_KEY);
+          await secureStorage.delete(parts.sessionKey);
           return ok(null);
         }
         return r;
@@ -265,8 +296,8 @@ function createConnection(parts: ConnectionParts): Connection {
   };
 }
 
-function defaultStore(): KeyValueStore {
-  return (globalThis as { indexedDB?: unknown }).indexedDB ? createIndexedDbKeyValueStore() : createMemoryKeyValueStore();
+function defaultStore(namespace: string): KeyValueStore {
+  return (globalThis as { indexedDB?: unknown }).indexedDB ? createIndexedDbKeyValueStore(cacheDatabaseName(namespace)) : createMemoryKeyValueStore();
 }
 
 /**
@@ -276,7 +307,14 @@ function defaultStore(): KeyValueStore {
 export function createRemoteConnection(options: RemoteConnectionOptions): Connection {
   const now = options.now ?? (() => new Date());
   const doFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
-  const getToken = async () => parseStoredSession(await options.secureStorage.get(SESSION_KEY))?.token ?? null;
+  // ui-008: everything this connection keeps is inside the server's namespace.
+  const namespace = serverNamespace(normaliseBaseUrl(options.baseUrl, options.allowInsecureHttp));
+  const sessionKey = namespacedKey(SESSION_KEY, namespace);
+  const migrated = migrateLegacySession(options.secureStorage, options.baseUrl, sessionKey);
+  const getToken = async () => {
+    await migrated;
+    return parseStoredSession(await options.secureStorage.get(sessionKey))?.token ?? null;
+  };
   const transport: HttpTransport = createHttpTransport({
     baseUrl: options.baseUrl,
     getToken,
@@ -305,7 +343,8 @@ export function createRemoteConnection(options: RemoteConnectionOptions): Connec
   connection = createConnection({
     transport,
     secureStorage: options.secureStorage,
-    store: options.store ?? defaultStore(),
+    sessionKey,
+    store: options.store ?? defaultStore(namespace),
     now,
     stream,
     syncIntervalMs: options.syncIntervalMs ?? 60_000,
@@ -326,12 +365,33 @@ export function createLocalConnection(backend: MemoryBackend, options: LocalConn
   const connection = createConnection({
     transport,
     secureStorage: options.secureStorage,
+    sessionKey: SESSION_KEY,
     store: options.store ?? createMemoryKeyValueStore(),
     now: options.now ?? (() => new Date()),
     stream: null,
     syncIntervalMs: 0,
   });
   return { ...connection, transport };
+}
+
+/**
+ * Moves a session stored by the sprint 3 UI under its own normalisation of the same
+ * address to this connection's key (only differs for addresses ending in "//").
+ * The un-namespaced sprint 2 key is never read: it could belong to any server (ISS-052).
+ */
+async function migrateLegacySession(secureStorage: SecureStorage, rawBaseUrl: string, sessionKey: string): Promise<void> {
+  try {
+    const legacy = legacyUiNormalisation(rawBaseUrl);
+    if (legacy === null) return;
+    const legacyKey = namespacedKey(SESSION_KEY, serverNamespace(legacy));
+    if (legacyKey === sessionKey || (await secureStorage.get(sessionKey)) !== null) return;
+    const value = await secureStorage.get(legacyKey);
+    if (value === null) return;
+    await secureStorage.set(sessionKey, value);
+    await secureStorage.delete(legacyKey);
+  } catch {
+    // storage unavailable: nothing to move
+  }
 }
 
 /** In-memory SecureStorage for tests and the web demo (the platform provides the real one). */

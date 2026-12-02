@@ -5,7 +5,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { CalendarEvent, ChangeSet, EventDraft } from '@synclife/contracts';
-import { SESSION_KEY, createMemoryKeyValueStore, createMemorySecureStorage, createRemoteConnection } from '@synclife/sync';
+import { SESSION_KEY, createMemoryKeyValueStore, createMemorySecureStorage, createRemoteConnection, namespacedKey, serverNamespace } from '@synclife/sync';
 import type { Connection, MemoryKeyValueStore } from '@synclife/sync';
 import { MINUTE, api, errOf, startTestServer, uuid, waitFor } from './server-helpers';
 import type { TestServer } from './server-helpers';
@@ -211,7 +211,7 @@ describe('createRemoteConnection against the real server', () => {
     const token = parseToken(jamie)!;
     const r = await jamie.connection.auth.signOut();
     assert.ok(r.ok);
-    assert.equal(await jamie.secure.get(SESSION_KEY), null);
+    assert.equal(await jamie.secure.get(sessionKey()), null);
     assert.equal(Object.keys(jamie.store.snapshot()).filter((k) => k.startsWith('synclife.sync.v1:')).length, 0);
     errOf(await api(t.url, 'GET', '/v1/account', { token }), 401);
     const acct = await jamie.connection.auth.currentAccount();
@@ -229,8 +229,13 @@ describe('createRemoteConnection against the real server', () => {
     assert.ok(good.ok);
   });
 
+  /** ui-008: the session lives under this server's namespace. */
+  function sessionKey(): string {
+    return namespacedKey(SESSION_KEY, serverNamespace(t.url));
+  }
+
   function parseToken(d: Device): string | null {
-    const raw = d.secure.snapshot()[SESSION_KEY];
+    const raw = d.secure.snapshot()[sessionKey()];
     return raw ? (JSON.parse(raw) as { token: string }).token : null;
   }
 });

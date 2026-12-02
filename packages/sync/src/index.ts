@@ -74,7 +74,7 @@ export { createHttpTransport, normaliseBaseUrl } from './client/http-transport';
 export type { HttpTransport, HttpTransportOptions } from './client/http-transport';
 export { createEventStream } from './client/event-stream';
 export type { EventStream, EventStreamOptions } from './client/event-stream';
-export { SESSION_KEY, createLocalConnection, createMemorySecureStorage, createRemoteConnection } from './client/connection';
+export { SESSION_KEY, cacheDatabaseName, createLocalConnection, createMemorySecureStorage, createRemoteConnection, namespacedKey, serverNamespace } from './client/connection';
 export type { Connection, LocalConnectionOptions, RemoteConnectionOptions } from './client/connection';
 export type { KeyValueStore, MemoryKeyValueStore } from './client/kv';
 
