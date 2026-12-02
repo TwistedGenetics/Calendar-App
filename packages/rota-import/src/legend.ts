@@ -147,9 +147,14 @@ export function findLegend(layout: Layout, userLines: Set<Line>): LegendEntry[] 
 export type TemplateSuggestion =
   | { type: 'add-code'; def: ShiftCodeDef; reason: string; evidence?: { bbox?: BoundingBox; text?: string } }
   | { type: 'update-code'; code: string; changes: Partial<Pick<ShiftCodeDef, 'start' | 'end' | 'breakMinutes' | 'label'>>; reason: string; evidence?: { bbox?: BoundingBox; text?: string } }
-  | { type: 'add-alias'; alias: string; reason: string; evidence?: { bbox?: BoundingBox; text?: string } };
+  | { type: 'add-alias'; alias: string; reason: string; evidence?: { bbox?: BoundingBox; text?: string } }
+  /** v0.3: another way the rota prints one of the user's codes (ShiftCodeDef.aliases). */
+  | { type: 'add-code-alias'; code: string; alias: string; reason: string; evidence?: { bbox?: BoundingBox; text?: string } };
 
 const keyOf = (s: string) => normaliseKey(s).replace(/ /g, '');
+/** The template code printed as `text`: by code, then by alias (v0.3). */
+const defByPrinted = (template: RotaTemplate, text: string) =>
+  template.codes.find((c) => keyOf(c.code) === keyOf(text)) ?? template.codes.find((c) => (c.aliases ?? []).some((a) => keyOf(a) === keyOf(text)));
 
 /** Suggestions for the user's template from a rota's key. Never applied automatically. */
 export function suggestFromLegend(template: RotaTemplate, legend: LegendEntry[]): TemplateSuggestion[] {
@@ -157,7 +162,7 @@ export function suggestFromLegend(template: RotaTemplate, legend: LegendEntry[])
   const seen = new Set<string>();
   for (const e of legend) {
     const def =
-      (e.code ? template.codes.find((c) => keyOf(c.code) === keyOf(e.code!)) : undefined) ??
+      (e.code ? defByPrinted(template, e.code) : undefined) ??
       (!e.code && e.label ? template.codes.find((c) => keyOf(c.label) === keyOf(e.label!)) : undefined);
     const evidence = { bbox: e.evidence.bbox, text: e.evidence.text };
     if (def) {
@@ -205,6 +210,13 @@ export function applyTemplateSuggestions(template: RotaTemplate, accepted: Templ
       const def = next.codes.find((c) => keyOf(c.code) === keyOf(s.code));
       if (!def) return err('invalid', `${s.code} is not in your template.`);
       Object.assign(def, s.changes);
+    } else if (s.type === 'add-code-alias') {
+      const def = next.codes.find((c) => keyOf(c.code) === keyOf(s.code));
+      if (!def) return err('invalid', `${s.code} is not in your template.`);
+      const alias = cleanText(s.alias);
+      if (!alias || looksSuspicious(alias)) return err('invalid', 'That code cannot be added.');
+      const aliases = def.aliases ?? [];
+      if (!aliases.some((a) => keyOf(a) === keyOf(alias))) def.aliases = [...aliases, alias];
     } else if (s.type === 'add-alias') {
       const alias = cleanText(s.alias).slice(0, 80);
       if (!alias || looksSuspicious(alias)) return err('invalid', 'That name cannot be added.');

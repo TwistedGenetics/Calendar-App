@@ -1,7 +1,13 @@
 // Validation of the user's rota template (user-specific, never shared by default).
 import { err, isValidZone, localTimeSchema, ok, uuidSchema } from '@synclife/contracts';
 import type { Result, RotaTemplate } from '@synclife/contracts';
-import { normaliseKey } from './text';
+import { looksSuspicious, normaliseKey } from './text';
+
+/** Matching key of a code or alias (case, spacing and punctuation ignored). */
+export const codeKey = (s: string) => normaliseKey(s).replace(/ /g, '');
+
+export const MAX_ALIASES = 10;
+export const MAX_ALIAS_LENGTH = 12;
 
 export function validateTemplate(template: RotaTemplate): Result<RotaTemplate> {
   const issues: { path: string; message: string }[] = [];
@@ -23,7 +29,7 @@ export function validateTemplate(template: RotaTemplate): Result<RotaTemplate> {
   } else {
     const seen = new Set<string>();
     t.codes.forEach((c, i) => {
-      const key = typeof c?.code === 'string' ? normaliseKey(c.code).replace(/ /g, '') : '';
+      const key = typeof c?.code === 'string' ? codeKey(c.code) : '';
       if (!key || c.code.trim().length > 12) issues.push({ path: `codes.${i}.code`, message: 'Expected a code of 1 to 12 characters' });
       else if (seen.has(key)) issues.push({ path: `codes.${i}.code`, message: 'Duplicate code' });
       seen.add(key);
@@ -34,6 +40,37 @@ export function validateTemplate(template: RotaTemplate): Result<RotaTemplate> {
       if (c.breakMinutes !== undefined && (!Number.isInteger(c.breakMinutes) || c.breakMinutes < 0 || c.breakMinutes > 1440)) {
         issues.push({ path: `codes.${i}.breakMinutes`, message: 'Expected whole minutes from 0 to 1440' });
       }
+    });
+    // v0.3 (rota-003): at most 10 aliases per code, each 1-12 characters, unique across the
+    // template and never equal to a code, compared as the contract does (trimmed, upper-case).
+    // Also refused: an alias that reads the same as another code's code or alias once case,
+    // spaces and punctuation are ignored (it would make matching ambiguous). "A/L" for AL is fine.
+    const upper = (x: string) => x.trim().toUpperCase();
+    const codeUpper = new Set(t.codes.map((c) => (typeof c?.code === 'string' ? upper(c.code) : '')));
+    const owner = new Map<string, number>();
+    t.codes.forEach((c, i) => {
+      if (typeof c?.code === 'string' && codeKey(c.code)) owner.set(codeKey(c.code), i);
+    });
+    const aliasUpper = new Set<string>();
+    t.codes.forEach((c, i) => {
+      if (c?.aliases === undefined) return;
+      if (!Array.isArray(c.aliases) || c.aliases.length > MAX_ALIASES) {
+        issues.push({ path: `codes.${i}.aliases`, message: `Expected at most ${MAX_ALIASES} aliases` });
+        return;
+      }
+      c.aliases.forEach((a, j) => {
+        const path = `codes.${i}.aliases.${j}`;
+        const key = typeof a === 'string' ? codeKey(a) : '';
+        if (!key || a.trim().length > MAX_ALIAS_LENGTH || looksSuspicious(a)) {
+          issues.push({ path, message: `Expected an alias of 1 to ${MAX_ALIAS_LENGTH} characters` });
+          return;
+        }
+        if (codeUpper.has(upper(a))) issues.push({ path, message: 'An alias cannot be the same as a code' });
+        else if (aliasUpper.has(upper(a))) issues.push({ path, message: 'Duplicate alias' });
+        else if (owner.has(key) && owner.get(key) !== i) issues.push({ path, message: 'This alias reads the same as another code' });
+        aliasUpper.add(upper(a));
+        if (!owner.has(key)) owner.set(key, i);
+      });
     });
   }
   return issues.length ? err('invalid', 'Rota template is not valid.', { issues }) : ok(template);

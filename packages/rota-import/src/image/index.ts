@@ -7,3 +7,4 @@ export * from './pipeline';
 export * from './codec';
 export * from './decode';
 export * from './limits';
+export * from './preparer';

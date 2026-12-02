@@ -32,13 +32,13 @@ export async function renderScreen(browser: Browser, spec: TableSpec, style: Htm
 }
 
 /** Synthetic photo of the sheet on a desk. JPEG when `jpegQuality` is given. */
-export async function renderPhoto(browser: Browser, spec: TableSpec, style: HtmlStyle, photo: PhotoStyle, scale: number, jpegQuality?: number, extraCss = ''): Promise<Rendered> {
+export async function renderPhoto(browser: Browser, spec: TableSpec, style: HtmlStyle, photo: PhotoStyle, scale: number, jpegQuality?: number, extraCss = '', frame?: { width: number; height: number }): Promise<Rendered> {
   const page = await browser.newPage({ deviceScaleFactor: scale, viewport: { width: 3400, height: 2400 } });
   try {
-    await page.setContent(renderPhotoHtml(spec, style, photo, extraCss));
-    const frame = page.locator('#frame');
-    const shot = jpegQuality ? await frame.screenshot({ type: 'jpeg', quality: jpegQuality }) : await frame.screenshot({ type: 'png' });
-    const box = (await frame.boundingBox())!;
+    await page.setContent(renderPhotoHtml(spec, style, photo, extraCss, frame));
+    const frameEl = page.locator('#frame');
+    const shot = jpegQuality ? await frameEl.screenshot({ type: 'jpeg', quality: jpegQuality }) : await frameEl.screenshot({ type: 'png' });
+    const box = (await frameEl.boundingBox())!;
     return { bytes: new Uint8Array(shot), mimeType: jpegQuality ? 'image/jpeg' : 'image/png', width: Math.round(box.width * scale), height: Math.round(box.height * scale) };
   } finally {
     await page.close();

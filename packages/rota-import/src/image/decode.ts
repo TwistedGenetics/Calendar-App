@@ -6,7 +6,7 @@
 //     budget are scaled down by the browser (createImageBitmap resize) before any pixel is
 //     read into JavaScript memory;
 //  3. decoding has a time budget; a decode that overruns is abandoned (its bitmap is
-//     released when it arrives) and reported as `image_timeout`.
+//     released when it arrives) and reported as `timeout`.
 import { ok } from '@synclife/contracts';
 import type { Result } from '@synclife/contracts';
 import { imageDimensions } from './codec';
@@ -31,7 +31,7 @@ export interface ImageDecoder {
 /** Header size within `limits`; images whose size cannot be read from the header are refused. */
 export function checkImageHeader(bytes: Uint8Array, mimeType: string, limits: Pick<ImageLimits, 'maxInputPixels' | 'maxSide'> = DEFAULT_IMAGE_LIMITS): Result<{ width: number; height: number }> {
   const dims = imageDimensions(bytes, mimeType);
-  if (!dims) return imageError('image_unreadable', 'The image could not be read.');
+  if (!dims) return imageError('unreadable_image', 'The image could not be read.');
   const size = checkSize(dims.width, dims.height, limits);
   return size.ok ? ok(dims) : size;
 }
@@ -95,7 +95,7 @@ export function createCanvasImageDecoder(defaults: DecodeOptions = {}): ImageDec
         OffscreenCanvas?: new (w: number, h: number) => CanvasLike;
         document?: { createElement(tag: 'canvas'): CanvasLike };
       };
-      if (typeof g.createImageBitmap !== 'function') return imageError('image_unreadable', 'Image decoding is not available on this device.');
+      if (typeof g.createImageBitmap !== 'function') return imageError('unreadable_image', 'Image decoding is not available on this device.');
       const timeoutMs = o.timeoutMs ?? DEFAULT_IMAGE_LIMITS.decodeTimeoutMs;
       const started = Date.now();
       const maxPixels = o.maxPixels ?? DEFAULT_IMAGE_LIMITS.maxDecodedPixels;
@@ -104,15 +104,15 @@ export function createCanvasImageDecoder(defaults: DecodeOptions = {}): ImageDec
         // Step 1: decode with EXIF orientation applied (browser memory, not JavaScript's).
         decoded = await withTimeout(g.createImageBitmap(new Blob([bytes as BlobPart], { type: mimeType }), { imageOrientation: 'from-image' }), timeoutMs, () => 'timeout' as const, (late) => late.close());
       } catch {
-        return imageError('image_unreadable', 'The image could not be read.');
+        return imageError('unreadable_image', 'The image could not be read.');
       }
-      if (decoded === 'timeout') return imageError('image_timeout', 'The image took too long to open.');
+      if (decoded === 'timeout') return imageError('timeout', 'The image took too long to open.');
       // The decoded size must agree with the header (sides may swap with EXIF orientation).
       const hw = header.value.width;
       const hh = header.value.height;
       if (!((decoded.width === hw && decoded.height === hh) || (decoded.width === hh && decoded.height === hw))) {
         decoded.close();
-        return imageError('image_unreadable', 'The image does not match its own header.');
+        return imageError('unreadable_image', 'The image does not match its own header.');
       }
       // Step 2: photos above the pixel budget are scaled down before any pixel reaches JavaScript.
       const target = decodeTarget(decoded.width, decoded.height, maxPixels);
@@ -125,10 +125,10 @@ export function createCanvasImageDecoder(defaults: DecodeOptions = {}): ImageDec
             () => 'timeout' as const,
             (late) => late.close(),
           );
-          if (resized === 'timeout') return imageError('image_timeout', 'The image took too long to open.');
+          if (resized === 'timeout') return imageError('timeout', 'The image took too long to open.');
           decoded = resized;
         } catch {
-          return imageError('image_unreadable', 'The image could not be read.');
+          return imageError('unreadable_image', 'The image could not be read.');
         } finally {
           full.close();
         }
@@ -140,16 +140,16 @@ export function createCanvasImageDecoder(defaults: DecodeOptions = {}): ImageDec
         // A decoder that ignored the requested size is not trusted with the budget.
         if (w !== target.width || h !== target.height || w * h > maxPixels) return imageError('image_too_large', 'The image could not be reduced to a safe size.');
         const canvas: CanvasLike | undefined = g.OffscreenCanvas ? new g.OffscreenCanvas(w, h) : g.document?.createElement('canvas');
-        if (!canvas) return imageError('image_unreadable', 'Image decoding is not available on this device.');
+        if (!canvas) return imageError('unreadable_image', 'Image decoding is not available on this device.');
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) return imageError('image_unreadable', 'Image decoding is not available on this device.');
+        if (!ctx) return imageError('unreadable_image', 'Image decoding is not available on this device.');
         ctx.drawImage(bitmap, 0, 0);
         const data = ctx.getImageData(0, 0, w, h);
         return validateRgba({ width: data.width, height: data.height, data: data.data }, limits);
       } catch {
-        return imageError('image_unreadable', 'The image could not be read.');
+        return imageError('unreadable_image', 'The image could not be read.');
       } finally {
         bitmap.close();
       }

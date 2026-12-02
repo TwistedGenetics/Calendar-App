@@ -31,10 +31,14 @@ export interface CellReading {
 
 const round = (n: number) => Math.round(Math.max(0, Math.min(1, n)) * 1000) / 1000;
 
-export function evidence<T>(value: T | null, confidence: number, words?: Word[], note?: string): FieldEvidence<T> {
+export type ValueSource = NonNullable<FieldEvidence<unknown>['source']>;
+
+/** A field reading. `source` (v0.3) says where a non-null value came from; null values have none. */
+export function evidence<T>(value: T | null, confidence: number, words?: Word[], note?: string, source?: ValueSource): FieldEvidence<T> {
   const f: FieldEvidence<T> = { value, confidence: value === null && !words?.length ? 0 : round(confidence) };
   if (words && words.length) f.evidence = { bbox: evidenceBox(words), text: evidenceText(words.map((w) => w.text).join(' ')) };
   if (note) f.note = note.slice(0, 300);
+  if (value !== null && source) f.source = source;
   return f;
 }
 
@@ -187,26 +191,35 @@ interface CodeHit {
 
 function matchCodes(cell: CellText, template: RotaTemplate): { hits: CodeHit[]; unknown: Piece[]; marks: boolean } {
   const hits: CodeHit[] = [];
-  // Codes that contain separators ("A/L") are matched before the text is split.
-  const separated = template.codes.filter((c) => /[^A-Za-z0-9]/.test(c.code.trim())).sort((a, b) => b.code.length - a.code.length);
-  for (const def of separated) {
-    const pattern = Array.from(def.code.trim(), (ch) => (/[A-Za-z0-9]/.test(ch) ? ch : `\\s*${ch.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')}\\s*`)).join('');
+  // Every printed form of each code: the code itself, then its aliases (v0.3). A hit always
+  // records the canonical def, so events keep the template's code.
+  const forms = template.codes.flatMap((def) => [{ def, text: def.code.trim(), alias: false }, ...(def.aliases ?? []).map((a) => ({ def, text: a.trim(), alias: true }))]).filter((f) => f.text);
+  const aliasNote = (f: { def: ShiftCodeDef; alias: boolean }, printed: string) => (f.alias ? `Printed as "${evidenceText(printed, 20)}", your alias for ${f.def.code}.` : undefined);
+  // Forms that contain separators ("A/L") are matched before the text is split.
+  const separated = forms.filter((f) => /[^A-Za-z0-9]/.test(f.text)).sort((a, b) => b.text.length - a.text.length);
+  for (const form of separated) {
+    const pattern = Array.from(form.text, (ch) => (/[A-Za-z0-9]/.test(ch) ? ch : `\\s*${ch.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')}\\s*`)).join('');
     const re = new RegExp(`(?:^|(?<=[\\s,;+&]))${pattern}(?=$|[\\s,;+&])`, 'gi');
     let m: RegExpExecArray | null;
     const text = cell.remaining();
     while ((m = re.exec(text))) {
-      hits.push({ def, piece: cell.piece(m.index, m.index + m[0].length), confidence: 1 });
+      const note = aliasNote(form, m[0]);
+      hits.push({ def: form.def, piece: cell.piece(m.index, m.index + m[0].length), confidence: 1, ...(note ? { note } : {}) });
       cell.consume(m.index, m.index + m[0].length);
     }
   }
-  const byKey = new Map<string, ShiftCodeDef>();
+  const byKey = new Map<string, (typeof forms)[number]>();
   const byFolded = new Map<string, ShiftCodeDef[]>();
   const byLabel = new Map<string, ShiftCodeDef[]>();
-  for (const def of template.codes) {
-    const k = compact(def.code);
-    byKey.set(k, def);
+  for (const form of forms) {
+    const k = compact(form.text);
+    if (!k) continue;
+    if (!byKey.has(k)) byKey.set(k, form);
     const f = foldConfusables(k);
-    byFolded.set(f, [...(byFolded.get(f) ?? []), def]);
+    const list = byFolded.get(f) ?? [];
+    if (!list.includes(form.def)) byFolded.set(f, [...list, form.def]);
+  }
+  for (const def of template.codes) {
     const l = compact(def.label);
     if (l.length >= 3) byLabel.set(l, [...(byLabel.get(l) ?? []), def]);
   }
@@ -225,7 +238,8 @@ function matchCodes(cell: CellText, template: RotaTemplate): { hits: CodeHit[]; 
     const key = compact(core);
     const exact = byKey.get(key);
     if (exact) {
-      hits.push({ def: exact, piece, confidence: 1 });
+      const note = aliasNote(exact, core);
+      hits.push({ def: exact.def, piece, confidence: 1, ...(note ? { note } : {}) });
       continue;
     }
     const folded = byFolded.get(foldConfusables(key));
@@ -294,12 +308,12 @@ export function interpretCell(words: Word[], template: RotaTemplate, thresholds:
     if (conf < thresholds.unreadable) return evidence<LocalTime>(null, conf, range.piece.words, 'Too unclear to read. Enter the time.');
     const notes = ['Printed on the rota.'];
     if (conf < thresholds.low) notes.push('Low recognition confidence; check against the source.');
-    return evidence(fmt(minutes), conf, range.piece.words, notes.join(' '));
+    return evidence(fmt(minutes), conf, range.piece.words, notes.join(' '), 'printed');
   };
 
   const breakField = (def: ShiftCodeDef | null): FieldEvidence<number> => {
-    if (brk) return evidence(brk.minutes, minConf(brk.piece.words), brk.piece.words, 'Printed on the rota.');
-    if (def?.breakMinutes !== undefined) return evidence(def.breakMinutes, 1, undefined, 'From your template.');
+    if (brk) return evidence(brk.minutes, minConf(brk.piece.words), brk.piece.words, 'Printed on the rota.', 'printed');
+    if (def?.breakMinutes !== undefined) return evidence(def.breakMinutes, 1, undefined, 'From your template.', 'template');
     return evidence<number>(null, 0, undefined, 'No break on the rota or in your template.');
   };
 
@@ -310,7 +324,7 @@ export function interpretCell(words: Word[], template: RotaTemplate, thresholds:
     else if (hit && codeConf < thresholds.unreadable) code = evidence<string>(null, codeConf, hit.piece.words, 'Too unclear to read. Choose the code from the source.');
     else if (hit) {
       const notes = [hit.note, codeConf < thresholds.low ? 'Low recognition confidence; check against the source.' : undefined, ...extraNotes].filter(Boolean);
-      code = evidence(hit.def.code, codeConf, hit.piece.words, notes.join(' ') || undefined);
+      code = evidence(hit.def.code, codeConf, hit.piece.words, notes.join(' ') || undefined, 'printed');
     } else code = evidence<string>(null, 0, unknown.flatMap((p) => p.words), 'Shift code missing.');
     // An unreadable code says nothing about what kind of day it is; a times-only cell is a shift.
     const effectiveKind: ReadingKind = code.value === null && (hit !== null || kind !== 'shift') ? 'unknown' : kind;
@@ -332,8 +346,8 @@ export function interpretCell(words: Word[], template: RotaTemplate, thresholds:
         end = start;
       } else if (hit && hit.def.kind === 'shift') {
         const tconf = code.value === null ? 0 : code.confidence;
-        start = hit.def.start ? evidence(hit.def.start, tconf, undefined, `From your template for ${hit.def.code}.`) : evidence<LocalTime>(null, 0, undefined, `No start time on the rota or in your template for ${hit.def.code}.`);
-        end = hit.def.end ? evidence(hit.def.end, tconf, undefined, `From your template for ${hit.def.code}.`) : evidence<LocalTime>(null, 0, undefined, `No end time on the rota or in your template for ${hit.def.code}.`);
+        start = hit.def.start ? evidence(hit.def.start, tconf, undefined, `From your template for ${hit.def.code}.`, 'template') : evidence<LocalTime>(null, 0, undefined, `No start time on the rota or in your template for ${hit.def.code}.`);
+        end = hit.def.end ? evidence(hit.def.end, tconf, undefined, `From your template for ${hit.def.code}.`, 'template') : evidence<LocalTime>(null, 0, undefined, `No end time on the rota or in your template for ${hit.def.code}.`);
         if (code.value === null) {
           start = nullTime;
           end = nullTime;
@@ -390,7 +404,7 @@ export function interpretCell(words: Word[], template: RotaTemplate, thresholds:
       const matches = template.codes.filter((c) => c.kind === 'shift' && r.start !== null && r.end !== null && c.start === fmt(r.start) && c.end === fmt(r.end));
       if (matches.length === 1) {
         const def = matches[0]!;
-        const reading = build('shift', null, r, evidence(def.code, 0.7 * minConf(r.piece.words), r.piece.words, `No code printed; times match ${def.code} in your template.`));
+        const reading = build('shift', null, r, evidence(def.code, 0.7 * minConf(r.piece.words), r.piece.words, `No code printed; times match ${def.code} in your template.`, 'inferred'));
         reading.breakMinutes = breakField(def);
         return reading;
       }

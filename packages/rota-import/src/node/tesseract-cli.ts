@@ -4,10 +4,10 @@
 // Privacy: the image is piped through stdin (no temporary files), results come back
 // on stdout, nothing is logged, and no network is involved.
 import { spawn } from 'node:child_process';
-import { err, ok } from '@synclife/contracts';
+import { ok } from '@synclife/contracts';
 import type { OcrDocument, Result } from '@synclife/contracts';
 import { parseTesseractTsv } from '../engines/tesseract-tsv';
-import { sniffImageType, type OcrEngine, type OcrImage, type OcrRecognizeOptions } from '../ocr';
+import { ocrError, sniffImageType, type OcrEngine, type OcrImage, type OcrRecognizeOptions } from '../ocr';
 
 export interface TesseractCliOptions {
   /** Default: "tesseract" on PATH. */
@@ -69,14 +69,14 @@ export class TesseractCliOcrEngine implements OcrEngine {
   }
 
   async recognize(image: OcrImage, options: OcrRecognizeOptions = {}): Promise<Result<OcrDocument>> {
-    if (!sniffImageType(image.bytes)) return err('invalid', 'The file is not a supported image.');
+    if (!sniffImageType(image.bytes)) return ocrError('unsupported_type', 'The file is not a supported image.');
     const psm = options.preprocessed ? this.opts.psmPreprocessed : this.opts.psm;
     const args = ['stdin', 'stdout', '-l', this.opts.lang, '--psm', String(psm)];
     for (const [k, v] of Object.entries(this.opts.config)) args.push('-c', `${k}=${v}`);
     args.push('tsv');
     const env = { ...process.env, OMP_THREAD_LIMIT: String(this.opts.threads) };
     const r = await run(this.opts.binary, args, image.bytes, this.opts.timeoutMs, env, options.signal);
-    if (r.code !== 0) return err('unknown', 'Text recognition failed.');
+    if (r.code !== 0) return ocrError('engine_failed', 'Text recognition failed.');
     const parsed = parseTesseractTsv(r.stdout);
     return parsed.ok ? ok(parsed.value) : parsed;
   }

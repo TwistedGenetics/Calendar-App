@@ -10,8 +10,9 @@ export function sequentialIds(start = 0xb001): () => string {
   return () => fixtureId(n++);
 }
 
+/** Deterministic IDs, and the fixture clock for undo's retention check (tests never read the device clock). */
 export function adapter(options: RotaAdapterOptions = {}): RotaImportAdapter {
-  return createRotaAdapter({ newId: sequentialIds(), ...options });
+  return createRotaAdapter({ newId: sequentialIds(), now: () => FIXTURE_NOW, ...options });
 }
 
 export const SAM_CTX = { calendarId: IDS.samWork, now: FIXTURE_NOW };
