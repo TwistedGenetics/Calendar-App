@@ -476,7 +476,9 @@ function ConflictPanel({ conflict, base, onClose }: { conflict: ConflictRecord; 
       <div className="sheet-body">
         <div className="perm-banner ro" role="note">
           <LuCircleAlert aria-hidden="true" />
-          {who} changed “{remote.title}” while you were editing it (now revision {remote.revision}). Nothing is overwritten until you choose.
+          {conflict.local.kind === 'restore'
+            ? `You restored “${remote.title}” on this device, but ${byPartner ? who : 'another device'} ${remote.deletedAt ? 'deleted it again' : 'changed it'} in the meantime (now revision ${remote.revision}). Nothing is overwritten until you choose.`
+            : `${who} changed “${remote.title}” while you were editing it (now revision ${remote.revision}). Nothing is overwritten until you choose.`}
         </div>
         <table className="conflict-table">
           <caption className="sr-only">Differences between the two versions</caption>
@@ -503,7 +505,11 @@ function ConflictPanel({ conflict, base, onClose }: { conflict: ConflictRecord; 
             ))}
           </tbody>
         </table>
-        <p className="hint">Keep mine applies your change on top of {byPartner ? `${who}’s` : 'the saved'} version. Keep theirs discards your change.</p>
+        <p className="hint">
+          {conflict.local.kind === 'restore'
+            ? `Keep mine brings it back as ${byPartner ? `${who}’s` : 'the saved'} version shows it. Keep ${byPartner ? `${who}’s` : 'saved'} leaves it ${remote.deletedAt ? 'deleted' : 'as it is now'}.`
+            : `Keep mine applies your change on top of ${byPartner ? `${who}’s` : 'the saved'} version. Keep theirs discards your change.`}
+        </p>
       </div>
       <div className="sheet-foot">
         <button type="button" className="btn" onClick={onClose} disabled={busy !== null}>

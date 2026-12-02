@@ -49,6 +49,7 @@ import { SHIFT_TEMPLATE, shiftDef } from '../data/demo';
 import { sampleRota, type SampleRota } from '../data/sampleRota';
 import { templateFor } from '../services/rota';
 import { READ_TIMEOUT_MS, readProblemText, type ReadPhase } from '../services/rotaReader';
+import { importUndoExpired, importUndoExpiredText } from '../model/importUndo';
 import { randomUuid } from '../domain/ids';
 import { calVars, OwnerDot } from '../components/ui';
 import { MobileTopBar } from '../components/MobileBar';
@@ -577,10 +578,12 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
             {state.privacy.deleteRotaImages ? 'The original image has been discarded from this device. ' : ''}
             {batch?.undoPending
               ? 'The import will be undone in one step when you’re back online. Until then its shifts stay in your calendar.'
-              : 'The whole import is one batch, so you can undo it in one step.'}
+              : batch && !batch.undone && importUndoExpired(batch.at, state.now, state.retentionDays)
+                ? importUndoExpiredText(state.retentionDays)
+                : 'The whole import is one batch, so you can undo it in one step.'}
           </p>
           <div className="done-actions">
-            {!batch?.undone && !batch?.undoPending ? (
+            {!batch?.undone && !batch?.undoPending && !(batch && importUndoExpired(batch.at, state.now, state.retentionDays)) ? (
               <button type="button" className="btn" onClick={() => void commands.undoImport(result.batchId)}>
                 <LuUndo2 aria-hidden="true" />
                 Undo import
@@ -810,9 +813,9 @@ function ImportDetails({ destinationId }: { destinationId: CalendarId }) {
               <div key={b.id} className="recent-import">
                 <span>
                   {plural(b.addedCount, 'entry', 'entries')} · {state.calendars[b.calendarId].name}
-                  {b.undone ? ' · undone' : b.undoPending ? ' · undo waiting to sync' : ''}
+                  {b.undone ? ' · undone' : b.undoPending ? ' · undo waiting to sync' : importUndoExpired(b.at, state.now, state.retentionDays) ? ' · too old to undo' : ''}
                 </span>
-                {!b.undone && !b.undoPending ? (
+                {!b.undone && !b.undoPending && !importUndoExpired(b.at, state.now, state.retentionDays) ? (
                   <button type="button" className="btn btn-sm" onClick={() => void commands.undoImport(b.id)}>
                     <LuUndo2 aria-hidden="true" />
                     Undo

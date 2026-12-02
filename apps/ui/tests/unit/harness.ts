@@ -19,6 +19,8 @@ export async function createHarness(
     /** Builds "Household server" connections (the demo is built by the harness). */
     server?: (config: ConnectionConfig) => Result<AppConnection>;
     imageDecoder?: ControllerDeps['imageDecoder'];
+    /** A clock the test can move (defaults to the fixed `now`). */
+    clock?: () => Date;
   } = {},
 ) {
   const now = options.now ?? NOW;
@@ -33,7 +35,7 @@ export async function createHarness(
   const controller = createController({
     dispatch,
     getState: () => state,
-    now: () => now,
+    now: options.clock ?? (() => now),
     newId: sequentialUuids('c000'),
     zone: () => 'Europe/London',
     ...(options.imageDecoder !== undefined ? { imageDecoder: options.imageDecoder } : {}),

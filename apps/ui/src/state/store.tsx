@@ -128,6 +128,8 @@ export interface State {
   calendars: Record<CalendarId, CalendarDef>;
   events: CalEvent[];
   sync: SyncState;
+  /** ADR-021: days deleted entries are kept (Session.retention); null when the server does not say. */
+  retentionDays: number | null;
   coverage: Coverage;
   route: Route;
   view: ViewMode;
@@ -286,6 +288,7 @@ export function initialState(now: Date, hash = '', ignoreStored = false): State 
     calendars,
     events: [],
     sync: INITIAL_SYNC,
+    retentionDays: null,
     coverage: demoCoverage(now),
     route: fromHash.route ?? 'calendar',
     view: fromHash.view ?? defaultView,
@@ -400,7 +403,7 @@ export function reducer(state: State, action: Action): State {
       const records = Object.fromEntries(action.events.map((e) => [e.id, e]));
       const currentUser = household.userSlots[action.session.userId] ?? state.currentUser;
       const coverage = state.account.demoHousehold ? state.coverage : coverageFromRecords(action.events, household, state.now);
-      return { ...withRecords({ ...withCals, currentUser, coverage }, records), loading: false, sync: action.sync };
+      return { ...withRecords({ ...withCals, currentUser, coverage }, records), loading: false, sync: action.sync, retentionDays: action.session.retention?.deletedEventDays ?? null };
     }
     case 'loadFailed':
       return { ...state, loading: false };

@@ -35,13 +35,13 @@ import { createRotaReader, type RotaReader } from '../services/rotaReader';
 import type { CalendarId, UserId } from '../domain/types';
 import { deviceZone, toInstant } from '../domain/zoned';
 import { describeError, type ErrorContext } from '../model/errors';
-import { undoConflicts, undoConflictText, undoDifferences, undoDifferenceText, undoWaitingText } from '../model/importUndo';
+import { importUndoExpired, importUndoExpiredText, restoreExpiredText, undoConflicts, undoConflictText, undoDifferences, undoDifferenceText, undoExpiredText, undoWaitingText } from '../model/importUndo';
 import { copyAsDraft, draftFromEditor, patchFromEditor, type EditorValues } from '../model/mapping';
 import { engine } from '../services/engine';
 import { accountStatus, connectionProblemText, parseServerUrl, type AppConnection, type ConnectionConfig } from '../services/connection';
 import { createDemoConnection } from '../services/demoConnection';
 import { createServerConnection } from '../services/remoteConnection';
-import type { UiRepository } from '../services/repositoryV2';
+import { reasonOf, type UiRepository } from '../services/repositoryV2';
 import type { Action, ImportBatch, State, UndoAction } from './store';
 
 export type SaveOutcome =
@@ -447,9 +447,16 @@ export function createController(deps: ControllerDeps): Controller {
     dispatch({ type: 'dismissToast' });
     for (const tombstone of action.events) {
       const r = await repo.restoreEvent(tombstone.id, { operationId: newId(), expectedRevision: tombstone.revision });
-      if (!r.ok) return toastError(r.error, 'restore');
+      if (!r.ok) {
+        // ADR-021: after the retention period a deleted entry is purged on the server.
+        if (reasonOf(r.error) === 'restore_expired') return dispatch({ type: 'toast', message: restoreExpiredText(tombstone.title, getState().retentionDays), tone: 'error' });
+        return toastError(r.error, 'restore');
+      }
       dispatch({ type: 'writeResult', events: [r.value] });
-      dispatch({ type: 'toast', message: `Restored “${r.value.title}”` });
+      // v0.3 rule 2 (sync-004): offline, the restore is applied here and queued; it shows as waiting to sync.
+      const queued = repo.getSyncState().status === 'offline';
+      dispatch({ type: 'syncState', sync: repo.getSyncState() });
+      dispatch({ type: 'toast', message: queued ? `Restored “${r.value.title}” on this device. It syncs when you’re back online.` : `Restored “${r.value.title}”` });
     }
   }
 
@@ -554,6 +561,10 @@ export function createController(deps: ControllerDeps): Controller {
     const repo = requireRepo();
     const batch = getState().imports.find((b) => b.id === id);
     if (!repo || !batch || batch.undone || undoing.has(id)) return;
+    if (importUndoExpired(batch.at, now(), getState().retentionDays)) {
+      dispatch({ type: 'importUndoCleared', id });
+      return dispatch({ type: 'toast', message: importUndoExpiredText(getState().retentionDays), tone: 'error' });
+    }
     undoing.add(id);
     try {
       // One operation ID per undo, kept while it waits: a retry after a lost response can't apply it twice.
@@ -578,7 +589,8 @@ export function createController(deps: ControllerDeps): Controller {
         return;
       }
       dispatch({ type: 'importUndoCleared', id });
-      toastError(r.error, 'undo');
+      if (reasonOf(r.error) === 'restore_expired') dispatch({ type: 'toast', message: undoExpiredText(getState().retentionDays), tone: 'error' });
+      else toastError(r.error, 'undo');
     } finally {
       undoing.delete(id);
     }
