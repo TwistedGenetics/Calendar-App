@@ -45,6 +45,8 @@ test('desktop/PWA workflow: no secrets, unsigned DMG after the checks, PWA verif
   assert.equal(count(w, /needs: checks/g), 1);
   assert.match(w, /apps\/web\/scripts\/verify-pwa\.ts/);
   assert.match(w, /verify-bundle\.mjs --browser/);
+  assert.match(w, /codesign -dv "\$app" 2>&1 \| grep -E '\^Signature=adhoc\$'/, 'the DMG job proves the signature is ad-hoc');
+  assert.doesNotMatch(w, /notarytool|--sign "Developer ID|CSC_LINK/);
 });
 
 test('iOS workflow: unsigned build only, no Apple account, team, profile or secret', async () => {

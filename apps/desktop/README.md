@@ -4,7 +4,7 @@
 
 Electron macOS shell (Apple Silicon first) around the built `apps/ui` bundle. Design, security checklist and verification status: [docs/platform/REPORT.md](../../docs/platform/REPORT.md).
 
-No signing, notarisation, store submission, public installer or paid service without owner approval (ROADMAP Phase 6 gate). The DMG produced here is **unsigned, for local testing only**, and is never published.
+No Developer ID signing, notarisation, store submission, public installer or paid service without owner approval (ROADMAP Phase 6 gate). The DMG produced here holds an **ad-hoc signed** app (no certificate or Apple account), for the owner's own Macs only, and is never published.
 
 ## Layout
 
@@ -39,9 +39,13 @@ After the lead installs the dev dependencies (`electron`, `electron-builder`, se
 ```sh
 node_modules/.bin/tsc --noEmit -p apps/desktop/tsconfig.electron-check.json   # narrow types vs real Electron
 cd apps/desktop && npx electron .                                            # run (macOS)
-cd apps/desktop && npm run dist:mac                                          # release/SYNC-LIFE-0.1.0-arm64-unsigned.dmg
+cd apps/desktop && npm run dist:mac                                          # release/SYNC-LIFE-0.1.0-arm64-adhoc.dmg
 ```
 
-## Opening the unsigned build on macOS
+## Opening the ad-hoc signed build on macOS
 
-Signing is skipped (`mac.identity: null`). macOS Gatekeeper blocks unsigned apps downloaded from the internet (for example the CI artifact). To test: open the DMG, drag SYNC LIFE to Applications, try to open it once, then use **System Settings → Privacy & Security → Open Anyway**. Do not distribute this build. The app ID `com.example.synclife` is a placeholder; the owner chooses the real reverse-DNS ID before any signing.
+The app is ad-hoc signed (`mac.identity: "-"`, hardened runtime off, not notarised): Apple Silicon only runs arm64 code with a valid signature, and an ad-hoc one needs no certificate. Gatekeeper still blocks it on first launch when it was downloaded (for example the CI artifact). Steps, the `xattr` alternative and caveats: [docs/platform/MACOS-INSTALL.md](../../docs/platform/MACOS-INSTALL.md). Do not distribute this build. The app ID `com.example.synclife` is a placeholder; the owner chooses the real reverse-DNS ID.
+
+## On-device OCR (ADR-014)
+
+`scripts/build.mjs` ships on-device rota OCR by default: `dist/ui/ocr/` (bundled worker, vendored SIMD Tesseract core and `.wasm`, language data, licence texts; SHA-256 checked), the `synclife-ocr` meta tag in the copied `index.html` (the UI's `app.js` is not changed) and `'wasm-unsafe-eval'` in the CSP, nothing else. `--no-ocr` builds the strict variant (`script-src 'self'`, no `ocr/`). The `app://` handler serves `.wasm` (`application/wasm`) and `.traineddata` only directly inside `ocr/` and only in OCR builds. `verify-bundle.mjs --browser` checks both variants and reads a synthetic rota photo through the UI in Chrome (the real protocol handler bridged to `http://127.0.0.1`).

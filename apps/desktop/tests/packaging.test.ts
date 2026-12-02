@@ -13,13 +13,16 @@ const source = async (file: string) =>
     .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
     .join('\n');
 
-test('electron-builder config: unsigned arm64 DMG, never published', async () => {
+test('electron-builder config: ad-hoc signed arm64 .app in an unsigned DMG, no Apple account, never published', async () => {
   const c = await readJson('electron-builder.json');
   assert.equal(c.publish, null);
   assert.deepEqual(c.mac.target, [{ target: 'dmg', arch: ['arm64'] }]);
-  assert.equal(c.mac.identity, null, 'signing skipped');
+  // Apple Silicon runs only signed arm64 code; an ad-hoc signature ("-") needs no certificate or
+  // membership and gives the whole bundle a consistent seal (electron-builder 26 never ad-hoc signs
+  // unless asked; null would leave the repackaged bundle with a broken signature: "damaged").
+  assert.equal(c.mac.identity, '-', 'ad-hoc signature, no Developer ID');
   assert.equal(c.mac.notarize, false);
-  assert.equal(c.mac.hardenedRuntime, false, 'documented requirement when signing is disabled');
+  assert.equal(c.mac.hardenedRuntime, false, 'electron-builder 26: ad-hoc signing needs hardenedRuntime off (or disable-library-validation)');
   assert.equal(c.dmg.sign, false);
   assert.equal(c.asar, true);
   assert.equal(c.appId, 'com.example.synclife', 'placeholder until the owner chooses an id');
