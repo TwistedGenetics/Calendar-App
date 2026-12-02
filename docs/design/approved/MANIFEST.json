@@ -3,7 +3,7 @@
   "approvedAt": "2026-12-02T00:36:00Z",
   "approval": "SYNC LIFE - FORMAL DESIGN APPROVAL: latest desktop and mobile mockups, Day Mode and Night Mode",
   "sourceCommit": "23b1716 (integration; screens rendered at 313c593 / feature/ui de965fc)",
-  "renderedWith": "Playwright 1.63 headless Chromium, clock frozen 2026-12-01T10:30 Europe/London, desktop 1440x900 @1x, mobile 390x844 @2x, tablet 1024x768",
+  "renderedWith": "Playwright 1.63.0 driving Chrome for Testing 158.0.8127.88 headless shell (baseline machine build; CI uses the official zips pinned in .github/workflows/ci.yml), Ubuntu 24.04 with fonts-inter 4.0+ds-1 (Inter-Regular.otf sha256 be6d709d...), fontconfig 2.15.0 with 12-unhinted-grayscale.conf (greyscale, unhinted text; copy in .github/actions/baseline-renderer), clock frozen 2026-12-01T10:30 Europe/London, desktop 1440x900 @1x, mobile 390x844 @2x, tablet 1024x768. Correction 2 Dec 2026: earlier text said \"headless Chromium\" without the version or font settings (ISS-042).",
   "screens": [
     {
       "file": "desktop-dark-01-month.png",

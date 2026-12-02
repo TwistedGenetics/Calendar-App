@@ -78,3 +78,17 @@ Each entry records a decision, why it was made and what would change it. Entries
 - **Contract v0.3:** drafting approved, not accepted. Deduplicate platform-005 and rota-003; version and test migrations (ISS-035).
 - **CI:** Tesseract CLI installed in CI; mandatory OCR tests must not skip silently; dependencies pinned, lockfile committed, `npm ci` (ISS-002, ISS-037).
 - **Native OCR:** approved in principle, pending dependency approval and real-device testing. No cloud OCR uploads (ISS-029).
+
+## ADR-018 Visual regression runs on a pinned renderer, not a tolerance
+- **Context:** CI had been red since `79b6cd8`. All 58 visual checks failed in CI by 2-15% of pixels, while 114/114 functional e2e checks passed. CI rendered with Playwright's headless shell 153, no Inter font, and Ubuntu's default subpixel text. The baselines were captured with Chrome for Testing 158.0.8127.88, `fonts-inter` 4.0 and a fontconfig rule for greyscale, unhinted text (`12-unhinted-grayscale.conf`). The lead compared all 58 CI renders, recovered from the public log of run 46801898154, with the approved files: layout and glyphs were identical, and the remaining desktop difference was subpixel colour fringing.
+- **Decision:** CI reproduces the baseline renderer exactly (`.github/actions/baseline-renderer`):
+  - the official Chrome for Testing 158.0.8127.88 zips, pinned by SHA-256 and version-checked;
+  - the same Ubuntu font packages, with Inter verified by SHA-256;
+  - the identical fontconfig rule;
+  - a renderer fingerprint in every run.
+
+  The 0.02% threshold is unchanged and nothing was rebaselined (review 01: no automatic rebaseline of unintended differences).
+- **Evidence:** runs 46802557481 and 46802941958 on `ci/repair`:
+  - e2e 172/172, with 58/58 screens matching `docs/design/approved`;
+  - PWA 18/18.
+- **Consequence:** changing the renderer (a Chrome version, a font or this rule) is a deliberate change. It needs a recorded side-by-side review of all screens before any baseline is regenerated.
