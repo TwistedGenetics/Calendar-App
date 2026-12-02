@@ -77,22 +77,27 @@
   height: 1.25rem;
 }
 .m-tabs {
-  display: flex;
-  /* ISS-064: three equal tabs while they fit (as the grid of thirds was); at very large text the
-     ones that don't fit wrap onto a second line instead of widening the page. */
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
 }
 .m-tabs button {
-  flex: 1 1 0;
-  justify-content: center;
   padding: 0 0.25rem;
   min-height: 2.75rem;
   font-size: 1.0625rem;
 }
-/* ISS-064: only when the text is so large (about 150 % and up) that the top bar's four buttons and
-   the title can't share the screen: the buttons keep their standard size instead of growing with
-   the text. The title and every label still grow; Standard, Large and Extra large are unchanged. */
+/* ISS-064: only when the text is so large (about 150 % and up) that the top bar and the tabs can't
+   fit the screen: the tabs wrap, and the top bar's four buttons keep their standard size instead of
+   growing with the text. The title and every label still grow; Standard, Large and Extra large are
+   unchanged. */
 @container (max-width: 16rem) {
+  /* The tabs that don't fit wrap onto a second line instead of widening the page. */
+  .m-tabs {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .m-tabs button {
+    flex: 1 1 auto;
+  }
   .m-topbar {
     grid-template-columns: 44px minmax(0, 1fr) 44px;
     gap: 8px;
