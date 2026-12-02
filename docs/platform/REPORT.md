@@ -149,3 +149,61 @@ New: `PWA-HOSTING.md` (GitHub Pages, Cloudflare Pages, Netlify Free, Vercel Hobb
 - Mobile has no CSP yet (Capacitor's Android bridge injects inline script; needs a device test).
 - Without response headers (GitHub Pages) the OCR worker runs without its own CSP. It still only loads same-origin code.
 - `tooling/shell-ocr-checks.ts` imports the UI's synthetic `sampleRota` to draw the test image. If Stream A renames the demo member, the review check fails visibly (the OCR check does not).
+
+# Sprint 4 (2 Dec 2026)
+
+Written by the Stream E agent. Branch `feature/platform`, from integration `26a345d`, merged with integration `36010a1` (contract v0.3.0). Scope: mobile CSP (ISS-053), persistent secure storage per platform (ISS-058, ADR-020), native OCR ready for device tests (ISS-029), first build candidates (ISS-063), v0.3 adoption. Nothing was pushed, published, hosted, signed up for or run in CI. No dependency, lockfile or `package.json` dependency entry was changed.
+
+## Commits
+`d1b5174` platform: persistent secure storage per platform with v0.3 protection · `66e12d5` desktop: secure-storage protection reaches the sandboxed preload · `9d9b28b` mobile: native OCR engines adopt the v0.3 OCR boundary from contracts · `66fbd22` mobile: CSP for the Capacitor shell, Keychain/Keystore storage, verify-mobile · `8f6b706` platform: PlatformServices.install for the PWA · `b9ad34c` verifiers: PWA persists nothing at start-up; desktop passes protection to the preload · `295a5bd` mobile: content-free diagnostics for device tests · `0311326` ci: build candidates; installers only on the owner's request · `357180c` docs: device test plan with synthetic printouts · `dcf2442` desktop: packaged app is named SYNC LIFE for its data folder and Keychain item · `48fba4b` docs: INSTALL.md · `8ec284f` docs: platform and mobile READMEs for v0.3 · `e451d2c` test: workflow test passes the strict desktop typecheck.
+
+## Tests (run by the agent at `e451d2c`; Chrome for Testing 158.0.8127.88, Node 22)
+| Command (worktree root) | Result |
+| --- | --- |
+| `npm run typecheck` | 0 errors (root, desktop, mobile, web, backend) |
+| `node --import tsx --disable-warning=ExperimentalWarning --test "packages/platform/tests/**/*.test.ts" "apps/desktop/tests/**/*.test.ts" "apps/mobile/tests/**/*.test.ts" "apps/web/tests/**/*.test.ts"` | **196 passed**, 0 failed, 0 skipped (sprint 3: 163) |
+| `npm test` | **782 passed**, 0 failed, 2 skipped (rota-import `OCR-TOOLS-SKIP: missing pdfjs`, allowed by ci.yml), 1 todo (ISS-031, waits for Stream C) |
+| `npm run build && npm run build:web && npm run test:pwa` | **37 passed**, 0 failed (new: nothing persisted at start-up) |
+| `node apps/desktop/scripts/build.mjs && node apps/desktop/scripts/verify-bundle.mjs --browser` | **30 checks passed** (now also: protection `os` passed to the preload) |
+| `node --import tsx apps/mobile/scripts/verify-mobile.ts` (new) | **19 passed**, 0 failed |
+| `tsc -p apps/desktop/tsconfig.electron-check.json`, `tsc -p apps/mobile/tsconfig.plugins-check.json` | Not runnable here (`electron` and the Capacitor packages are not installed in this environment); the candidate workflow runs both after `npm ci` |
+
+The PWA job's zip and check steps of the candidate workflow were also run locally on the built `apps/web/dist` (7 checks ok; the same folder zipped twice gave the same SHA-256; a tampered file and a missing server origin were reported as failures). The macOS, iOS and Android jobs have not run anywhere.
+
+## CSP per shell (exact)
+- **PWA and desktop:** unchanged from sprint 3 (above).
+- **Mobile (Capacitor), default build** (meta tag, first element after `<meta charset>`): `default-src 'none'; script-src 'self' capacitor://localhost 'wasm-unsafe-eval'; style-src 'self' capacitor://localhost; img-src 'self' capacitor://localhost data: blob:; font-src 'self' capacitor://localhost; connect-src 'self' capacitor://localhost https://localhost; media-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'self' capacitor://localhost; manifest-src 'none'; base-uri 'none'; form-action 'none'`.
+- **Mobile, `--no-ocr`:** the same with `script-src 'self' capacitor://localhost`.
+- **Mobile, `--connect-src https://host`:** the household server is appended to `connect-src` (build time; workflow variable `SYNCLIFE_SERVER_ORIGIN`).
+- **No `'unsafe-inline'`, hash or nonce:** in Capacitor 8.6.3 the bridge is a native user script (iOS `WKUserScript`; Android `addDocumentStartJavaScript`). Old Android WebViews without document-start scripts get an inline `<script>` inserted right after `<head>`, before the meta policy, which therefore does not apply to it yet. `verify-mobile` runs both Android paths with a stand-in bridge: 0 violations, and an inline script added after the policy is blocked.
+- Not possible in a meta policy: `frame-ancestors`, `sandbox`, `report-to`. The OCR worker has no policy of its own on mobile; it loads only same-origin scripts (`isLocalScriptUrl`).
+
+## What still needs a device (DEVICE-TEST-PLAN.md)
+1. iOS WKWebView at `capacitor://localhost`: the policy, worker and `fetch` from that scheme, `'wasm-unsafe-eval'` in WebKit.
+2. Android System WebView: the real bridge injection under the policy, 0 violations.
+3. Apple Vision (first-party Swift plugin; needs one-off Xcode wiring) and ML Kit: plugin headers as the bridge reports them, and real recognition of the synthetic printouts.
+4. Keychain/Keystore through `@aparajita/capacitor-secure-storage` 8.0.1: survives restart, `clear()` wipes, no iCloud sync.
+5. The WebAssembly fallback on phones: time and memory.
+6. Camera, photo library and Files pickers; HEIC from the iPhone camera.
+7. Desktop (a Mac with Electron 45): `safeStorage` availability and the Keychain prompt, `app://` workers, the electron-builder output, Gatekeeper.
+
+## Secure storage per platform (ISS-058, ADR-020)
+| Shell | `protection` | How |
+| --- | --- | --- |
+| iOS | `'hardware'` | Keychain, `afterFirstUnlockThisDeviceOnly`, iCloud sync off, keys prefixed `synclife_`, through the bridge (`native-shell.js`) |
+| Android | `'os'` | Android Keystore (AES-GCM) via the same plugin |
+| macOS desktop | `'os'` when `safeStorage.isEncryptionAvailable()`, else `'memory'` | Main process; the value reaches the sandboxed preload as `--synclife-secure-protection=` in `additionalArguments` |
+| PWA / browser | `'non-extractable-key'` (secure context with IndexedDB and WebCrypto), else `'memory'` | Only `persist:` keys persist, as AES-GCM ciphertext (key name as additional data) under a non-extractable AES key in IndexedDB `synclife-secure`; every other key, including the current bearer session, stays in memory. Plus an ES256 device key (non-extractable) with `sign`, `publicJwk`, `thumbprint` (RFC 7638) and `reset`, for Stream C's proof-of-possession sessions |
+
+Tests: conformance suite for every adapter; Chrome (`web-secure-storage.browser.test.ts`): only ciphertext in IndexedDB, `exportKey` refused for both keys in every format, values and the device key survive a reload, another origin sees nothing, `clear()` wipes everything, 0 violations; verify-pwa: nothing is persisted at start-up; verify-mobile: values reach the native plugin with the prefix and options; desktop: memory fallback when `safeStorage` cannot encrypt.
+
+## Build candidates (ISS-063)
+`.github/workflows/platform-candidates.yml` replaces the three manual workflows. Push to `candidate/**`: checks, then the four builds and their checks (macOS: `codesign --verify --deep --strict`, `Signature=adhoc`, no Team ID, arm64, `app.asar`, fuses, `hdiutil verify`; iOS: unsigned, bundle id, minimum iOS, CSP meta, pinned OCR core; Android: `apksigner verify`, certificate SHA-256, `aapt2` badging, `allowBackup` false, CSP meta, pinned OCR core; PWA: zip, `SHA256SUMS.txt`, shell files, CSP tokens, pinned OCR core), and a manifest job; only the manifest (30 days) and logs (14 days) are uploaded. Installers (3 days) only on a manual run started by the repository owner with `upload_installers`. `contents: read`; actions pinned to commit SHAs (tags checked with `git ls-remote` on 2 Dec 2026); no token kept; Android secrets in two step environments only.
+
+Minutes per run (estimate; the manifest records measured build minutes): checks about 15 (Linux), PWA about 4 (Linux), DMG about 10 (macOS), IPA about 20 (macOS), APK about 12 (Linux), manifest about 1: roughly 60 in total, 30 of them macOS. Free for public repositories with standard runners.
+
+## Open issues
+- `docs/ISSUES.md` ISS-024 still names `platform-build.yml` (lead's file).
+- The guard "only the owner uploads installers" is inside the workflow (`github.actor` and `github.triggering_actor` must be the repository owner); anyone with write access could change the workflow on a branch. A protected environment with the owner as required reviewer would make it a repository setting (owner decision).
+- `npm ci` on macOS runners relies on the lockfile containing the darwin-arm64 optional packages (esbuild, Playwright not needed there); not checked without a run.
+- Wiring sign-out to `secureStorage.clear()` and a "stay signed in" choice is Stream C/A work; the platform side is ready.
