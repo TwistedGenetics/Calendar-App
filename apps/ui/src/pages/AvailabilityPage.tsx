@@ -23,7 +23,7 @@ export function AvailabilityPage() {
         <section className="card avail-card" aria-label="Week availability">
           <WeekSelector week={week} onChange={setWeek} />
           <PartnerStrips days={days} long />
-          <AvailabilityLegend />
+          <AvailabilityLegend unknown={days.some((d) => d.state === 'unknown')} />
           <DayDetails days={days} />
         </section>
         <div className="card avail-side">

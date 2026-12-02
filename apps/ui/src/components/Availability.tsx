@@ -107,7 +107,8 @@ export function PartnerStrips({ days, long }: { days: StripDay[]; long?: boolean
   );
 }
 
-export function AvailabilityLegend() {
+/** The mockup's three states; "Unknown" is added only when the week has days past a published rota. */
+export function AvailabilityLegend({ unknown }: { unknown?: boolean }) {
   return (
     <ul className="legend-row" aria-label="Legend">
       <li>
@@ -119,9 +120,11 @@ export function AvailabilityLegend() {
       <li>
         <i className="seg-none" aria-hidden="true" /> Both busy
       </li>
-      <li>
-        <i className="seg-unknown" aria-hidden="true" /> Unknown
-      </li>
+      {unknown ? (
+        <li>
+          <i className="seg-unknown" aria-hidden="true" /> Unknown
+        </li>
+      ) : null}
     </ul>
   );
 }
@@ -182,7 +185,7 @@ export function AvailabilityStrips({ long }: { long?: boolean }) {
     <>
       <WeekSelector week={week} onChange={setWeek} />
       <PartnerStrips days={days} long={long} />
-      <AvailabilityLegend />
+      <AvailabilityLegend unknown={days.some((d) => d.state === 'unknown')} />
     </>
   );
 }

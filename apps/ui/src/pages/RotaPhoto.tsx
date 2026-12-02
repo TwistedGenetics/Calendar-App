@@ -24,7 +24,7 @@ export function RotaPhoto({ title, rows, focusRow, tall }: { title: string; rows
   const cols = [0, 150, 255, 410];
   const id = useId().replace(/:/g, '');
   return (
-    <svg viewBox={tall ? `0 -80 ${W} ${H + 160}` : `0 0 ${W} ${H}`} role="img" aria-label={`Synthetic sample photo: ${title}, ${rows.length} rows.`} className="rota-photo">
+    <svg viewBox={tall ? `28 -34 ${W - 52} ${H + 64}` : `0 0 ${W} ${H}`} role="img" aria-label={`Synthetic sample photo: ${title}, ${rows.length} rows.`} className="rota-photo">
       <defs>
         <radialGradient id={`${id}-desk`} cx="50%" cy="40%" r="75%">
           <stop offset="0" stopColor="#3B3A38" />
