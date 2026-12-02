@@ -170,6 +170,8 @@ export interface SessionManager {
   /** True when the access token is near expiry and a renewal is possible. */
   shouldRenew(s: StoredSession): boolean;
   canRenew(s: StoredSession): boolean;
+  /** The access token has not expired yet (by the server's clock as estimated, on the injected device clock). */
+  accessValid(s: StoredSession): boolean;
   /** The refresh token to send with a sign-out (persistent or in memory), if any. */
   refreshTokenForSignOut(): Promise<string | null>;
   /** Forgets every credential (token, refresh token, device key). */
@@ -323,6 +325,7 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
     read,
     canRenew,
     shouldRenew,
+    accessValid: (s) => Date.parse(s.expiresAt) > serverNow(s),
     renew,
     forget,
     canPersist: () => (secureStorage.protection ?? 'memory') !== 'memory' && deviceKeys.persistent,
@@ -399,7 +402,7 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
 export async function resumeWith(manager: SessionManager, isOnline: () => boolean): Promise<Result<AuthSession | null>> {
   const s = await manager.read();
   if (!s) return ok(null);
-  if (!manager.shouldRenew(s) && Date.parse(s.expiresAt) > Date.now() + (s.clockOffsetMs ?? 0)) return ok(manager.toAuthSession(s));
+  if (!manager.shouldRenew(s) && manager.accessValid(s)) return ok(manager.toAuthSession(s));
   if (!manager.canRenew(s)) {
     await manager.forget();
     return ok(null);
