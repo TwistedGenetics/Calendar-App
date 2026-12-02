@@ -20,6 +20,7 @@ export * from './capacitor';
 export * from './ocr';
 export * from './web-secure-storage';
 export * from './native-storage';
+export * from './install';
 
 /**
  * Picks the adapter for the current runtime: the Electron bridge when the

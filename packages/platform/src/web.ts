@@ -7,7 +7,7 @@
 //   signs proofs (deviceKey); every other key is memory only. Elsewhere: memory only
 //   (protection 'memory'). Never localStorage, sessionStorage, cookies or the Cache API.
 // - Notifications: the Notification API, with an in-page timer for the "at" time.
-import type { NotificationService, PickedFile, PlatformServices } from '@synclife/contracts';
+import type { AppInstallService, NotificationService, PickedFile, PlatformServices } from '@synclife/contracts';
 import { PlatformError } from './errors';
 import {
   contentMatchesMimeType,
@@ -16,6 +16,7 @@ import {
   resolveAcceptedMimeType,
   sanitizeFileName,
 } from './file-types';
+import { createPwaInstallService } from './install';
 import { createMemorySecureStorage } from './memory-storage';
 import { browserSecureStorageDeps, createWebSecurity, type DeviceKey, type ProtectedSecureStorage } from './web-secure-storage';
 import { pickedFileFromLoader } from './picked-file';
@@ -56,6 +57,8 @@ export interface WebEnvironment {
   timers: TimerApi;
   /** Persistent secure storage and device key (browser with IndexedDB + WebCrypto + secure context). */
   security?: { secureStorage: ProtectedSecureStorage; deviceKey: DeviceKey } | null;
+  /** v0.3 PlatformServices.install: the PWA's install/update service (pwa.js hook), else null. */
+  install?: AppInstallService | null;
 }
 
 export interface WebPlatformOptions {
@@ -72,6 +75,7 @@ export function browserEnvironment(): WebEnvironment {
     supportsCapture: doc ? 'capture' in doc.createElement('input') : false,
     timers: defaultTimerApi(),
     security: deps ? createWebSecurity(deps) : null,
+    install: createPwaInstallService(),
   };
   if (doc) {
     env.createFileInput = () => {
@@ -195,6 +199,7 @@ export function createWebPlatform(options: WebPlatformOptions = {}): WebPlatform
     secureStorage: env.security?.secureStorage ?? createMemorySecureStorage(),
     notifications: createWebNotifications(env),
     ...(env.security ? { deviceKey: env.security.deviceKey } : {}),
+    ...(env.install ? { install: env.install } : {}),
   };
   if (env.supportsCapture) {
     services.capturePhoto = async () => {
