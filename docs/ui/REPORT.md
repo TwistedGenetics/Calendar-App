@@ -92,3 +92,36 @@ Not tested on Safari, real devices or screen readers; notifications are fixed sa
 ## Contract proposals
 - New ui-004: one agreed shape for OFF/leave markers (Stream D's `compare` would currently flag an existing OFF marker as a possible cancellation).
 - platform-002 implemented (tokens are static CSS); Stream E can delete `computeUiStyleHashes`.
+
+# Sprint 2 (2 Dec 2026)
+
+Written by the lead from the agent's hand-back. Branch `feature/ui` from `9ea9369`, head **`0f7a005`**, merged into `integration` as `98f894e`.
+
+| SHA | Subject |
+| --- | --- |
+| 9d3f987 | Visual regression against the approved baseline (`scripts/visual.mjs`, `docs/ui/VISUAL-REGRESSION.md`) |
+| 5c78d5f | Themes: Day, Night and System (follows the OS live), kept per device |
+| 3eda01c | Demo on the real sync stack; sign-in, household and invite flows |
+| 67b4dd2 | Account screens: icon in view, plain hint text, no arcs across the desktop title bar |
+| ee83a09 | Rota import on the real `@synclife/rota-import` pipeline |
+| a59d7b8 | Together Time and calendar export through the engine's new functions |
+| ab251cb | Deterministic captures; approved screens render bit-identically |
+| 54695e1 | Regenerated screenshots; 15 baseline proposals |
+| 0f7a005 | Contract proposals ui-005, ui-006, ui-007 |
+
+**Tests (lead re-run on the branch):** typecheck 0 errors; UI unit 344 passed; build `app.js` 619.5 KB; e2e 172/172; visual 43 match + 15 pending proposals + 0 differ.
+
+**What is real now:** the demo runs the real `@synclife/sync` client and backend in-process (one device per partner, offline queue, conflicts, restore); sign-in, create account, pair by invite and household views over the contract `AuthAdapter`/`PairingAdapter`; household-server mode over `createRemoteConnection`; rota photos, screenshots and PDFs go through `@synclife/rota-import` (sample rota through the same pipeline); System theme follows the operating system live.
+
+## Lead integration (sprint 2)
+
+| SHA | Change |
+| --- | --- |
+| 66f0d71 | Seams wired to the merged packages. `remoteConnection.ts` imports `createRemoteConnection` directly; it now passes `now` as a `Date`, which `@synclife/sync` expects (the run-time lookup would have passed a string). `engineExtras.ts` adapts the engine's `findNextTogetherWindow` (found/unknown/none) and `exportCalendarIcs` (`.text`). Calendar rename now works through `updateCalendar` (owner-only, online-only, syncs to the partner; test added). |
+| 3678021 | Rest-day markers written once (ADR-015). |
+| 9ab3000 | "Longest windows" stays longest-first (ADR-016); e2e covers the real server sign-in path (address, then the server's sign-in form; nothing fetched before credentials). |
+| 6debaab | 15 proposals promoted; stale prototype copy fixed (Settings subtitle and time-zone line, event editor hint, repeating-event note, Household notice); six screens rebaselined for copy and the now-visible "Export calendar (.ics)" control. MANIFEST.json revisions record each change. |
+
+**Integrated results (lead, `6debaab`):** typecheck 0 errors (root, desktop, mobile, web, backend); `npm test` **579/579**; UI build `app.js` 710.7 KB (the rota pipeline is now bundled); e2e **172/172**; `visual.mjs --strict` **58/58 match, 0 pending, 0 differ**; PWA 18/18; desktop `verify-bundle --browser` 14/14; RLS 29/29.
+
+**Open UI items:** browser OCR not wired into web/desktop shells (ADR-014, ISS-028); native OCR not registered in the mobile entry (ISS-029); backing out of a server sign-in does not return to the previous household (ISS-030); the unreachable-server message says "You're offline" (ISS-032); "Best times" ranking is an owner question (ISS-033); `app.js` size (ISS-034).

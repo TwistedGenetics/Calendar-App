@@ -34,3 +34,6 @@ Both partners work rota shifts: **Day 08:00–16:00, Late 14:00–22:00, Night 2
 - **Mobile bottom navigation:** DESIGN.md asks for it; the mockup phones show none. To be decided by the owner; the fidelity pass records its choice.
 - **White text on calendar colours:** the mockup's mid-tone blue/purple/green fills with white text fall below WCAG AA (about 3.3:1 for `#4389EE`). Fills are darkened slightly to reach 4.5:1 while keeping each calendar's identity (DESIGN.md allows shade adjustments).
 - **Computed values:** Together Time windows and similar figures come from the engine, so they may differ from the mockup's illustrative "14:00 – 18:00 (4 h)".
+
+### Baseline revisions after approval
+The approved baseline is 58 screens (`approved/MANIFEST.json`, SHA-256 per file). Changes that alter only copy, data or a newly working control in an existing component style are promoted by the lead without re-approval, under the owner's 2 Dec 00:36 instruction. Each promotion is recorded in `MANIFEST.json` `revisions` (ADR-017). Layout, colour, type or component changes go back to the owner. Revisions on 2 Dec: 15 sprint 2 proposals promoted (sign-in and household screens, updated rota/settings/conflict/calendars copy); six screens rebaselined for copy and the "Export calendar (.ics)" control.

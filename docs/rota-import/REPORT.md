@@ -132,3 +132,37 @@ Tests per file: approve 11, bench 2, boundaries 5, compare 7, extract 16, layout
 ## Contract proposals
 - `docs/contract-proposals/rota-001-draftbatch-context.md`
 - `docs/contract-proposals/rota-002-exact-undo.md`
+
+# Sprint 2 (2 Dec 2026)
+
+Written by the lead from the agent's hand-back (the agent's tool environment refused to write this file). Branch `feature/rota-import` from `9ea9369`, head **`2f46566`**, merged into `integration` as `c5c48a6`. Files changed: 66, all in `packages/rota-import/**`, `docs/rota-import/{BENCHMARK,OCR-ENGINES}.md` and `docs/contract-proposals/rota-003-ocr-engine-and-learning.md` (ownership checked by the lead).
+
+| SHA | Subject |
+| --- | --- |
+| 97b69eb | adopt contract v0.2 (self-contained batches, day markers, exact undo) |
+| 5e0b44b | browser-safe image pipeline for photographed rotas |
+| a960714 | layout safety for photographed rotas |
+| 5aba346 | vendored WebAssembly Tesseract engine (worker and in-thread) |
+| a60c042 | photo passes, PDF text layer, rota key and learning |
+| 79d3c92 | tests for photos, PDFs, the rota key, learning and the in-browser worker |
+| 655861b | personal multi-week grids and more week-commencing forms |
+| db4d942 | photo/PDF benchmark; safer row and key handling |
+| cce6bc8 | worker engine abort only stops unfinished work |
+| f351291 | one grey reading by default |
+| 2f46566 | docs: benchmark, OCR engine guide, rota-003 |
+
+**Tests (lead re-run at 2f46566):** `tsc --noEmit -p tsconfig.json` and `-p packages/rota-import/tsconfig.json` 0 errors; `node --import tsx --test "packages/rota-import/tests/**/*.test.ts"` **98 passed, 0 failed, 0 skipped** (Tesseract CLI, pdf.js, pdf-lib, sharp and Chrome available here; tests that need them skip when absent, so some will skip in CI). Agent: in-browser test in Chrome under `default-src 'none'` with WebAssembly OCR in a real Web Worker read a moderate synthetic photo 14/14 in about 2.4 s; a core script URL from another origin was refused; no request left the local origin.
+
+**Benchmark** (`node --import tsx packages/rota-import/bench/run.ts`, 60 runs, synthetic inputs only; full tables in `BENCHMARK.md`): **0 wrong values and no colleague name leaked in all 60 runs.** Preprocessed photos 210/231 exact entries with both the Tesseract CLI and WebAssembly (90.9%); by severity mild 154/154, moderate 150/154, hard 116/154. Raw photos to the CLI 11/231 (row not found in 9 of 12 runs, nothing wrong imported). Screenshots 154/154 with preprocessing (116/154 without). PDFs: text layer 69/77 (wrapping cells left unanswered); scanned 76/77. Worst case: hard photo of format C (12 px text) gives "row not found".
+
+**Decisions:** undo uses `restore` (keeps identity) plus `null` patches; photo evidence boxes refer to the straightened page (`extractDetailed` returns the page and a map back to the photo); preprocessed pages read as one block (PSM 6) after table lines are removed, one grey pass by default; dates, rows and codes in doubt stay unresolved, no month guessed without month or weekday text; rota key and learning only suggest, templates stay private.
+
+**Browser OCR needs** (not yet enabled in any shell, see ADR-014 and ISS-028): `script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'` (no `'unsafe-eval'`); the classic worker from `scripts/bundle-worker.ts <outDir>`, which checks SHA-256s and copies the vendored files; every asset from the app's own origin.
+
+**Native engine interface** (Stream E): `OcrEngine { name; acceptsPixels?; recognize(image, { signal?, preprocessed? }): Promise<Result<OcrDocument>>; dispose? }`, one word per token, pixel boxes with a top-left origin, confidence 0..1 (0.7 when unreported), on-device only, never throws, honours `signal`. Mapping notes for Vision and ML Kit: `OCR-ENGINES.md`.
+
+**Third-party:** vendored tesseract.js-core 7.0.0 and `eng.traineddata` (Apache-2.0); see `docs/THIRD-PARTY.md`. Dependency requests: `pdfjs-dist` (Apache-2.0) for apps; optional dev `pdfjs-dist`, `pdf-lib` (MIT), `sharp` (Apache-2.0).
+
+**Limitations:** accuracy is on synthetic rotas only; a blotted cell reads as blank and can only lead to a *possible* cancellation; sideways photos are only corrected by EXIF orientation; no handwriting; English only; invisible PDF text cannot be detected. `restore` assumes the server keeps notes and location on deleted events (Stream C's client cache drops them; ISS-031). Real rota photos stay off the cloud; Phase 4 gate still applies.
+
+**Lead integration (sprint 2):** rota-import now proposes rest/leave markers itself, so the UI's stopgap marker planner wrote them twice. Fixed in `3678021` (ADR-015). Contract proposal `rota-003`: move `OcrEngine` types into contracts (overlaps `platform-005`), add `DraftBatch.page`, add `ShiftCodeDef.aliases`.

@@ -2,6 +2,27 @@
 
 All notable changes to SYNC LIFE. Versions before 1.0 are prototypes and are not released.
 
+## [Unreleased] - sprint 2 integration (2026-12-02)
+
+Owner formal design approval (2 Dec 00:36): the latest Day/Night desktop and mobile mockups are the visual baseline (`docs/design/approved/`). Integration head `6debaab` and later doc commits; nothing merged to `main`, deployed or released.
+
+### Added
+- Contract v0.2.0 (provisional, additive): `restore`, null-clearing patches, pairing and auth adapters, `rest` day markers, engine v2 options, self-contained rota batches.
+- Calendar engine: `CalendarEngineV2`, Together Time search (`findNextTogetherWindow`) and ranking, ICS export/import (RFC 5545 subset), rota pattern detection and projection.
+- Sync: shared domain core, self-hosted server (`node:http` + `node:sqlite`, scrypt passwords, hashed tokens and invites, rate limits, SSE realtime), `createRemoteConnection`, JSON backup/restore, PostgreSQL migration 0002 (RLS 29 tests).
+- Rota import: real OCR pipeline with vendored WebAssembly Tesseract (worker and in-thread), photo preprocessing, PDF text layer, rota key and learning, benchmark (0 wrong values in 60 synthetic runs). Third-party record in `docs/THIRD-PARTY.md`.
+- Platform: PWA shell (`apps/web`: manifest, icons, app-shell service worker, update flow), on-device OCR bridges (Apple Vision, ML Kit), manual workflows for an unsigned IPA and a signed/debug APK, iOS free-signing and Android sideloading guides.
+- UI: Day/Night/System themes (System follows the OS live), visual regression against the approved baseline (`apps/ui/scripts/visual.mjs`), demo on the real sync stack, sign-in/create account/pair/household flows, household-server mode, rota import on the real pipeline, calendar rename, `.ics` export per calendar.
+
+### Changed
+- Approved baseline: 58 screens (15 promoted proposals; six copy/export rebaselines), each change recorded in `MANIFEST.json` revisions (ADR-017).
+- Rota day markers are written by rota-import only (ADR-015). "Longest windows" stays longest-first (ADR-016).
+- Copy no longer describes a prototype in Settings, the event editor and the Household notice.
+- Desktop CSP no longer needs style hashes (hash-free `style-src 'self'`).
+
+### Proposed (not implemented)
+- ADR-014: `'wasm-unsafe-eval'` for on-device OCR in the PWA and desktop shells (security-model change; needs review).
+
 ## [Unreleased] - integration baseline (2026-12-01)
 
 ### Added
