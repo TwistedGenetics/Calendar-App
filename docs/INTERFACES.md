@@ -7,3 +7,24 @@ Rota adapter: extract(input, template) -> DraftBatch with source fingerprint, ca
 UI consumes adapters and engine through shared types, no direct database access. Platform provides camera/file picker, secure token storage, notifications and packaging interfaces. All errors surfaced accessibly; never log tokens or rota content.
 ## Contract tests
 Cross-stream fixtures for overnight shifts, DST, recurrence exceptions, unknown availability, unauthorized writes, duplicate imports, conflicting edits, retries, offline replay and deletes. Lead owns fixtures shared between modules and coordinates schema changes. Real backend provider and costs remain provisional.
+
+## Contract v0.3 notes (sprint 4)
+
+The types are in `packages/contracts`; the compatibility tests are in `packages/contracts/tests/v03.test.ts`; the plan is `docs/contract-proposals/LEAD-v0.3-PLAN.md`.
+
+**ICS extension properties** (engine export and import; other apps ignore them):
+
+| Property | Meaning |
+| --- | --- |
+| `X-SYNCLIFE-EVENT-ID` | the event's UUID; re-importing the file updates the same event instead of duplicating it |
+| `X-SYNCLIFE-KIND` | `EventKind` |
+| `X-SYNCLIFE-ZONE` | IANA zone the event was planned in |
+| `X-SYNCLIFE-SHIFT-CODE` | the employer's shift code |
+| `X-SYNCLIFE-BREAK-MINUTES` | unpaid break in minutes |
+| `X-SYNCLIFE-LEAVE-COVERS-WORK` | `TRUE`/`FALSE`: the owner confirmed this all-day leave replaces work (ISS-060). Files from other apps never carry it, so it is never inferred. |
+
+**Rules:**
+- **Predictions are never events.** Projected rota patterns (`projectPattern`) and ranked Together Time windows are suggestions only. They become events only when a person confirms them.
+- **Connections (ui-007).** Switching household connection is transactional: the current household stays active until the new sign-in succeeds. Credentials and caches are namespaced per server origin (ISS-052, ui-008).
+- **Offline restore (sync-004).** A restore made offline is queued like any other write. If it meets a newer revision it becomes a conflict (`local: { kind: 'restore' }`), never a silent overwrite.
+- **Retention (ADR-021).** Deleted events can be restored for `Session.retention.deletedEventDays` (default 30). After that the restore fails with `restore_expired`.
