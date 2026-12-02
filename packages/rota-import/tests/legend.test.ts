@@ -12,6 +12,7 @@ const days = ['7', '8', '9', '10', '11', '12', '13'];
 
 test('parseLegendText reads the common key styles and never guesses 12/24-hour times', () => {
   const strip = (t: string) => parseLegendText(t).map((e) => [e.code, e.label, e.kind, e.start ?? null, e.end ?? null, e.breakMinutes ?? null]);
+  assert.deepEqual(parseLegendText('Key: E Early 07:00-15:00, L Late 13:00-21:00').map((e) => e.source), ['E Early 07:00-15:00', 'L Late 13:00-21:00']);
   assert.deepEqual(strip('Key: E Early 07:00-15:00, L Late 13:00-21:00, N Night 21:00-07:30, LD Long day, AL Annual leave'), [
     ['E', 'Early', 'shift', '07:00', '15:00', null],
     ['L', 'Late', 'shift', '13:00', '21:00', null],
@@ -38,7 +39,8 @@ test('the key in a rota footer becomes suggestions for the user to confirm; staf
   const r = await a.extractDetailed({ kind: 'ocr', name: 'r.png', document: doc(TWO_WEEK) }, SAM_TEMPLATE, SAM_CTX);
   assert.ok(r.ok);
   assert.deepEqual(r.value.legend.map((e) => e.code), ['E', 'L', 'N', 'LD', 'AL']);
-  assert.ok(r.value.legend.every((e) => e.evidence.text.startsWith('Key:')));
+  assert.deepEqual(r.value.legend.map((e) => e.evidence.text), ['E Early 07:00-15:00', 'L Late 13:00-21:00', 'N Night 21:00-07:30', 'LD Long day', 'AL Annual leave']);
+  assert.ok(!JSON.stringify(r.value.legend).includes('ZQ'), "no colleague's cell becomes a key entry");
   assert.deepEqual(r.value.suggestions, [], 'the key agrees with the template');
   assert.ok(!JSON.stringify(r.value).match(/ALEX|PRIYA|JORDAN|CASEY/), 'no colleague text');
 

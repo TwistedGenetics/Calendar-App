@@ -58,10 +58,10 @@ function time(h: string, m: string | undefined, ap: string | undefined): number 
 const fmt = (minutes: number): LocalTime => `${pad2(Math.floor(minutes / 60))}:${pad2(minutes % 60)}`;
 
 /** Parses the text of one legend line into entries (pure; exported for tests). */
-export function parseLegendText(text: string): Omit<LegendEntry, 'evidence' | 'confidence'>[] {
+export function parseLegendText(text: string): (Omit<LegendEntry, 'evidence' | 'confidence'> & { source: string })[] {
   const t = cleanText(text).replace(/^\s*(key|legend|codes?|shift codes?)\s*[:\-–]\s*/i, '');
   if (!t || looksSuspicious(t)) return [];
-  const out: Omit<LegendEntry, 'evidence' | 'confidence'>[] = [];
+  const out: (Omit<LegendEntry, 'evidence' | 'confidence'> & { source: string })[] = [];
   ENTRY.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = ENTRY.exec(t))) {
@@ -89,7 +89,7 @@ export function parseLegendText(text: string): Omit<LegendEntry, 'evidence' | 'c
     if (hasRange && (start === null || end === null) && !(code && label)) continue;
     const kindText = `${code ?? ''} ${label ?? ''}`;
     const kind: LegendEntry['kind'] = start !== null && end !== null ? 'shift' : OFF_WORDS.test(kindText) ? 'off' : LEAVE_WORDS.test(kindText) ? 'leave' : 'shift';
-    const entry: Omit<LegendEntry, 'evidence' | 'confidence'> = { code, label, kind };
+    const entry: Omit<LegendEntry, 'evidence' | 'confidence'> & { source: string } = { code, label, kind, source: m[0].trim() };
     if (start !== null && end !== null) {
       entry.start = fmt(start);
       entry.end = fmt(end);
@@ -122,14 +122,23 @@ export function findLegend(layout: Layout, userLines: Set<Line>): LegendEntry[] 
   const rowLabel = new Map<Line, string>();
   for (const b of layout.blocks) for (const r of b.rows) for (const l of r.lines) rowLabel.set(l, r.label);
   const entries: LegendEntry[] = [];
+  // Labels of staff rows: a line that contains one is never read, even if it looks like running text.
+  const staffRows = layout.blocks.flatMap((b) => b.rows).filter((r) => r.lines[0] && !isProse(r.lines[0], layout.lineHeight));
+  const names = [...new Set(staffRows.map((r) => normaliseKey(r.label)))].filter((n) => n.length >= 3 && !CODE_LABEL_ROW.test(n));
   for (const line of layout.lines) {
     if (header.has(line) || userLines.has(line)) continue;
     const label = rowLabel.get(line);
     if (label !== undefined && !isProse(line, layout.lineHeight) && !CODE_LABEL_ROW.test(label.trim())) continue; // a staff row: never read
     const text = lineText(line);
+    const key = ` ${normaliseKey(text)} `;
+    if (names.some((n) => key.includes(` ${n} `))) continue;
     for (const e of parseLegendText(text)) {
       if (entries.length >= 60) break;
-      entries.push({ ...e, evidence: { bbox: evidenceBox(line.words), text: evidenceText(text) }, confidence: Math.round(Math.min(...line.words.map((w) => w.conf)) * 1000) / 1000 });
+      // Evidence is the entry itself, never the rest of the line.
+      const tokens = new Set(e.source.split(/\s+/));
+      const words = line.words.filter((w) => tokens.has(w.text));
+      const { source, ...entry } = e;
+      entries.push({ ...entry, evidence: { bbox: evidenceBox(words.length ? words : line.words), text: evidenceText(source) }, confidence: Math.round(Math.min(...(words.length ? words : line.words).map((w) => w.conf)) * 1000) / 1000 });
     }
   }
   return entries;

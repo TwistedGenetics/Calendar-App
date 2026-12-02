@@ -314,20 +314,38 @@ export function analyseLayout(allWords: Word[], opts: LayoutOptions): Layout {
 }
 
 /**
- * False when a row picked up fragments of other rows: a continuation line (no label)
- * with text in two or more columns that the row's own first line leaves empty. That is
- * what a sloping or curved row looks like after line grouping (common in photos taken
- * at an angle); stacked text inside a cell (a code with times underneath) never does it.
+ * False when a row picked up fragments of other rows. A continuation line (no label)
+ * may stack more text inside one cell (times under a code, a long note) and may complete
+ * cells that wrap above and below the row's centre line; a continuation line with codes
+ * (not times) in two or more columns is a piece of a neighbouring row, which is what a
+ * sloping or curved row looks like in a photo taken at an angle.
  */
 export function rowIsCoherent(row: TableRow): boolean {
   const columnOf = new Map<Word, number>();
   for (const [col, ws] of row.cells) for (const w of ws) columnOf.set(w, col);
   const first = row.lines[0];
   if (!first) return true;
-  const occupied = new Set(first.words.map((w) => columnOf.get(w)).filter((c): c is number => c !== undefined));
+  const above = new Set<number>();
+  const below = new Set<number>();
   for (const line of row.lines.slice(1)) {
-    const extra = new Set(line.words.map((w) => columnOf.get(w)).filter((c): c is number => c !== undefined && !occupied.has(c)));
-    if (extra.size >= 2) return false;
+    for (const w of line.words) {
+      const c = columnOf.get(w);
+      if (c !== undefined) (line.cy < first.cy ? above : below).add(c);
+    }
   }
-  return true;
+  let foreign = 0;
+  for (const line of row.lines.slice(1)) {
+    const cols = new Set<number>();
+    let words = 0;
+    for (const w of line.words) {
+      const c = columnOf.get(w);
+      if (c === undefined || /\d/.test(w.text)) continue; // times and breaks may sit under a code
+      if (above.has(c) && below.has(c)) continue; // a cell wrapping around the centre line
+      cols.add(c);
+      words++;
+    }
+    // Text stacked inside one cell stays in one column; a fragment of another row spans several.
+    if (cols.size >= 2) foreign += words;
+  }
+  return foreign < 2;
 }
