@@ -88,3 +88,21 @@ Branch `feature/sync` from `9ea9369`. Commits: `7af5099` one shared domain core,
 **Proposal sync-003:** `BackupAdapter`, a catalogue of `reason` values, a `restore` form of `ConflictRecord.local`, later account-lifecycle methods.
 
 **Owner decisions:** hosting (self-host on the Mac with Caddy or Tailscale for HTTPS; Cloudflare Workers Free has a 10 ms CPU limit, too low for this scrypt cost; Supabase free is 0.5 GB and pauses after a week of low activity — figures from provider pages, see `backend/server/README.md`); account lifecycle (password reset needs an e-mail provider; deletion and retention); session lifetime and refresh tokens; whether a removed partner's work-calendar history stays readable.
+
+---
+
+# Sprint 3 (2 Dec 2026)
+
+Written by the Stream C agent. Branch `feature/sync` from integration `70eda15`. Contract v0.2.0 unchanged; proposal sync-004 added.
+
+**Commits:** `bd50070` cached tombstones keep every field (SL-DATA-001) · `cd504e7` cross-stream rota undo test · `e499641` restore fidelity over HTTP/SQLite and PostgreSQL · `77bb8bc` core password bounds · `2d0fda7` IP/proxy parsing, work limiter, validated scrypt records · `3b2dac8` server wiring (SL-SEC-001..004) · `1c5b34a`, `b6e5b79`, `710d34c`, `3f5cfb2` tests for SL-SEC-001..004 · `1d9d774` HOSTING.md, server README, sync-004.
+
+**Tests (agent run, 2 Dec):** typecheck root, `backend/` and `npm run typecheck` 0 errors; `packages/sync/tests` 98/98; `backend/tests/server-*.test.ts` 89/89; `npm run test:rls` 30/30 (PostgreSQL 16 throwaway cluster); `npm test` 637/637, 0 skipped. Mutation checks: each fix was reverted in turn and the tests failed. Reverted were the tombstone redaction, the legacy-cache re-pull, the conflict cache update, the trusted-peer check, HTTPS enforcement, the bounded hashing queue, heartbeat clearing, backpressure and abort-listener removal.
+
+**Security:** SL-SEC-001 deployment modes fail closed (exit 2, all problems listed); production is HTTPS only (TLS here, or a trusted proxy with `X-Forwarded-Proto: https`) and sends HSTS. SL-SEC-002: forwarded headers only from configured proxies, read from the right, validated, with fallback to the peer; IPv6 rate limits per /64. SL-SEC-003: 2 concurrent and 16 queued hashes, `503 server_busy` beyond that; input capped before hashing; stored scrypt records validated. SL-SEC-004: one-chunk stream queue, coalesced notifications, slow clients dropped, global cap of 64, every ending releases timers, subscriptions and listeners (counted in tests).
+
+**Data integrity (SL-DATA-001):** client tombstones are cached whole; legacy caches are re-pulled once; restore and batch restore are exact on the server (core, SQLite over HTTP, PostgreSQL); a restore that conflicts caches the partner's version at once. The rota import (update + remove) then undo is exact everywhere, and is refused whole after a later edit. No rota-import change was needed.
+
+**Hosting (ISS-044):** see [HOSTING.md](HOSTING.md). Recommendation for the owner: an always-on home device with Tailscale; fallback: Oracle Cloud Always Free in London.
+
+**Limitations:** realtime and limits are in memory (one process per database); the TLS certificate is read at start (restart after renewal); offline `restoreEvent` still returns `offline` by contract (sync-004 option 3); deleted content stays in device caches until sign-out (retention is an owner decision).
