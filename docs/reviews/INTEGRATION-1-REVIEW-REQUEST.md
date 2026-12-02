@@ -50,3 +50,6 @@ Each stream's report, with its own commands and results: `docs/engine/REPORT.md`
 
 ## Gate statement
 This requests an independent engineering recommendation. The lead has not accepted any gated work on the owner's behalf; nothing will be merged to `main`, deployed or released without owner approval.
+
+## Addendum (2 Dec 2026): fidelity pass integrated
+The Stream A fidelity pass against the owner's mockup is integrated at `313c593` (records in `4422624`). Lead re-run on the integrated build: typecheck 0 errors; **375/375** unit and contract tests; **93/93** end-to-end checks (test server enforces `style-src 'self'` with no hash); desktop bundle check 14/14 with 0 CSP violations. Side-by-side sheets: `docs/ui/fidelity/`. Deviations for the owner: ISS-020 and `docs/ui/REPORT.md`.
