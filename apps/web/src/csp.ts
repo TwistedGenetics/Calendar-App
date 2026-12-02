@@ -5,11 +5,12 @@
 
 export interface WebCspOptions {
   /**
-   * Adds 'wasm-unsafe-eval' to script-src so WebAssembly can compile. Only for
-   * on-device OCR in the browser (Stream D): off until that engine lands and the
-   * lead turns it on in the build (--allow-wasm). It never enables JS eval.
+   * The build ships on-device OCR (ADR-014): adds 'wasm-unsafe-eval' to script-src
+   * so the vendored Tesseract WebAssembly can compile. Never 'unsafe-eval' (JS eval
+   * stays blocked); scripts and workers still come only from 'self'. Builds without
+   * OCR keep the strict `script-src 'self'`, which also blocks WebAssembly.
    */
-  allowWasm?: boolean;
+  ocr?: boolean;
   /** Approved https origins for the sync server (empty until hosting is approved). */
   connectSrc?: readonly string[];
 }
@@ -24,7 +25,7 @@ export function buildWebCsp(options: WebCspOptions = {}, delivery: 'meta' | 'hea
   }
   const directives: [string, string[]][] = [
     ['default-src', ["'none'"]],
-    ['script-src', options.allowWasm ? ["'self'", "'wasm-unsafe-eval'"] : ["'self'"]],
+    ['script-src', options.ocr ? ["'self'", "'wasm-unsafe-eval'"] : ["'self'"]],
     ['style-src', ["'self'"]],
     ['img-src', ["'self'", 'data:', 'blob:']],
     ['font-src', ["'self'"]],
@@ -33,7 +34,7 @@ export function buildWebCsp(options: WebCspOptions = {}, delivery: 'meta' | 'hea
     ['object-src', ["'none'"]],
     ['frame-src', ["'none'"]],
     ['child-src', ["'none'"]],
-    // The service worker (and, later, an OCR worker) load from the app's own origin only.
+    // The service worker and the OCR worker load from the app's own origin only (no blob:, data: or CDN).
     ['worker-src', ["'self'"]],
     ['manifest-src', ["'self'"]],
     ['base-uri', ["'none'"]],
