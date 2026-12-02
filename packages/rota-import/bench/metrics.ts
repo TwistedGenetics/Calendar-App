@@ -45,10 +45,8 @@ function predictedValue(s: DraftShift, f: Field): string | null {
 /** Pairs predictions with truth by date (within a date, in order). Undated predictions stay unpaired. */
 export function pair(batch: DraftBatch, truth: ExpectedShift[]): { t: ExpectedShift | null; p: DraftShift | null }[] {
   const byDate = new Map<string, DraftShift[]>();
-  const undated: DraftShift[] = [];
   for (const s of batch.shifts) {
-    if (s.date.value === null) undated.push(s);
-    else byDate.set(s.date.value, [...(byDate.get(s.date.value) ?? []), s]);
+    if (s.date.value !== null) byDate.set(s.date.value, [...(byDate.get(s.date.value) ?? []), s]);
   }
   const pairs: { t: ExpectedShift | null; p: DraftShift | null }[] = [];
   const truthByDate = new Map<string, ExpectedShift[]>();
@@ -61,14 +59,20 @@ export function pair(batch: DraftBatch, truth: ExpectedShift[]): { t: ExpectedSh
     byDate.delete(date);
   }
   for (const ps of byDate.values()) for (const p of ps) pairs.push({ t: null, p });
-  // Drafts whose date is unknown (unresolved) are aligned, in column order, with truth entries
-  // that nothing else matched, so their other fields are still scored; the null date counts as a miss.
+  // Drafts whose date is unknown (unresolved) are aligned with a truth entry nothing else
+  // matched, chosen between the dates of the nearest dated drafts before and after them in
+  // reading order, so their other fields are still scored; the null date counts as a miss.
   const unmatchedTruth = pairs.filter((x) => x.t && !x.p);
-  for (const p of undated) {
-    const slot = unmatchedTruth.shift();
-    if (slot) slot.p = p;
-    else pairs.push({ t: null, p });
-  }
+  batch.shifts.forEach((p, i) => {
+    if (p.date.value !== null) return;
+    const before = batch.shifts.slice(0, i).reverse().find((s) => s.date.value !== null)?.date.value ?? '0000-00-00';
+    const after = batch.shifts.slice(i + 1).find((s) => s.date.value !== null)?.date.value ?? '9999-99-99';
+    const k = unmatchedTruth.findIndex((x) => x.t!.date > before && x.t!.date < after);
+    if (k >= 0) {
+      unmatchedTruth[k]!.p = p;
+      unmatchedTruth.splice(k, 1);
+    } else pairs.push({ t: null, p });
+  });
   return pairs;
 }
 

@@ -6,12 +6,12 @@ import { interpretCell, unresolvedFields, DEFAULT_THRESHOLDS, type Thresholds } 
 import { addDays, formatHuman, localDateOf, resolveLocal } from './dates';
 import { fingerprintBytes, fingerprintOcr } from './fingerprint';
 import { uuidFromSeed } from './ids';
-import { analyseLayout, type Block, type TableRow } from './layout';
+import { analyseLayout, rowIsCoherent, type Block, type TableRow } from './layout';
 import { isPdf, validateImage, validateOcrDocument, type OcrEngine } from './ocr';
 import { findPersonRow } from './person';
 import { prefersMonthFirst, validateTemplate } from './template';
 import { evidenceText, looksSuspicious } from './text';
-import { lineText, toWords, unionBox, type Line } from './words';
+import { evidenceBox, lineText, toWords, type Line } from './words';
 
 export interface ExtractOptions {
   ocrEngine?: OcrEngine;
@@ -108,12 +108,23 @@ export async function extractDraftBatch(input: RotaInput, template: RotaTemplate
   // Person row per block.
   const found: { block: Block; row: TableRow; score: number; how: keyof typeof HOW_NOTE; index: number }[] = [];
   let ambiguous = 0;
+  let incoherent = 0;
   layout.blocks.forEach((block, index) => {
     const res = findPersonRow(block.rows.map((row) => ({ row, label: row.label })), template.personAliases);
-    if (res.kind === 'found') found.push({ block, row: res.row, score: res.score, how: res.how, index });
+    if (res.kind === 'found') {
+      // A row that swallowed fragments of other rows is not read at all (never guess whose cell is whose).
+      if (rowIsCoherent(res.row)) found.push({ block, row: res.row, score: res.score, how: res.how, index });
+      else incoherent++;
+    }
     if (res.kind === 'ambiguous') ambiguous = Math.max(ambiguous, res.count);
   });
-  if (!found.length && layout.blocks.length) {
+  if (incoherent) {
+    addWarning(warnings, {
+      code: 'other',
+      message: 'Your row runs into neighbouring rows (the photo is probably at an angle), so it was not read. Take the photo straight on, or enter the shifts.',
+    });
+  }
+  if (!found.length && layout.blocks.length && !incoherent) {
     addWarning(warnings, {
       code: 'person_not_found',
       message: ambiguous
@@ -207,7 +218,7 @@ export async function extractDraftBatch(input: RotaInput, template: RotaTemplate
     ? {
         value: evidenceText(first.row.label, 120),
         confidence: Math.round(first.score * Math.min(...first.row.labelWords.map((w) => w.conf)) * 1000) / 1000,
-        evidence: { bbox: unionBox(first.row.labelWords), text: evidenceText(first.row.label) },
+        evidence: { bbox: evidenceBox(first.row.labelWords), text: evidenceText(first.row.label) },
         note: HOW_NOTE[first.how],
       }
     : { value: null, confidence: 0, note: 'Your row was not found.' };

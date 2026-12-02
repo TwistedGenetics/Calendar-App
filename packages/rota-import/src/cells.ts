@@ -4,7 +4,7 @@
 import type { FieldEvidence, LocalTime, RotaTemplate, ShiftCodeDef } from '@synclife/contracts';
 import { minutesOf, pad2 } from './dates';
 import { evidenceText, foldConfusables, looksSuspicious, normaliseKey } from './text';
-import { unionBox, type Word } from './words';
+import { evidenceBox, type Word } from './words';
 
 export interface Thresholds {
   /** Below this a field is flagged as low confidence (kept, but highlighted). */
@@ -33,7 +33,7 @@ const round = (n: number) => Math.round(Math.max(0, Math.min(1, n)) * 1000) / 10
 
 export function evidence<T>(value: T | null, confidence: number, words?: Word[], note?: string): FieldEvidence<T> {
   const f: FieldEvidence<T> = { value, confidence: value === null && !words?.length ? 0 : round(confidence) };
-  if (words && words.length) f.evidence = { bbox: unionBox(words), text: evidenceText(words.map((w) => w.text).join(' ')) };
+  if (words && words.length) f.evidence = { bbox: evidenceBox(words), text: evidenceText(words.map((w) => w.text).join(' ')) };
   if (note) f.note = note.slice(0, 300);
   return f;
 }
@@ -354,6 +354,17 @@ export function interpretCell(words: Word[], template: RotaTemplate, thresholds:
     }
     return { kind: effectiveKind, code, start, end, breakMinutes, endsNextDay, suspicious: false, unknownCode: safeUnknown };
   };
+
+  // A code next to text that is neither a code, a time nor a break is not trusted: in photos this
+  // is how fragments of neighbouring rows or the table border end up in a cell. The reading is
+  // offered in the note; the user confirms it.
+  if (hits.length && unknown.length) {
+    const read = hits.map((h) => h.def.code).join(' ');
+    const ws = [...hits.flatMap((h) => h.piece.words), ...unknown.flatMap((p) => p.words)];
+    const codeEv = evidence<string>(null, minConf(ws), ws, `Read as ${read}, but the cell also has text that was not recognised. Choose the code.`);
+    if (!ranges.length) return [build('unknown', null, null, codeEv)];
+    return ranges.map((r) => build('unknown', null, r, codeEv));
+  }
 
   // Unknown text and no recognised code: unknown code (printed times are still shown as evidence).
   if (!hits.length && unknown.length) {

@@ -5,7 +5,10 @@ import { cleanText } from './text';
 export interface Word {
   text: string;
   conf: number;
+  /** Box used for layout (levelled when the page is skewed). */
   bbox: BoundingBox;
+  /** Box as recognised, in source image pixels (used for evidence). */
+  src: BoundingBox;
   cx: number;
   cy: number;
   h: number;
@@ -31,9 +34,71 @@ export function toWords(doc: OcrDocument): Word[] {
     const text = cleanText(w.text);
     if (!text) continue;
     const { x0, y0, x1, y1 } = w.bbox;
-    words.push({ text, conf: w.confidence, bbox: { x0, y0, x1, y1 }, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, h: Math.max(1, y1 - y0) });
+    words.push({ text, conf: w.confidence, bbox: { x0, y0, x1, y1 }, src: { x0, y0, x1, y1 }, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, h: Math.max(1, y1 - y0) });
   }
   return words;
+}
+
+/** Evidence box: union of the words' boxes as recognised (source image pixels). */
+export function evidenceBox(words: Word[]): BoundingBox {
+  return {
+    x0: Math.min(...words.map((w) => w.src.x0)),
+    y0: Math.min(...words.map((w) => w.src.y0)),
+    x1: Math.max(...words.map((w) => w.src.x1)),
+    y1: Math.max(...words.map((w) => w.src.y1)),
+  };
+}
+
+/**
+ * Estimated slope of the text lines (degrees, positive = down to the right) from pairs
+ * of neighbouring words of similar height, refined over a few rounds so that pages
+ * photographed at an angle are levelled before rows are grouped. 0 when unclear.
+ */
+export function estimateWordSkew(words: Word[]): number {
+  let total = 0;
+  let current = words;
+  for (let round = 0; round < 4; round++) {
+    const angles: number[] = [];
+    const byX = [...current].sort((a, b) => a.bbox.x0 - b.bbox.x0);
+    for (const a of current) {
+      let best: Word | null = null;
+      let bestGap = Infinity;
+      for (const b of byX) {
+        if (b === a || b.bbox.x0 < a.bbox.x1 - 0.2 * a.h) continue;
+        const gap = b.bbox.x0 - a.bbox.x1;
+        if (gap > 12 * a.h) break;
+        if (Math.abs(b.cy - a.cy) > 0.45 * Math.min(a.h, b.h) || Math.max(a.h, b.h) > 1.6 * Math.min(a.h, b.h)) continue;
+        if (gap < bestGap) {
+          best = b;
+          bestGap = gap;
+        }
+      }
+      if (best && best.cx - a.cx > 2 * a.h) angles.push((Math.atan2(best.cy - a.cy, best.cx - a.cx) * 180) / Math.PI);
+    }
+    if (angles.length < 8) break;
+    const step = median(angles);
+    if (Math.abs(step) < 0.05) break;
+    total += step;
+    current = rotateWords(words, total);
+  }
+  return Math.abs(total) < 0.3 ? 0 : Math.round(total * 100) / 100;
+}
+
+/** Layout boxes rotated by -angle about the origin (source boxes are kept for evidence). */
+export function rotateWords(words: Word[], angle: number): Word[] {
+  if (!angle) return words;
+  const t = (angle * Math.PI) / 180;
+  const cos = Math.cos(t);
+  const sin = Math.sin(t);
+  return words.map((w) => {
+    const cx = (w.src.x0 + w.src.x1) / 2;
+    const cy = (w.src.y0 + w.src.y1) / 2;
+    const nx = cx * cos + cy * sin;
+    const ny = -cx * sin + cy * cos;
+    const hw = (w.src.x1 - w.src.x0) / 2;
+    const hh = (w.src.y1 - w.src.y0) / 2;
+    return { ...w, bbox: { x0: nx - hw, y0: ny - hh, x1: nx + hw, y1: ny + hh }, cx: nx, cy: ny };
+  });
 }
 
 export function unionBox(words: Word[]): BoundingBox {

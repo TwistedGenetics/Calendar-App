@@ -4,8 +4,8 @@
 // a label continue the previous row, e.g. stacked times in one cell).
 import type { BoundingBox, LocalDate, RotaWarning } from '@synclife/contracts';
 import { addDays, diffDays, formatHuman } from './dates';
-import { cellX, headerLineKind, parseContext, parseHeaderCells, resolveHeaderDates, type DateContext, type HeaderCell } from './header';
-import { groupLines, lineText, median, unionBox, type Line, type Word } from './words';
+import { cellX, headerLineKind, monthWord, parseContext, parseHeaderCells, resolveHeaderDates, weekdayWord, type DateContext, type HeaderCell } from './header';
+import { estimateWordSkew, evidenceBox, groupLines, lineText, median, rotateWords, type Line, type Word } from './words';
 import { evidenceText } from './text';
 
 export interface Column {
@@ -37,6 +37,8 @@ export interface Block {
 }
 
 export interface Layout {
+  /** Text-line slope found in the OCR word boxes (degrees); the layout was levelled by it. */
+  skew: number;
   lines: Line[];
   lineHeight: number;
   blocks: Block[];
@@ -65,8 +67,11 @@ function findHeaders(lines: Line[], lineHeight: number): HeaderGroup[] {
     const pitch = median(cells.slice(1).map((c, k) => cellX(c).cx - cellX(cells[k]!).cx)) || lineHeight * 4;
     for (const j of [i - 1, i + 1]) {
       const q = parsed[j];
-      // Table rows are typically 2-3 text heights tall; allow a little more.
-      if (!q || q.kind !== 'weekdays' || used.has(j) || Math.abs(q.line.cy - p.line.cy) > 4 * lineHeight) continue;
+      // The adjacent line is a weekday line for these dates when it is close (table rows are
+      // 2-4 text heights tall) and its weekdays sit over the date columns.
+      if (!q || q.kind !== 'weekdays' || used.has(j) || Math.abs(q.line.cy - p.line.cy) > 6 * lineHeight) continue;
+      const aligned = q.cells.filter((wc) => cells.some((c) => Math.abs(cellX(c).cx - cellX(wc).cx) <= 0.5 * pitch)).length;
+      if (aligned < 0.6 * q.cells.length && Math.abs(q.line.cy - p.line.cy) > 4 * lineHeight) continue;
       used.add(j);
       groupLines.push(q.line);
       for (const wc of q.cells) {
@@ -106,7 +111,14 @@ export interface LayoutOptions {
   preferMDY: boolean;
 }
 
-export function analyseLayout(words: Word[], opts: LayoutOptions): Layout {
+/** Words that are only rule fragments or stray punctuation ("|", "!", "'") carry no rota content. */
+const NOISE_WORD = /^[|!¦‖'"‘’“”`_~.,:;\\]+$/;
+
+export function analyseLayout(allWords: Word[], opts: LayoutOptions): Layout {
+  const kept = allWords.filter((w) => !NOISE_WORD.test(w.text));
+  // A page photographed at an angle is levelled first so rows do not run into each other.
+  const skew = estimateWordSkew(kept);
+  const words = rotateWords(kept, skew);
   const { lines, lineHeight } = groupLines(words);
   const headers = findHeaders(lines, lineHeight);
   const warnings: RotaWarning[] = [];
@@ -145,7 +157,7 @@ export function analyseLayout(words: Word[], opts: LayoutOptions): Layout {
         cx,
         date: r.date,
         confidence: r.date ? r.confidence * ocr : 0,
-        evidence: { bbox: unionBox(c.words), text: evidenceText(c.words.map((w) => w.text).join(' ')) },
+        evidence: { bbox: evidenceBox(c.words), text: evidenceText(c.words.map((w) => w.text).join(' ')) },
         placeholder: false,
       };
       if (r.note) col.note = r.note;
@@ -165,6 +177,32 @@ export function analyseLayout(words: Word[], opts: LayoutOptions): Layout {
       }
       columns.push(c);
     });
+    // Columns whose header cell is unreadable at either edge of the table ("?" or nothing over
+    // the first or last day): cells in the body line up there, one pitch beyond the known columns.
+    const bodyLines = lines.filter((l) => l.cy > bottom && l.cy < nextTop && !headerLineSet.has(l));
+    const labelEnd = (l: Line) => {
+      let end = l.words[0]!.bbox.x1;
+      for (let k = 1; k < l.words.length && l.words[k]!.bbox.x0 - end <= 1.2 * lineHeight; k++) end = l.words[k]!.bbox.x1;
+      return end;
+    };
+    const headerWordsAt = (x: number) => h.lines.flatMap((l) => l.words).filter((w) => Math.abs(w.cx - x) < 0.35 * pitch);
+    const labelledColumn = (x: number) => headerWordsAt(x).some((w) => /[A-Za-z]{3,}/.test(w.text) && weekdayWord(w.text) === null && monthWord(w.text) === null);
+    const support = (x: number, left: boolean) =>
+      bodyLines.filter((l) => l.words.some((w) => Math.abs(w.cx - x) < 0.3 * pitch && (!left || w.bbox.x0 > labelEnd(l)))).length;
+    const need = Math.max(1, Math.ceil(0.3 * bodyLines.filter((l) => l.words.length > 1).length));
+    for (let k = 1; k <= 2 && columns.length; k++) {
+      const x = columns[0]!.cx - pitch;
+      if (x < 0 || labelledColumn(x) || support(x, true) < need) break;
+      columns.unshift({ cx: x, date: null, confidence: 0, note: 'Header date unreadable. Enter the date from the source.', placeholder: true });
+      warnings.push({ code: 'ambiguous_date', message: 'A date in the rota header could not be read. Enter it to continue.' });
+    }
+    for (let k = 1; k <= 2 && columns.length; k++) {
+      const x = columns[columns.length - 1]!.cx + pitch;
+      if (labelledColumn(x) || support(x, false) < need) break;
+      columns.push({ cx: x, date: null, confidence: 0, note: 'Header date unreadable. Enter the date from the source.', placeholder: true });
+      warnings.push({ code: 'ambiguous_date', message: 'A date in the rota header could not be read. Enter it to continue.' });
+    }
+
     // Suggest (never assume) a date for unreadable columns between two known, evenly spaced dates.
     columns.forEach((c, i) => {
       if (c.date) return;
@@ -174,8 +212,14 @@ export function analyseLayout(words: Word[], opts: LayoutOptions): Layout {
       while (r < columns.length && !columns[r]!.date) r++;
       const left = columns[l]?.date;
       const right = columns[r]?.date;
-      if (left && right && diffDays(left, right) === r - l) {
-        const hint = `probably ${formatHuman(addDays(left, i - l))}. Confirm the date.`;
+      // Two known neighbours with daily spacing, or (at an edge) two known daily-spaced columns on one side.
+      const daily = (a: number, b: number) => !!columns[a]?.date && !!columns[b]?.date && diffDays(columns[a]!.date!, columns[b]!.date!) === b - a;
+      let probable: LocalDate | null = null;
+      if (left && right) probable = diffDays(left, right) === r - l ? addDays(left, i - l) : null;
+      else if (right && daily(r, r + 1)) probable = addDays(right, i - r);
+      else if (left && daily(l - 1, l)) probable = addDays(left, i - l);
+      if (probable) {
+        const hint = `probably ${formatHuman(probable)}. Confirm the date.`;
         c.note = c.note && !c.note.startsWith('Header date unreadable') ? `${c.note}; ${hint}` : `Header date unreadable; ${hint}`;
       }
     });
@@ -229,5 +273,24 @@ export function analyseLayout(words: Word[], opts: LayoutOptions): Layout {
   });
 
   if (!headers.length) warnings.push({ code: 'other', message: 'No date header was found in the rota.' });
-  return { lines, lineHeight, blocks, warnings };
+  return { skew, lines, lineHeight, blocks, warnings };
+}
+
+/**
+ * False when a row picked up fragments of other rows: a continuation line (no label)
+ * with text in two or more columns that the row's own first line leaves empty. That is
+ * what a sloping or curved row looks like after line grouping (common in photos taken
+ * at an angle); stacked text inside a cell (a code with times underneath) never does it.
+ */
+export function rowIsCoherent(row: TableRow): boolean {
+  const columnOf = new Map<Word, number>();
+  for (const [col, ws] of row.cells) for (const w of ws) columnOf.set(w, col);
+  const first = row.lines[0];
+  if (!first) return true;
+  const occupied = new Set(first.words.map((w) => columnOf.get(w)).filter((c): c is number => c !== undefined));
+  for (const line of row.lines.slice(1)) {
+    const extra = new Set(line.words.map((w) => columnOf.get(w)).filter((c): c is number => c !== undefined && !occupied.has(c)));
+    if (extra.size >= 2) return false;
+  }
+  return true;
 }
