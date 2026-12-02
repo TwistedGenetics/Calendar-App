@@ -46,6 +46,11 @@ export interface AppConnection {
   /** Short description for Settings, e.g. "Demo (on this device)" or the server's host name. */
   readonly label: string;
   readonly auth: AuthAdapter;
+  /**
+   * Household servers: a sign-in can be kept across restarts on this device (protected secure
+   * storage AND a durable device-key store; docs/sync/SESSIONS.md §6). Absent: it cannot.
+   */
+  readonly keepsSignIn?: boolean;
   readonly pairing: PairingAdapter;
   /** Repository for the signed-in member of a paired household, started (cache loaded, first sync). */
   openRepository(): Promise<Result<UiRepository>>;
@@ -107,8 +112,8 @@ export function accountStatus(account: AccountInfo | null): AccountStatus {
  * storage (absent `protection` means memory), and only for a household server whose sign-in
  * can resume a session. The demo lasts until the app closes, so it never offers it.
  */
-export function offersPersistentSignIn(protection: SecureStorage['protection'], conn: Pick<AppConnection, 'mode' | 'auth'>): boolean {
-  return conn.mode === 'server' && protection !== undefined && protection !== 'memory' && typeof conn.auth.resumeSession === 'function';
+export function offersPersistentSignIn(protection: SecureStorage['protection'], conn: Pick<AppConnection, 'mode' | 'auth' | 'keepsSignIn'>): boolean {
+  return conn.mode === 'server' && protection !== undefined && protection !== 'memory' && conn.keepsSignIn === true && typeof conn.auth.resumeSession === 'function';
 }
 
 /** The account as the cached session describes it (start-up without the server, ISS-055). */

@@ -892,6 +892,9 @@ export function createController(deps: ControllerDeps): Controller {
     detach();
     current = null;
     const r = await conn.auth.signOut();
+    // Nothing of a sign-in stays on this device: the client deleted its session, refresh token and
+    // device key (ADR-020); clear() also removes any other saved sign-in (another server's, the demo's).
+    await deps.platform?.secureStorage?.clear().catch(() => undefined);
     dispatch({ type: 'signedOutData' });
     dispatch({ type: 'account', status: 'signed-out', info: null, demoHousehold: false });
     dispatch({ type: 'sessionEnded', ended: null });

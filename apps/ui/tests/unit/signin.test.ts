@@ -8,12 +8,12 @@ import assert from 'node:assert/strict';
 import { err, ok } from '@synclife/contracts';
 import type { AuthSession, PlatformServices, Result, SecureStorage } from '@synclife/contracts';
 import { IDS } from '@synclife/contracts/fixtures';
-import { createMemorySecureStorage } from '@synclife/sync';
+import { createLocalConnection, createMemoryBackend, createMemoryDeviceKeyStore, createMemoryKeyValueStore, createMemorySecureStorage, createPbkdf2Hasher, parseStoredSession, SESSION_KEY, DEVICE_KEY_ID } from '@synclife/sync';
 import { sequentialUuids } from '../../src/domain/ids';
 import type { EditorValues } from '../../src/model/mapping';
 import { accountFromSession, offersPersistentSignIn, type AppConnection, type ConnectionConfig } from '../../src/services/connection';
 import { createDemoConnection, DEMO_EMAILS, DEMO_PASSWORD, type DemoConnection } from '../../src/services/demoConnection';
-import { createServerConnection, setRemoteConnectionFactory } from '../../src/services/remoteConnection';
+import { createServerConnection, keepsSignIn, setDeviceKeyStoreFactory, setRemoteConnectionFactory } from '../../src/services/remoteConnection';
 import { createHarness } from './harness';
 
 const uuid = sequentialUuids('6100');
@@ -22,7 +22,7 @@ const platformWith = (protection: SecureStorage['protection']) =>
   ({ secureStorage: { ...createMemorySecureStorage(), ...(protection ? { protection } : {}) } }) as unknown as PlatformServices;
 
 /** A demo household presented as a household server, with hooks a test can change. */
-function server(options: { resume?: boolean } = {}) {
+function server(options: { resume?: boolean; keeps?: boolean } = {}) {
   const inner = createDemoConnection({ now: () => NOW, newId: sequentialUuids('6200') });
   const calls: { signIn: unknown[]; resume: number } = { signIn: [], resume: 0 };
   const control = { unreachable: false };
@@ -30,6 +30,8 @@ function server(options: { resume?: boolean } = {}) {
   const conn: AppConnection = {
     mode: 'server',
     label: 'calendar.example.org',
+    // The client says whether it can keep a sign-in (durable device-key store); a resuming one can here.
+    ...((options.keeps ?? options.resume) ? { keepsSignIn: true } : {}),
     auth: {
       ...inner.auth,
       signIn: (input) => {
@@ -62,6 +64,7 @@ test('ADR-020: "Stay signed in" is offered only for a household server, with pro
   assert.equal(offersPersistentSignIn('memory', withResume), false);
   assert.equal(offersPersistentSignIn(undefined, withResume), false, 'absent protection means memory');
   assert.equal(offersPersistentSignIn('os', without), false, 'the adapter cannot resume');
+  assert.equal(offersPersistentSignIn('os', server({ resume: true, keeps: false }).conn), false, 'the client cannot keep the device key across a restart');
   assert.equal(offersPersistentSignIn('os', demo), false, 'the demo resets when the app closes');
   // The platform's storage reaches @synclife/sync as it is (it namespaces per server itself), protection included.
   const storage = { ...createMemorySecureStorage(), protection: 'os' } as SecureStorage;
@@ -163,4 +166,136 @@ test('ISS-058: signing out on purpose is not reported as an ended session', asyn
   assert.equal(h.state.sessionEnded, null);
   await h.commands.refreshAccount();
   assert.equal(h.state.sessionEnded, null);
+});
+
+// ---------------------------------------------------------------- ADR-020 with @synclife/sync's real client
+
+test('ADR-020: "Stay signed in" needs protected storage AND a device-key store that survives a restart (docs/sync/SESSIONS.md §6)', () => {
+  const durable = createMemoryDeviceKeyStore({ persistent: true });
+  const lost = createMemoryDeviceKeyStore();
+  assert.equal(keepsSignIn(createMemorySecureStorage({ protection: 'os' }), durable), true);
+  assert.equal(keepsSignIn(createMemorySecureStorage({ protection: 'os' }), lost), false, 'keys in memory only');
+  assert.equal(keepsSignIn(createMemorySecureStorage({ protection: 'memory' }), durable), false);
+  assert.equal(keepsSignIn(createMemorySecureStorage(), durable), false, 'absent protection means memory');
+  // The connection reports it from the store it passed: in Node there is no IndexedDB, so keys stay in memory.
+  let given: unknown = null;
+  setRemoteConnectionFactory((o) => {
+    given = o.deviceKeys;
+    return { auth: { ...server().conn.auth, resumeSession: async () => ok(null) }, pairing: server().conn.pairing, repository: null as never, close() {} };
+  });
+  try {
+    const c = createServerConnection('https://calendar.example.org', createMemorySecureStorage({ protection: 'os' }));
+    assert.ok(c.ok && c.value.keepsSignIn === false && (given as { persistent: boolean }).persistent === false);
+    assert.equal(offersPersistentSignIn('os', c.ok ? c.value : (null as never)), false, 'not offered where the key would be lost');
+    setDeviceKeyStoreFactory(() => durable);
+    const d = createServerConnection('https://calendar.example.org', createMemorySecureStorage({ protection: 'os' }));
+    assert.ok(d.ok && d.value.keepsSignIn === true && given === durable);
+  } finally {
+    setRemoteConnectionFactory(null);
+    setDeviceKeyStoreFactory(null);
+  }
+});
+
+const PASSWORD = 'correct horse battery staple';
+
+/**
+ * A household on @synclife/sync's in-process server (the same core as the real server: password
+ * sign-in, device-bound refresh, sign-out), and one phone: OS-protected secure storage, a durable
+ * key store and a durable cache that all survive "restarts" of the app.
+ */
+async function realHousehold() {
+  let t = NOW.getTime();
+  const clock = { now: () => new Date(t), advance: (ms: number) => (t += ms) };
+  const backend = createMemoryBackend({ clock: () => clock.now().toISOString(), passwordHasher: createPbkdf2Hasher({ iterations: 1000 }) });
+  const setup = () => createLocalConnection(backend, { secureStorage: createMemorySecureStorage(), now: clock.now });
+  const jamie = setup();
+  assert.ok((await jamie.auth.signUp({ email: 'jamie@example.test', password: PASSWORD, displayName: 'Jamie' })).ok);
+  assert.ok((await jamie.pairing.createHousehold({ name: 'Jamie & Sam', workCalendar: { name: 'Jamie Work', color: '#4389EE' } })).ok);
+  const invite = await jamie.pairing.createInvite();
+  assert.ok(invite.ok);
+  const sam = setup();
+  assert.ok((await sam.auth.signUp({ email: 'sam@example.test', password: PASSWORD, displayName: 'Sam' })).ok);
+  assert.ok((await sam.pairing.acceptInvite({ code: invite.value.code, workCalendar: { name: 'Sam Work', color: '#A16CE5' } })).ok);
+  jamie.close();
+  sam.close();
+  const phone = { secure: createMemorySecureStorage({ protection: 'os' }), keys: createMemoryDeviceKeyStore({ persistent: true }), cache: createMemoryKeyValueStore() };
+  const device = { offline: false, starts: 0 };
+  setDeviceKeyStoreFactory(() => phone.keys);
+  setRemoteConnectionFactory((o) => {
+    device.starts++;
+    const c = createLocalConnection(backend, { secureStorage: o.secureStorage, deviceKeys: o.deviceKeys, store: phone.cache, now: o.now ?? clock.now });
+    c.transport.setOnline(!device.offline);
+    return c;
+  });
+  /** Starts the app (a new controller and connection) on this phone. */
+  const launch = () =>
+    createHarness({
+      clock: clock.now,
+      platform: { secureStorage: phone.secure } as unknown as PlatformServices,
+      server: (config) => createServerConnection((config as { serverUrl: string }).serverUrl, phone.secure, clock.now),
+      startWith: SERVER,
+    });
+  const stored = () => parseStoredSession(phone.secure.snapshot()[SESSION_KEY] ?? null);
+  return { backend, clock, phone, device, launch, stored };
+}
+
+test('ADR-020 end to end: sign in with "Stay signed in", restart, and the session resumes (renewed after the access token expired)', async () => {
+  const w = await realHousehold();
+  try {
+    const first = await w.launch();
+    assert.equal(first.state.account.status, 'signed-out');
+    assert.equal(offersPersistentSignIn('os', first.controller.connection()), true, 'offered: protected storage and a durable key store');
+    assert.ok((await first.commands.signIn('sam@example.test', PASSWORD, true)).ok);
+    assert.deepEqual([first.state.account.status, first.state.account.info?.displayName], ['ready', 'Sam']);
+    const kept = w.stored();
+    assert.ok(kept?.persistent === true && /^slr_/.test(kept.refreshToken ?? ''), 'the refresh token is kept in secure storage');
+    assert.ok(await w.phone.keys.load(DEVICE_KEY_ID), 'and the device key in the durable key store');
+
+    // Restart: no sign-in screen.
+    const second = await w.launch();
+    assert.deepEqual([second.state.account.status, second.state.account.info?.displayName, second.state.authScreen], ['ready', 'Sam', null]);
+    assert.ok(second.state.events.length > 0 || second.state.calendars['sam-work'], 'the household opens');
+
+    // Restart after the access token expired (15 minutes): renewed once, still signed in.
+    w.clock.advance(20 * 60_000);
+    const third = await w.launch();
+    assert.deepEqual([third.state.account.status, third.state.account.info?.displayName], ['ready', 'Sam']);
+    assert.notEqual(w.stored()!.refreshToken, kept!.refreshToken, 'the refresh token was rotated');
+  } finally {
+    setRemoteConnectionFactory(null);
+    setDeviceKeyStoreFactory(null);
+  }
+});
+
+test('ADR-020 end to end: a restart while offline keeps the saved sign-in and opens the cached household; signing out wipes secure storage', async () => {
+  const w = await realHousehold();
+  try {
+    const first = await w.launch();
+    assert.ok((await first.commands.signIn('sam@example.test', PASSWORD, true)).ok);
+    const kept = w.stored()!;
+    w.clock.advance(20 * 60_000);
+    w.device.offline = true;
+    const offline = await w.launch();
+    assert.deepEqual([offline.state.account.status, offline.state.account.info?.displayName, offline.state.account.info?.partnerName], ['ready', 'Sam', 'Jamie'], 'the cached household');
+    assert.equal(offline.state.authScreen, null, 'no sign-in screen');
+    assert.equal(offline.state.toast, null, 'no error: the offline status says it');
+    assert.equal(w.stored()?.refreshToken, kept.refreshToken, 'the saved sign-in is kept, not renewed or deleted');
+
+    // Back online: signing out ends the session on the server and leaves nothing in secure storage.
+    w.device.offline = false;
+    const online = await w.launch();
+    assert.equal(online.state.account.status, 'ready');
+    // A sign-in saved earlier for another server, and the demo's, are on this phone too.
+    await w.phone.secure.set('synclife.session.v1:0123456789abcdef0123456789abcdef', '{"token":"slt_other"}');
+    await w.phone.secure.set('synclife.demo.session', 'demo-token');
+    await online.commands.signOut();
+    assert.equal(online.state.account.status, 'signed-out');
+    assert.deepEqual(Object.keys(w.phone.secure.snapshot()), [], 'secure storage is empty after sign-out');
+    assert.equal(await w.phone.keys.load(DEVICE_KEY_ID), null, 'the device key is deleted');
+    const after = await w.launch();
+    assert.equal(after.state.account.status, 'signed-out', 'the next start asks to sign in');
+  } finally {
+    setRemoteConnectionFactory(null);
+    setDeviceKeyStoreFactory(null);
+  }
 });
