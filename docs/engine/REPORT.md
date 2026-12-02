@@ -129,6 +129,8 @@ All commands run from the worktree root (`/home/claude/wt/engine`).
 | `npx tsc --noEmit -p tsconfig.json` | 0 errors |
 | `node --import tsx --disable-warning=ExperimentalWarning --test "packages/calendar-engine/tests/**/*.test.ts" "packages/contracts/tests/*.test.ts"` | **153 passed, 0 failed** (engine 139 = 109 before + 24 absence + 4 ISS-022 + 2 property; contracts 14), 46 s |
 | `node --import tsx --disable-warning=ExperimentalWarning --test "apps/ui/tests/unit/*.test.ts"` | 95 passed, 0 failed (identical on the baseline engine) |
+| `npm run typecheck` (all five tsconfigs), at `c4a6fa7` | exit 0 |
+| `npm test` (whole repository), at `c4a6fa7` | **609 passed, 0 failed, 0 skipped** (1 min 48 s) |
 
 **Property test** (`tests/absence-property.test.ts`):
 - **Scale:** 80 rounds with `prng(20261203 + round)`, about 0.6 s, covering 360 windows, 239 unknown days and 858 absences.
