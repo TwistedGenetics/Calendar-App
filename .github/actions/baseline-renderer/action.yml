@@ -1,0 +1,76 @@
+# Installs the renderer the approved visual baseline was captured with
+# (docs/design/approved/MANIFEST.json, "renderedWith"): Chrome for Testing headless shell
+# and Chrome of the pinned version, placed where Playwright looks for its own Chromium,
+# plus the Ubuntu font packages the baseline used. The official Chrome for Testing zips
+# are pinned by SHA-256 and the browser must report the baseline's version; the Inter
+# font file must match the baseline machine's SHA-256 (ISS-042). The baseline machine's
+# own Chrome binary is a different build of the same version, so renderer equivalence is
+# shown by the visual comparison itself (58 screens), not by a binary hash. Text is drawn
+# greyscale and unhinted, as on the baseline machine (12-unhinted-grayscale.conf).
+# No secrets; downloads are free public files (Chrome for Testing, Ubuntu archive).
+name: Baseline renderer
+description: Chrome for Testing and fonts identical to the approved baseline's
+inputs:
+  chrome-version:
+    description: Chrome for Testing version of the baseline
+    required: true
+  headless-shell-zip-sha256:
+    description: SHA-256 of the official chrome-headless-shell-linux64.zip of that version
+    required: true
+  chrome-zip-sha256:
+    description: SHA-256 of the official chrome-linux64.zip of that version
+    required: true
+  inter-sha256:
+    description: SHA-256 of /usr/share/fonts/opentype/inter/Inter-Regular.otf on the baseline machine
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Fonts used by the baseline (Ubuntu 24.04 packages)
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends fontconfig fonts-inter fonts-dejavu-core fonts-dejavu-extra fonts-liberation fonts-liberation2 fonts-noto-color-emoji fonts-freefont-ttf > /dev/null
+        echo "${{ inputs.inter-sha256 }}  /usr/share/fonts/opentype/inter/Inter-Regular.otf" | sha256sum -c -
+        # The baseline machine draws text greyscale and unhinted (no colour fringes); Ubuntu's
+        # default is subpixel RGB. Same rule file, byte for byte, then rebuild the cache.
+        sudo install -m 0644 "${{ github.action_path }}/12-unhinted-grayscale.conf" /etc/fonts/conf.d/12-unhinted-grayscale.conf
+        sudo fc-cache -f > /dev/null
+        fc-match -v Inter | grep -E '^\s+(antialias|hinting|hintstyle|rgba|lcdfilter):'
+    - name: Browser system libraries
+      shell: bash
+      run: npx playwright install-deps chromium
+    - name: Chrome for Testing ${{ inputs.chrome-version }} in Playwright's browser folder
+      shell: bash
+      run: |
+        set -euo pipefail
+        rev=$(node -p "require('./node_modules/playwright-core/browsers.json').browsers.find(b => b.name === 'chromium').revision")
+        dir="$RUNNER_TEMP/pw-browsers"
+        base="https://storage.googleapis.com/chrome-for-testing-public/${{ inputs.chrome-version }}/linux64"
+        mkdir -p "$dir/chromium_headless_shell-$rev" "$dir/chromium-$rev"
+        curl -fsSL --retry 3 "$base/chrome-headless-shell-linux64.zip" -o "$RUNNER_TEMP/hs.zip"
+        curl -fsSL --retry 3 "$base/chrome-linux64.zip" -o "$RUNNER_TEMP/chrome.zip"
+        echo "${{ inputs.headless-shell-zip-sha256 }}  $RUNNER_TEMP/hs.zip" | sha256sum -c -
+        echo "${{ inputs.chrome-zip-sha256 }}  $RUNNER_TEMP/chrome.zip" | sha256sum -c -
+        unzip -q "$RUNNER_TEMP/hs.zip" -d "$dir/chromium_headless_shell-$rev"
+        unzip -q "$RUNNER_TEMP/chrome.zip" -d "$dir/chromium-$rev"
+        hs="$dir/chromium_headless_shell-$rev/chrome-headless-shell-linux64/chrome-headless-shell"
+        ch="$dir/chromium-$rev/chrome-linux64/chrome"
+        for b in "$hs" "$ch"; do
+          v=$("$b" --version)
+          echo "$v"
+          case "$v" in *" ${{ inputs.chrome-version }}"*) ;; *) echo "::error::$b is not ${{ inputs.chrome-version }}"; exit 1;; esac
+        done
+        for d in "$dir/chromium_headless_shell-$rev" "$dir/chromium-$rev"; do touch "$d/INSTALLATION_COMPLETE" "$d/DEPENDENCIES_VALIDATED"; done
+        {
+          echo "PLAYWRIGHT_BROWSERS_PATH=$dir"
+          echo "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1"
+          echo "SYNCLIFE_CHROME=$ch"
+        } >> "$GITHUB_ENV"
+    - name: Renderer fingerprint
+      shell: bash
+      run: |
+        set -euo pipefail
+        bash scripts/ci/renderer-fingerprint.sh | tee renderer-fingerprint.txt
+        { echo '### Renderer'; echo '```'; cat renderer-fingerprint.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

@@ -1,10 +1,20 @@
-# Continuous integration: typecheck, unit/contract tests, UI build and end-to-end checks.
-# Read-only permissions; no secrets; no deployment or publishing.
+# Continuous integration. Read-only permissions; no secrets; no deployment or publishing.
+#
+# Every gate is its own job, so one failure never hides another (review 01, SL-BUILD-001):
+#   unit     typecheck, all unit/contract/server-over-HTTP tests (OCR tools installed and
+#            mandatory: a skip for a missing Tesseract or Chrome fails the job), UI build
+#   e2e      end-to-end checks and visual regression against docs/design/approved
+#   pwa      installable web app: manifest, service worker, offline, CSP, appearance
+#   desktop  Electron main/preload bundle and the UI under the desktop CSP in Chromium
+#   rls      PostgreSQL row-level security on a throwaway local cluster
+# Within a job, later steps still run after an earlier failure (for evidence) and the job
+# still fails. Browser checks use the renderer the approved baseline was captured with
+# (.github/actions/baseline-renderer, verified by SHA-256), so visual results are valid.
 name: CI
 
 on:
   push:
-    branches: [integration, 'feature/**', 'phase-1/**']
+    branches: [integration, 'feature/**', 'phase-1/**', 'ci/**']
   pull_request:
     branches: [integration, main]
 
@@ -15,23 +25,179 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  NODE_VERSION: '22'
+  # Nothing in CI runs Electron (verify-bundle uses a stand-in module); keep its types, skip the binary.
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+  # Renderer of docs/design/approved (MANIFEST.json renderedWith). Zip hashes: the official
+  # Chrome for Testing downloads, recorded in CI run 46801128151; Inter: the baseline machine.
+  BASELINE_CHROME: 158.0.8127.88
+  BASELINE_HEADLESS_SHELL_ZIP_SHA256: 63401333cc587645bfaeea7f0c90958b327d249251e23954a47f30112ca23d5b
+  BASELINE_CHROME_ZIP_SHA256: 59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e
+  BASELINE_INTER_SHA256: be6d709dcb730ddaf050cbdae6fe89bd56d5d14dc66885639bbf6f06bd03521b
+  # Skips allowed only for tools that wait on dependency approval (ISS-002, ISS-037).
+  ALLOWED_SKIPS: 'pdf\.js|pdf-lib|@napi-rs/canvas|sharp'
+
 jobs:
-  check:
-    runs-on: ubuntu-latest
+  unit:
+    name: Typecheck, unit tests (OCR tools mandatory), build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # Reproducible install from the committed lockfile (ISS-002).
+      - id: install
+        run: npm ci --no-audit --no-fund
+      - id: tesseract
+        name: Tesseract CLI (rota OCR tests)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-eng > /dev/null && tesseract --version | head -1
+      - uses: ./.github/actions/baseline-renderer
+        with:
+          chrome-version: ${{ env.BASELINE_CHROME }}
+          headless-shell-zip-sha256: ${{ env.BASELINE_HEADLESS_SHELL_ZIP_SHA256 }}
+          chrome-zip-sha256: ${{ env.BASELINE_CHROME_ZIP_SHA256 }}
+          inter-sha256: ${{ env.BASELINE_INTER_SHA256 }}
+      - name: Typecheck
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run typecheck
+      - name: Unit, contract and server tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          SYNCLIFE_REQUIRE_OCR_TOOLS: '1'
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee test-output.tap
+      - name: No silent skips
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node scripts/ci/check-skips.mjs test-output.tap --allow "$ALLOWED_SKIPS"
+      - name: UI build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run build
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: unit-evidence
+          path: |
+            test-output.tap
+            renderer-fingerprint.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+  e2e:
+    name: End-to-end and visual regression (baseline renderer)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - id: install
+        run: npm ci --no-audit --no-fund
+      - uses: ./.github/actions/baseline-renderer
+        with:
+          chrome-version: ${{ env.BASELINE_CHROME }}
+          headless-shell-zip-sha256: ${{ env.BASELINE_HEADLESS_SHELL_ZIP_SHA256 }}
+          chrome-zip-sha256: ${{ env.BASELINE_CHROME_ZIP_SHA256 }}
+          inter-sha256: ${{ env.BASELINE_INTER_SHA256 }}
+      - id: build
+        run: npm run build
+      - name: End-to-end checks (includes the visual comparison)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:e2e
+      - name: Visual regression is strict on integration (no pending proposals)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.ref == 'refs/heads/integration' }}
+        run: |
+          node -e "
+            const r = require('./apps/ui/test-results/visual-report.json');
+            console.log(JSON.stringify({ match: r.match, proposal: r.proposal, fail: r.fail, noBaseline: r.noBaseline }));
+            process.exit(r.fail || r.proposal || r.noBaseline ? 1 : 0);
+          "
+      - name: Capture every screen with this renderer for the lead (ci/visual-capture only)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.ref == 'refs/heads/ci/visual-capture' }}
+        run: |
+          node apps/ui/scripts/e2e.mjs --screenshots > /dev/null 2>&1 || true
+          cd docs/ui/screenshots
+          ls *.png | wc -l
+          tar --sort=name --owner=0 --group=0 --mtime='2026-01-01' -czf "$RUNNER_TEMP/renders.tgz" *.png
+          sha256sum "$RUNNER_TEMP/renders.tgz"
+          echo '::group::renders.tgz.b64'
+          base64 -w 60000 "$RUNNER_TEMP/renders.tgz"
+          echo '::endgroup::'
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: e2e-evidence
+          path: |
+            apps/ui/test-results/
+            renderer-fingerprint.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+  pwa:
+    name: PWA shell (installable web app)
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 22
-      # No lockfile yet (ISS-002): install from the pinned manifests.
-      - run: npm install --no-audit --no-fund
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
-      # PWA shell: manifest, service worker, offline reload, installability (headless Chromium).
-      - run: npm run build:web && npm run test:pwa
-      # Row-level security on a throwaway local PostgreSQL cluster (binaries preinstalled on ubuntu runners).
-      - run: npm run test:rls
+          node-version: ${{ env.NODE_VERSION }}
+      - id: install
+        run: npm ci --no-audit --no-fund
+      - uses: ./.github/actions/baseline-renderer
+        with:
+          chrome-version: ${{ env.BASELINE_CHROME }}
+          headless-shell-zip-sha256: ${{ env.BASELINE_HEADLESS_SHELL_ZIP_SHA256 }}
+          chrome-zip-sha256: ${{ env.BASELINE_CHROME_ZIP_SHA256 }}
+          inter-sha256: ${{ env.BASELINE_INTER_SHA256 }}
+      - id: build
+        run: npm run build && npm run build:web
+      - name: verify-pwa
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:pwa
+
+  desktop:
+    name: Desktop shell bundle and CSP
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - id: install
+        run: npm ci --no-audit --no-fund
+      - uses: ./.github/actions/baseline-renderer
+        with:
+          chrome-version: ${{ env.BASELINE_CHROME }}
+          headless-shell-zip-sha256: ${{ env.BASELINE_HEADLESS_SHELL_ZIP_SHA256 }}
+          chrome-zip-sha256: ${{ env.BASELINE_CHROME_ZIP_SHA256 }}
+          inter-sha256: ${{ env.BASELINE_INTER_SHA256 }}
+      - id: build
+        run: npm run build && node apps/desktop/scripts/build.mjs
+      - name: verify-bundle (main, preload, IPC, UI under the desktop CSP)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node apps/desktop/scripts/verify-bundle.mjs --browser
+
+  rls:
+    name: PostgreSQL row-level security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - id: install
+        run: npm ci --no-audit --no-fund
+      - name: PostgreSQL server binaries present (the suite skips without them; CI must not)
+        run: ls /usr/lib/postgresql/*/bin/initdb && psql --version
+      - name: RLS suite
+        run: |
+          set -o pipefail
+          npm run test:rls 2>&1 | tee rls-output.tap
+          node scripts/ci/check-skips.mjs rls-output.tap
