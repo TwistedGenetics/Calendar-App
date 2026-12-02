@@ -43,6 +43,10 @@ export interface EditorDraft {
   endMinutes: number;
   location: string;
   notes: string;
+  /** Work calendars: work or leave (ISS-049). Absent for events whose kind the editor doesn't change. */
+  kind?: 'work' | 'leave';
+  /** v0.3: all-day leave replaces work on those dates, as confirmed by the owner (ISS-060). */
+  leaveCoversWork?: boolean;
 }
 
 export type Dialog =
