@@ -8,14 +8,16 @@ import './styles/shell.css';
 import './styles/calendar.css';
 import './styles/pages.css';
 import './styles/mobile.css';
+import './styles/account.css';
 import { StoreProvider } from './state/store';
 import { App } from './App';
+import { readThemePref, resolveTheme } from './theme/preference';
 
-// Apply the stored or system theme before first paint to avoid a flash.
+// Apply this device's theme (Day, Night or System) before first paint to avoid a flash.
 try {
-  const prefs = JSON.parse(localStorage.getItem('synclife.prototype.prefs.v1') ?? '{}') as { theme?: string; textSize?: string };
   const dark = matchMedia('(prefers-color-scheme: dark)').matches;
-  document.documentElement.dataset.theme = prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : dark ? 'dark' : 'light';
+  document.documentElement.dataset.theme = resolveTheme(readThemePref(), dark);
+  const prefs = JSON.parse(localStorage.getItem('synclife.prototype.prefs.v1') ?? '{}') as { textSize?: string };
   if (prefs.textSize) document.documentElement.dataset.textSize = prefs.textSize;
 } catch {
   document.documentElement.dataset.theme = 'dark';

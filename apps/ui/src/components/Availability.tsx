@@ -7,8 +7,8 @@ import { useEffect, useState } from 'react';
 import { LuChevronLeft, LuChevronRight, LuWandSparkles } from 'react-icons/lu';
 import { useStore } from '../state/store';
 import { addDays, formatDayMonth, formatFullDate, formatShortDate, formatTimeRange, formatWeekdayShort, isSameDay, startOfDay, startOfWeek } from '../domain/dates';
-import type { UserId } from '../domain/types';
-import { MEMBERS, shiftDef } from '../data/demo';
+import type { Member, UserId } from '../domain/types';
+import { shiftDef } from '../data/demo';
 import { calVars } from './ui';
 import { DAY_STATE_LABEL, useSuggestion, useWeekStrips, weekLabel, type StripDay } from './together';
 import { TogetherSlot, UnknownNote } from './RightRail';
@@ -63,8 +63,8 @@ function segmentText(d: StripDay, user: UserId, long: boolean): string {
   return long ? def.short : def.code;
 }
 
-function describe(d: StripDay, user: UserId): string {
-  const name = MEMBERS[user].name;
+function describe(d: StripDay, user: UserId, members: Record<UserId, Member>): string {
+  const name = members[user].name;
   const def = shiftDef(d.codes[user]);
   const own = d.unknown[user] ? `${name}’s rota not published` : def?.kind === 'shift' ? `${name} on ${def.title}` : d.busy[user] ? `${name} busy` : `${name} free`;
   return `${formatFullDate(d.day)}: ${own}. ${DAY_STATE_LABEL[d.state]}.`;
@@ -72,6 +72,7 @@ function describe(d: StripDay, user: UserId): string {
 
 export function PartnerStrips({ days, long }: { days: StripDay[]; long?: boolean }) {
   const { state } = useStore();
+  const members = state.household.members;
   const today = startOfDay(state.now);
   return (
     <div className="strips">
@@ -89,15 +90,15 @@ export function PartnerStrips({ days, long }: { days: StripDay[]; long?: boolean
         <div key={user} className="strip-row">
           <span className="strip-who">
             <span className="avatar" style={calVars(`${user}-work`)} aria-hidden="true">
-              {MEMBERS[user].initials}
+              {members[user].initials}
             </span>
-            <span className="strip-name">{MEMBERS[user].name}</span>
+            <span className="strip-name">{members[user].name}</span>
           </span>
-          <ul className="strip" aria-label={`${MEMBERS[user].name}, week of ${formatDayMonth(days[0]!.day)}`}>
+          <ul className="strip" aria-label={`${members[user].name}, week of ${formatDayMonth(days[0]!.day)}`}>
             {days.map((d) => (
-              <li key={d.day.toISOString()} className={`seg seg-${d.state} ${d.busy[user] ? 'is-busy' : ''}`} title={describe(d, user)}>
+              <li key={d.day.toISOString()} className={`seg seg-${d.state} ${d.busy[user] ? 'is-busy' : ''}`} title={describe(d, user, members)}>
                 <span aria-hidden="true">{segmentText(d, user, !!long)}</span>
-                <span className="sr-only">{describe(d, user)}</span>
+                <span className="sr-only">{describe(d, user, members)}</span>
               </li>
             ))}
           </ul>
@@ -155,6 +156,8 @@ export function SuggestedTogether({ heading = 'Suggested Together Time', buttonC
 
 /** Day-by-day detail under the strips (desktop): who works, and when you are both free. */
 export function DayDetails({ days }: { days: StripDay[] }) {
+  const { state } = useStore();
+  const members = state.household.members;
   return (
     <ul className="day-details">
       {days.map((d) => {
@@ -166,7 +169,7 @@ export function DayDetails({ days }: { days: StripDay[] }) {
             <span className="day-detail-state">{DAY_STATE_LABEL[d.state]}</span>
             <span className="day-detail-free">
               {d.state === 'unknown'
-                ? `${a.unknownFor.map((u) => MEMBERS[u].name).join(' & ')}’s rota not published`
+                ? `${a.unknownFor.map((u) => members[u].name).join(' & ')}’s rota not published`
                 : a.windows.length
                   ? `Free together ${a.windows.map((w) => formatTimeRange(w.start, w.end)).join(', ')}`
                   : 'No shared free time'}

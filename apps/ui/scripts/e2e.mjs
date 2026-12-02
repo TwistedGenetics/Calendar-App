@@ -7,16 +7,25 @@
 // (platform-002) works: any violation fails the "no console errors" checks.
 import { chromium } from 'playwright';
 import http from 'node:http';
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CHANNEL_THRESHOLD, MAX_DIFF_RATIO, comparePng, encodePng } from './visual-lib.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 // UI screenshots live with the repository docs (Phase 1 evidence stays frozen in docs/phase-1/).
 const shotsDir = path.resolve(root, '../../docs/ui/screenshots');
 const takeShots = process.argv.includes('--screenshots');
+// Visual regression (docs/ui/VISUAL-REGRESSION.md): every screenshot step is compared
+// with the approved baseline. A pending proposal in docs/ui/baseline-proposals/ is
+// accepted instead (reported as "proposal") unless --strict-visual is given.
+const approvedDir = path.resolve(root, '../../docs/design/approved');
+const proposalsDir = path.resolve(root, '../../docs/ui/baseline-proposals');
+const visualOut = path.join(root, 'test-results/visual');
+const runVisual = !process.argv.includes('--no-visual');
+const strictVisual = process.argv.includes('--strict-visual');
 const FIXED_NOW = new Date('2026-12-01T10:30:00Z'); // GMT in December, so 10:30 London time
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
@@ -92,15 +101,69 @@ async function newPage({ width, height, scheme, mobile = false, frame = true }) 
   return { page, context, errors };
 }
 
+const visual = [];
+
+async function readIf(file) {
+  return existsSync(file) ? readFile(file) : null;
+}
+
+/** Compares one capture with the approved baseline (or a pending proposal) and records a check. */
+async function compareVisual(name, png) {
+  const approved = await readIf(path.join(approvedDir, `${name}.png`));
+  const proposal = await readIf(path.join(proposalsDir, `${name}.png`));
+  if (!approved && !proposal) {
+    visual.push({ name, status: 'no-baseline' });
+    // New screens: keep the render so a baseline proposal can be reviewed.
+    await mkdir(visualOut, { recursive: true });
+    await writeFile(path.join(visualOut, `${name}.actual.png`), png);
+    return;
+  }
+  const vsApproved = approved ? comparePng(png, approved) : null;
+  const vsProposal = !vsApproved?.pass && proposal ? comparePng(png, proposal) : null;
+  const status = vsApproved?.pass ? 'match' : vsProposal?.pass ? 'proposal' : 'fail';
+  const best = status === 'proposal' ? vsProposal : (vsApproved ?? vsProposal);
+  visual.push({ name, status, against: status === 'proposal' || !approved ? 'proposal' : 'approved', diffPixels: best.diffPixels, ratio: Number(best.ratio.toFixed(6)), maxDelta: best.maxDelta, sizeMismatch: best.sizeMismatch });
+  if (status === 'fail') {
+    await mkdir(visualOut, { recursive: true });
+    await writeFile(path.join(visualOut, `${name}.actual.png`), png);
+    if (best.diffImage) await writeFile(path.join(visualOut, `${name}.diff.png`), best.diffImage);
+  }
+  await check(`visual: ${name} matches the ${approved ? 'approved baseline' : 'baseline proposal'}`, async () => {
+    if (status === 'proposal' && strictVisual) throw new Error(`differs from the approved baseline (${vsApproved.diffPixels} px); matches the pending proposal`);
+    assert(status !== 'fail', best.sizeMismatch ? `size ${best.actualSize}, baseline ${best.expectedSize}` : `${best.diffPixels} pixels differ (${(best.ratio * 100).toFixed(3)}%, allowed ${(MAX_DIFF_RATIO * 100).toFixed(3)}%); see test-results/visual/${name}.diff.png`);
+  });
+}
+
 async function shot(page, name) {
-  if (!takeShots) return;
+  if (!takeShots && !runVisual) return;
   await page.waitForTimeout(120);
-  const file = path.join(shotsDir, `${name}.png`);
-  // Toasts are transient confirmations from earlier test steps; keep them out of the reference images.
-  // Hidden through the CSSOM: Playwright's `style` option injects a <style>, which the strict CSP blocks.
-  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => (t.style.visibility = 'hidden')));
-  await page.screenshot({ path: file });
-  shots.push(path.relative(root, file));
+  // Toasts are transient confirmations from earlier test steps; keep them out of the reference
+  // images. Hidden through the CSSOM: Playwright's `style` option injects a <style>, which the
+  // strict CSP blocks.
+  await page.evaluate(async () => {
+    document.querySelectorAll('.toast').forEach((t) => (t.style.visibility = 'hidden'));
+    // A rule in the app's own stylesheet (CSSOM insertRule is allowed by the strict CSP)
+    // also covers a toast that is rendered while the capture is in progress.
+    const sheet = [...document.styleSheets].find((s) => s.href?.endsWith('app.css'));
+    // display:none (not just visibility) so the compositor drops the toast's layer: with
+    // visibility alone, a partly painted toast could survive in the capture.
+    if (sheet) window.__synclifeToastRule = sheet.cssRules[sheet.insertRule('.toast { display: none !important; }', sheet.cssRules.length)];
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  const png = await page.screenshot();
+  if (process.env.SYNCLIFE_DEBUG_TOASTS) console.log('    toasts at capture:', name, JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => `${getComputedStyle(t).visibility}:${t.textContent}`))));
+  await page.evaluate(() => {
+    const rule = window.__synclifeToastRule;
+    const sheet = rule?.parentStyleSheet;
+    if (sheet) sheet.deleteRule([...sheet.cssRules].indexOf(rule));
+    window.__synclifeToastRule = undefined;
+  });
+  if (takeShots) {
+    const file = path.join(shotsDir, `${name}.png`);
+    await writeFile(file, png);
+    shots.push(path.relative(root, file));
+  }
+  if (runVisual) await compareVisual(name, png);
 }
 
 async function nav(page, label) {
@@ -122,6 +185,7 @@ const noOverflow = (page) => page.evaluate(() => document.documentElement.scroll
 const cellTexts = (page, date) => page.locator(`.day-cell[data-date="${date}"] .pill`).allInnerTexts();
 
 if (takeShots) await mkdir(shotsDir, { recursive: true });
+if (runVisual) await rm(visualOut, { recursive: true, force: true });
 
 // ---------------------------------------------------------------- Desktop
 for (const scheme of ['dark', 'light']) {
@@ -390,16 +454,28 @@ for (const scheme of ['dark', 'light']) {
     assert(await page.getByRole('button', { name: 'Take photo' }).isVisible(), 'camera button');
     assert(await page.getByRole('button', { name: 'Choose file' }).isVisible(), 'file button');
     assert((await page.locator('.vf-corner').count()) === 4, 'corner brackets');
-    const accept = await page.locator('input[type=file]').first().getAttribute('accept');
-    assert(accept === 'image/*,application/pdf', accept);
-    assert((await page.locator('input[capture="environment"]').count()) === 1, 'camera capture input');
+    assert((await page.locator('input[type=file]').count()) === 0, 'no file inputs of its own: PlatformServices picks files');
   });
   await shot(page, `${p}-09-rota-upload`);
 
-  await check(`[${scheme}] rejects unsupported file types`, async () => {
-    await page.locator('input[type=file]').first().setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('D L N') });
-    assert(await page.getByRole('alert').isVisible(), 'error alert');
+  await check(`[${scheme}] files come from PlatformServices: images and PDF accepted, other types refused`, async () => {
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Choose file' }).click()]);
+    const accept = await chooser.element().getAttribute('accept');
+    assert(/application\/pdf/.test(accept) && /image\//.test(accept), accept);
+    await chooser.setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('D L N') });
+    await page.getByRole('alert').waitFor({ timeout: 5000 });
+    assert(/isn’t a photo, screenshot or PDF/.test(await page.getByRole('alert').innerText()), await page.getByRole('alert').innerText());
   });
+
+  if (scheme === 'dark') {
+    await check(`[${scheme}] a photo is refused with an explanation when no on-device OCR engine is available`, async () => {
+      const png = encodePng({ width: 2, height: 2, data: new Uint8Array(16).fill(255) });
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Choose file' }).click()]);
+      await chooser.setFiles({ name: 'rota.png', mimeType: 'image/png', buffer: png });
+      await page.getByRole('alert').filter({ hasText: 'can’t read rota photos yet' }).waitFor({ timeout: 10_000 });
+      assert(await page.getByRole('button', { name: 'Try the sample rota' }).isVisible(), 'sample still offered');
+    });
+  }
 
   await page.getByRole('button', { name: 'Try the sample rota' }).click();
   await page.waitForSelector('.rv-list', { timeout: 10_000 });
@@ -472,12 +548,14 @@ for (const scheme of ['dark', 'light']) {
   await shot(page, `${p}-12-calendars`);
 
   await nav(page, 'Settings');
-  await check(`[${scheme}] settings: explicit theme override`, async () => {
-    const other = scheme === 'dark' ? 'Light' : 'Dark';
+  await check(`[${scheme}] settings: Day / Night / System themes, explicit override`, async () => {
+    const labels = await page.getByRole('group', { name: 'Theme' }).getByRole('button').allInnerTexts();
+    assert(labels.map((l) => l.trim()).join('|') === 'System|Day|Night', labels.join('|'));
+    const other = scheme === 'dark' ? 'Day' : 'Night';
     await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: other }).click();
     const applied = await page.evaluate(() => document.documentElement.dataset.theme);
     await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System' }).click();
-    assert(applied === other.toLowerCase(), applied);
+    assert(applied === (other === 'Day' ? 'light' : 'dark'), applied);
   });
   await shot(page, `${p}-14-settings`);
 
@@ -562,14 +640,26 @@ for (const scheme of ['dark', 'light']) {
     assert((await page.locator('.welcome-title').innerText()) === 'SYNC LIFE', 'title');
     const rows = await page.locator('.welcome-list li').allInnerTexts();
     assert(rows.map((r) => r.trim()).join('|') === 'Work (your own)|Family (shared)|Together Time', rows.join('|'));
-    await page.getByRole('button', { name: 'Sign in or Create Account' }).click();
-    assert(/Phase 3/.test(await page.locator('.welcome-note').innerText()), 'accounts explained');
   });
-  await page.getByRole('button', { name: 'Sign in or Create Account' }).click();
   await shot(page, `${p}-01-welcome`);
-  await page.getByRole('button', { name: 'Get Started' }).click();
+  await check(`[${scheme}] "Sign in or Create Account" opens sign-in: Demo or Household server`, async () => {
+    await page.getByRole('button', { name: 'Sign in or Create Account' }).click();
+    await page.getByRole('heading', { name: 'Sign in or create an account' }).waitFor({ timeout: 5000 });
+    const choice = page.getByRole('group', { name: 'Connect to' });
+    assert((await choice.getByRole('button', { name: 'Demo (on this device)', pressed: true }).count()) === 1, 'demo selected');
+    await choice.getByRole('button', { name: 'Household server' }).click();
+    assert(await page.getByLabel('Server address').isVisible(), 'server address field');
+    await choice.getByRole('button', { name: 'Demo (on this device)' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor({ timeout: 5000 });
+    assert(await page.getByRole('button', { name: 'Continue as Jamie' }).isVisible(), 'demo accounts offered');
+    assert(await noOverflow(page), 'no horizontal overflow');
+  });
+  await shot(page, `${p}-12-sign-in`);
+  await page.getByRole('button', { name: 'Continue as Jamie' }).click();
 
   await check(`[${scheme}] month: top bar, Month | Agenda | Availability, dots and calendar list; no bottom tab bar`, async () => {
+    await page.locator('.m-topbar-title').waitFor({ timeout: 5000 });
     assert((await page.locator('.bottom-nav').count()) === 0, 'no bottom tab bar');
     assert((await page.locator('.m-topbar-title').innerText()) === 'December 2026', 'title');
     const tabs = await page.getByRole('group', { name: 'Calendar view' }).getByRole('button').allInnerTexts();
@@ -628,13 +718,18 @@ for (const scheme of ['dark', 'light']) {
   await mnav(page, 'Rota Import');
   await check(`[${scheme}] Import Rota: viewfinder, shutter = camera capture, gallery = file picker, flash disabled`, async () => {
     assert((await page.locator('.m-topbar-title').innerText()) === 'Import Rota', 'title');
-    const capture = await page.locator('input[capture]').getAttribute('capture');
-    assert(capture === 'environment', `capture=${capture}`);
     assert(await page.getByRole('button', { name: 'Take photo' }).isVisible(), 'shutter');
     assert(await page.getByRole('button', { name: 'Choose from library' }).isVisible(), 'gallery');
     assert(await page.getByRole('button', { name: /^Flash/ }).isDisabled(), 'flash decorative');
+    // The web PlatformServices offers capturePhoto only where the browser implements the
+    // input "capture" attribute (phones); headless desktop Chromium does not, so the shutter
+    // falls back to an image-only picker there.
+    const camera = await page.evaluate(() => 'capture' in document.createElement('input'));
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Take photo' }).click()]);
-    assert(chooser && (await chooser.element().getAttribute('capture')) === 'environment', 'shutter opens the camera input');
+    const input = chooser.element();
+    if (camera) assert((await input.getAttribute('capture')) === 'environment', 'shutter opens the camera (PlatformServices.capturePhoto)');
+    else assert(/^image\//.test((await input.getAttribute('accept')) ?? '') && !(await input.getAttribute('accept')).includes('pdf'), 'image-only picker without camera support');
+    await chooser.setFiles([]);
     assert(await noOverflow(page), 'no horizontal overflow');
   });
   await shot(page, `${p}-04-import-rota`);
@@ -681,11 +776,168 @@ for (const scheme of ['dark', 'light']) {
   await context.close();
 }
 
+// ---------------------------------------------------------------- Accounts and pairing (demo connection, real sync stack)
+for (const scheme of ['dark', 'light']) {
+  console.log(`\nAccounts (${scheme})`);
+  const { page, context, errors } = await newPage({ width: 1440, height: 900, scheme });
+  const tag = `[accounts ${scheme}]`;
+  const field = (label) => page.getByLabel(label, { exact: true });
+  await nav(page, 'Settings');
+  await check(`${tag} Settings shows the account, connection and sign-out`, async () => {
+    const group = page.getByRole('region', { name: 'Account and household' });
+    assert(/Jamie/.test(await group.innerText()) && /Household with Sam/.test(await group.innerText()), await group.innerText());
+    assert(/Demo \(on this device\)/.test(await group.innerText()), 'connection shown');
+  });
+  await check(`${tag} sign out returns to sign-in and removes the household from the screen`, async () => {
+    await page.getByRole('region', { name: 'Account and household' }).getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('heading', { name: 'Sign in or create an account' }).waitFor({ timeout: 5000 });
+    assert((await page.locator('.sidebar').count()) === 0, 'calendar hidden');
+    assert(await page.locator('.titlebar').isVisible(), 'window chrome kept');
+  });
+  if (scheme === 'dark') {
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+    await check(`${tag} wrong password is refused accessibly`, async () => {
+      await field('Email').fill('jamie@demo.synclife.invalid');
+      await field('Password').fill('wrong password!');
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      const alert = page.getByRole('alert');
+      await alert.waitFor({ timeout: 5000 });
+      assert(/email or password isn’t right/.test(await alert.innerText()), await alert.innerText());
+    });
+    await page.getByRole('button', { name: 'Create an account' }).click();
+    await check(`${tag} create account validates, then asks to set up a household`, async () => {
+      await page.getByRole('button', { name: 'Create Account' }).click();
+      assert(await page.getByText('Enter your name.').isVisible(), 'name required');
+      await field('Your name').fill('Alex Rivers');
+      await field('Email').fill('alex@example.invalid');
+      await field('Password').fill('short');
+      await page.getByRole('button', { name: 'Create Account' }).click();
+      assert(await page.getByText('Use at least 12 characters.').first().isVisible(), 'password policy');
+      await field('Password').fill('correct horse battery');
+      await page.getByRole('button', { name: 'Create Account' }).click();
+      await page.getByRole('heading', { name: 'Set up your household' }).waitFor({ timeout: 5000 });
+    });
+    await shot(page, 'desktop-dark-18-household');
+    let code = '';
+    await check(`${tag} create household, then an invite code for the partner`, async () => {
+      await page.getByRole('form', { name: 'Create a household' }).getByRole('button', { name: 'Create Household' }).click();
+      await page.getByRole('heading', { name: 'Invite your partner' }).waitFor({ timeout: 5000 });
+      await page.getByRole('button', { name: 'Create Invite Code' }).click();
+      await page.locator('.acct-code').waitFor({ timeout: 5000 });
+      code = (await page.locator('.acct-code').innerText()).trim();
+      assert(code.length >= 16, `code ${code}`);
+      await page.getByRole('button', { name: 'Check if my partner has joined' }).click();
+      assert(await page.getByRole('heading', { name: 'Invite your partner' }).isVisible(), 'still waiting');
+      await page.getByRole('button', { name: 'Sign out' }).click();
+      await page.getByRole('heading', { name: 'Sign in or create an account' }).waitFor({ timeout: 5000 });
+    });
+    await check(`${tag} the partner creates an account and joins with the code; both see the new household`, async () => {
+      await page.getByRole('button', { name: 'Create Account' }).click();
+      await field('Your name').fill('Robin');
+      await field('Email').fill('robin@example.invalid');
+      await field('Password').fill('another long password');
+      await page.getByRole('button', { name: 'Create Account' }).click();
+      await page.getByRole('heading', { name: 'Set up your household' }).waitFor({ timeout: 5000 });
+      const join = page.getByRole('form', { name: 'Join your partner' });
+      await join.getByLabel('Invite code').fill('not-a-real-code');
+      await join.getByRole('button', { name: 'Join Household' }).click();
+      await join.getByRole('alert').waitFor({ timeout: 5000 });
+      assert(/isn’t valid/.test(await join.getByRole('alert').innerText()), 'bad code explained');
+      await join.getByLabel('Invite code').fill(code);
+      await join.getByRole('button', { name: 'Join Household' }).click();
+      await page.locator('.sidebar').waitFor({ timeout: 5000 });
+      await page.waitForSelector('.app[aria-busy="false"]');
+      const names = await page.locator('.cal-toggle-name').allInnerTexts();
+      assert(names.join('|') === 'Alex Work|Robin Work|Family', names.join('|'));
+      assert((await page.locator('.month-grid .pill').count()) === 0, 'a new household starts empty');
+    });
+    await check(`${tag} signing back in as the household creator shows the paired household`, async () => {
+      await nav(page, 'Settings');
+      await page.getByRole('region', { name: 'Account and household' }).getByRole('button', { name: 'Sign out' }).click();
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await field('Email').fill('alex@example.invalid');
+      await field('Password').fill('correct horse battery');
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await page.locator('.sidebar').waitFor({ timeout: 5000 });
+      await nav(page, 'Settings');
+      assert(/Household with Robin/.test(await page.getByRole('region', { name: 'Account and household' }).innerText()), 'paired');
+      assert((await page.getByRole('region', { name: 'Prototype' }).getByRole('group', { name: 'Viewing as' }).count()) === 0, 'demo-only controls hidden outside the demo household');
+      await page.getByRole('region', { name: 'Account and household' }).getByRole('button', { name: 'Sign out' }).click();
+    });
+  }
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+  await page.mouse.move(0, 0);
+  await shot(page, `desktop-${scheme}-17-sign-in`);
+  await check(`${tag} the demo household is one click away again`, async () => {
+    await page.getByRole('button', { name: 'Continue as Sam' }).click();
+    await page.locator('.sidebar').waitFor({ timeout: 5000 });
+    await page.waitForSelector('.app[aria-busy="false"]');
+    const meta = await page.locator('.cal-toggle-meta').allTextContents();
+    assert(/You: Owner/.test(meta[1]) && /You: View only/.test(meta[0]), meta.join(' / '));
+  });
+  await check(`${tag} household server: explained until the server connection is available`, async () => {
+    await nav(page, 'Settings');
+    await page.getByRole('region', { name: 'Account and household' }).getByRole('button', { name: 'Change' }).click();
+    await page.getByRole('group', { name: 'Connect to' }).getByRole('button', { name: 'Household server' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    assert(await page.getByText('Enter your household server’s address.').isVisible(), 'address required');
+    await field('Server address').fill('http://example.com');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('alert').waitFor({ timeout: 5000 });
+    assert(/https/.test(await page.getByRole('alert').innerText()), await page.getByRole('alert').innerText());
+    await field('Server address').fill('https://calendar.example.org');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: 'isn’t available' }).waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: 'Back' }).click();
+    await page.locator('.sidebar').waitFor({ timeout: 5000 });
+  });
+  await check(`${tag} no console or page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
+  await context.close();
+}
+
+// ---------------------------------------------------------------- Theme: System follows the OS live; choice kept per device
+{
+  console.log('\nTheme (System / Day / Night)');
+  const { page, context, errors } = await newPage({ width: 1440, height: 900, scheme: 'light' });
+  const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
+  await nav(page, 'Settings');
+  await check('[theme] System follows the operating system live, without a reload', async () => {
+    assert((await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System', pressed: true }).count()) === 1, 'System is the default');
+    assert((await theme()) === 'light', 'light OS -> Day palette');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark', null, { timeout: 3000 });
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 });
+  });
+  await check('[theme] an explicit Night choice ignores the OS and survives a reload on this device', async () => {
+    await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'Night' }).click();
+    await page.emulateMedia({ colorScheme: 'light' });
+    assert((await theme()) === 'dark', 'Night stays dark on a light OS');
+    await page.reload();
+    await page.waitForSelector('.app[aria-busy="false"]');
+    assert((await theme()) === 'dark', 'applied before the app loads');
+    await nav(page, 'Settings');
+    assert((await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'Night', pressed: true }).count()) === 1, 'Night still selected');
+    await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System' }).click();
+    assert((await theme()) === 'light', 'back to System');
+  });
+  await check('[theme] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));
+  await context.close();
+}
+
 await browser.close();
 server.close();
 
 const report = { ranAt: new Date().toISOString(), fixedClock: FIXED_NOW.toISOString(), passed: results.filter((r) => r.ok).length, failed: failures, results, screenshots: shots };
 await mkdir(path.join(root, 'test-results'), { recursive: true });
 await writeFile(path.join(root, 'test-results/e2e-report.json'), JSON.stringify(report, null, 2));
+if (runVisual) {
+  const count = (s) => visual.filter((v) => v.status === s).length;
+  const visualReport = { ranAt: report.ranAt, channelThreshold: CHANNEL_THRESHOLD, maxDiffRatio: MAX_DIFF_RATIO, strict: strictVisual, match: count('match'), proposal: count('proposal'), fail: count('fail'), noBaseline: count('no-baseline'), screens: visual };
+  await writeFile(path.join(root, 'test-results/visual-report.json'), JSON.stringify(visualReport, null, 2));
+  console.log(`\nVisual regression: ${visualReport.match} match the approved baseline, ${visualReport.proposal} match a pending proposal, ${visualReport.fail} differ, ${visualReport.noBaseline} without a baseline`);
+}
 console.log(`\n${report.passed} passed, ${report.failed} failed${takeShots ? `, ${shots.length} screenshots` : ''}`);
 process.exit(failures ? 1 : 0);

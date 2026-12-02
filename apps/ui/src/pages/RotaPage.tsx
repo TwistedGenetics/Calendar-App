@@ -1,11 +1,13 @@
 // Rota Import (mockup: mobile "Import Rota" camera viewfinder and "Review Shifts").
-// Recognition is SIMULATED in the prototype: files are never read; every upload
-// shows the signed-in user's synthetic sample result so the review can be judged.
+// Runs the REAL @synclife/rota-import pipeline: extract (OCR document -> DraftBatch
+// with per-field evidence), reviseDraft (the user's answers), compare (additions,
+// changes, duplicates, possible cancellations), approve (one atomic batch on the
+// user's own work calendar) and undo. Photos come from PlatformServices (camera,
+// file picker) and are read by the runtime's on-device OCR engine when it has one;
+// "Try the sample rota" reads a synthetic OCR document through the same pipeline.
 // Review rules: unknown fields are never invented, unresolved required fields block
-// import, shifts missing from the new rota are only removed by explicit choice, the
-// import is one atomic batch with one-step undo, and it only targets your own work
-// calendar.
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode } from 'react';
+// import, shifts missing from the new rota are only removed by explicit choice.
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import {
   LuCamera,
   LuCheck,
@@ -22,15 +24,32 @@ import {
   LuUndo2,
   LuZap,
 } from 'react-icons/lu';
+import type { DraftBatch, LocalTime, PickedFile, RotaInput, RotaTemplate, RotaWarning } from '@synclife/contracts';
+import type { DraftChanges } from '@synclife/rota-import';
 import { useStore } from '../state/store';
-import { dateKey, formatShortDate, minutesToHHMM, parseHHMM } from '../domain/dates';
-import { randomUuid } from '../domain/ids';
-import { deviceZone } from '../domain/zoned';
+import { formatShortDate, minutesToHHMM, parseDateKey, parseHHMM } from '../domain/dates';
+import { toInstant } from '../domain/zoned';
 import { describeError } from '../model/errors';
-import { planImport, recognitionFingerprint, rowIssues, rowStatus, sampleRecognition, uncertainTime, type Recognition, type RotaRow, type RowStatus } from '../domain/rota';
+import {
+  approvalDecisions,
+  emptyChoices,
+  importCounts,
+  planRestMarkers,
+  reviewRows,
+  summaryText,
+  uncertainTime,
+  type ImportCounts,
+  type ReviewRow,
+  type RotaRow,
+  type RowChoices,
+  type RowStatus,
+} from '../domain/rota';
 import { canImportRota } from '../domain/permissions';
 import type { CalendarId } from '../domain/types';
-import { demoAnchor, MEMBERS, SHIFT_TEMPLATE, shiftDef, WORK_LOCATION } from '../data/demo';
+import { SHIFT_TEMPLATE, shiftDef } from '../data/demo';
+import { sampleRota, type SampleRota } from '../data/sampleRota';
+import { templateFor } from '../services/rota';
+import { randomUuid } from '../domain/ids';
 import { calVars, OwnerDot } from '../components/ui';
 import { MobileTopBar } from '../components/MobileBar';
 import { SampleRotaImage } from './SampleRotaImage';
@@ -44,8 +63,16 @@ interface Source {
   url?: string;
 }
 
+interface Review {
+  batch: DraftBatch;
+  template: RotaTemplate;
+  /** The synthetic sample this batch was read from (for the drawn thumbnail), if any. */
+  sample: SampleRota | null;
+}
+
 const MAX_BYTES = 25 * 1024 * 1024;
-const STEPS = ['Straighten and crop the photo', 'Find your row and the date headers', 'Read shift codes against the key', 'Compare with your calendar'];
+const ACCEPT = ['image/*', 'application/pdf'];
+const STEPS = ['Read the text on the rota', 'Find your row and the date headers', 'Read shift codes against your template', 'Compare with your calendar'];
 
 const STATUS_TEXT: Record<RowStatus, string> = {
   new: 'New',
@@ -56,33 +83,36 @@ const STATUS_TEXT: Record<RowStatus, string> = {
   leave: 'Leave',
 };
 
-type Analysed = { row: RotaRow; status: RowStatus; issues: string[] };
 
 function plural(n: number, one: string, many = `${one}s`) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
 export function RotaPage({ mobile }: { mobile?: boolean }) {
-  const { state, dispatch, commands } = useStore();
+  const { state, dispatch, commands, platform, rota, ocrEngine } = useStore();
   const [stage, setStage] = useState<Stage>('upload');
   const [source, setSource] = useState<Source | null>(null);
   const [step, setStep] = useState(0);
-  const [recognition, setRecognition] = useState<Recognition | null>(null);
+  const [review, setReview] = useState<Review | null>(null);
+  const [readFailure, setReadFailure] = useState<string | null>(null);
+  const [choices, setChoices] = useState<RowChoices>(emptyChoices);
   const [focusRow, setFocusRow] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [drag, setDrag] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rowError, setRowError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ batchId: string; counts: ReturnType<typeof planImport>['counts'] } | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const cameraRef = useRef<HTMLInputElement>(null);
+  const [result, setResult] = useState<{ batchId: string; counts: ImportCounts } | null>(null);
+  const run = useRef(0);
 
   const destinationId = `${state.currentUser}-work` as CalendarId;
   const destination = state.calendars[destinationId];
   const allowed = canImportRota(destination, state.currentUser);
-  const me = MEMBERS[state.currentUser];
-  const preview = useMemo(() => sampleRecognition(demoAnchor(state.now), state.currentUser, me.name, '', true), [state.now, state.currentUser, me.name]);
+  const me = state.household.members[state.currentUser];
+  const member = state.currentUser === 'jamie' ? 'first' : 'second';
+  const preview = useMemo(() => sampleRota(state.now, member, me.name), [state.now, member, me.name]);
+  const template = useMemo(() => templateFor(state.household.actingUserId, me.name, 'Europe/London'), [state.household.actingUserId, me.name]);
 
   // Release any local image when leaving the flow (privacy default: originals are not kept).
   useEffect(
@@ -92,37 +122,62 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
     [source],
   );
 
-  // Switching demo user restarts the flow so the destination is always the user's own calendar.
+  // Switching account restarts the flow so the destination is always the user's own calendar.
   useEffect(() => {
+    run.current++;
     setStage('upload');
-    setRecognition(null);
+    setReview(null);
     setResult(null);
-  }, [state.currentUser]);
+  }, [state.household.actingUserId]);
 
-  // Simulated processing steps.
+  // Processing: the pipeline runs while the steps are shown; review opens when both are done.
   useEffect(() => {
     if (stage !== 'processing') return;
-    if (step >= STEPS.length) {
-      setRecognition(sampleRecognition(demoAnchor(state.now), state.currentUser, me.name, source?.name ?? 'sample', source?.kind === 'sample'));
+    if (step >= STEPS.length && (review || readFailure)) {
       setEditing(false);
-      setStage('review');
+      setStage(review ? 'review' : 'upload');
+      if (readFailure) setError(readFailure);
       return;
     }
-    const t = setTimeout(() => setStep((s) => s + 1), 380);
+    if (step >= STEPS.length) return;
+    const t = setTimeout(() => setStep((x) => x + 1), 380);
     return () => clearTimeout(t);
-  }, [stage, step, me.name, source, state.now, state.currentUser]);
+  }, [stage, step, review, readFailure]);
 
-  const begin = (src: Source) => {
+  const begin = (src: Source, input: () => Promise<RotaInput | null>, sample: SampleRota | null) => {
+    const id = ++run.current;
     setError(null);
+    setReadFailure(null);
+    setReview(null);
+    setChoices(emptyChoices());
+    setImportError(null);
     setSource(src);
     setStep(0);
     setStage('processing');
+    void (async () => {
+      const doc = await input().catch(() => null);
+      if (id !== run.current) return;
+      if (!doc) {
+        setReadFailure('That file couldn’t be opened. Try another photo or screenshot.');
+        return;
+      }
+      const r = await rota.extract(doc, template, { calendarId: destination.contractId, now: toInstant(state.now) });
+      if (id !== run.current) return;
+      if (!r.ok) {
+        setReadFailure(readMessage(r.error.message, doc.kind, !!ocrEngine));
+        return;
+      }
+      setReview({ batch: r.value, template, sample });
+    })();
   };
 
-  const acceptFile = (file: File | undefined) => {
+  const trySample = () =>
+    begin({ name: 'Synthetic sample rota', kind: 'sample' }, async () => ({ kind: 'ocr', name: 'Synthetic sample rota', document: preview.document }), preview);
+
+  const acceptFile = (file: PickedFile | null) => {
     if (!file) return;
-    const isImage = file.type.startsWith('image/');
-    const isPdf = file.type === 'application/pdf';
+    const isImage = file.mimeType.startsWith('image/');
+    const isPdf = file.mimeType === 'application/pdf';
     if (!isImage && !isPdf) {
       setError(`“${file.name}” isn’t a photo, screenshot or PDF. Try a JPG, PNG, HEIC or PDF.`);
       return;
@@ -131,77 +186,134 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
       setError(`“${file.name}” is larger than 25 MB.`);
       return;
     }
-    begin({ name: file.name, kind: isPdf ? 'pdf' : 'image', url: isImage ? URL.createObjectURL(file) : undefined });
+    begin(
+      { name: file.name, kind: isPdf ? 'pdf' : 'image' },
+      async () => {
+        const bytes = await file.bytes();
+        // Shown beside the review on this device only (never uploaded); released after review by default.
+        if (isImage) setSource((src) => (src ? { ...src, url: URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: file.mimeType })) } : src));
+        return isPdf ? { kind: 'pdf', name: file.name, bytes } : { kind: 'image', name: file.name, mimeType: file.mimeType, bytes };
+      },
+      null,
+    );
   };
 
-  const onInput = (e: ChangeEvent<HTMLInputElement>) => {
-    acceptFile(e.target.files?.[0]);
-    e.target.value = '';
+  const pickWith = async (how: 'camera' | 'file' | 'library') => {
+    setError(null);
+    try {
+      const file =
+        how === 'camera' && platform.capturePhoto ? await platform.capturePhoto() : await platform.pickFile({ accept: how === 'file' ? ACCEPT : ['image/*'] });
+      acceptFile(file);
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      setError(
+        code === 'unsupported_type'
+          ? 'That file isn’t a photo, screenshot or PDF. Try a JPG, PNG, HEIC or PDF.'
+          : code === 'file_too_large'
+            ? 'That file is larger than 25 MB.'
+            : code === 'permission_denied'
+              ? 'SYNC LIFE isn’t allowed to use the camera or photos. Change this in your device settings.'
+              : 'The file couldn’t be opened. Try again.',
+      );
+    }
+  };
+
+  /** Dropped or pasted files (browser and desktop), checked like picked files. */
+  const domFile = (file: File | undefined) => {
+    if (!file) return;
+    acceptFile({ name: file.name, mimeType: file.type, size: file.size, bytes: async () => new Uint8Array(await file.arrayBuffer()) });
   };
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
     setDrag(false);
-    acceptFile(e.dataTransfer.files?.[0]);
+    domFile(e.dataTransfer.files?.[0]);
   };
 
   useEffect(() => {
     if (stage !== 'upload') return;
-    const onPaste = (e: ClipboardEvent) => {
-      const item = [...(e.clipboardData?.files ?? [])][0];
-      if (item) acceptFile(item);
-    };
+    const onPaste = (e: ClipboardEvent) => domFile([...(e.clipboardData?.files ?? [])][0]);
     addEventListener('paste', onPaste);
     return () => removeEventListener('paste', onPaste);
   });
 
   const reset = () => {
+    run.current++;
     if (source?.url) URL.revokeObjectURL(source.url);
     setSource(null);
-    setRecognition(null);
+    setReview(null);
     setResult(null);
     setImportError(null);
+    setRowError(null);
     setStage('upload');
   };
 
-  const updateRow = (id: string, patch: (r: RotaRow) => RotaRow) =>
-    setRecognition((rec) => (rec ? { ...rec, rows: rec.rows.map((r) => (r.id === id ? patch(r) : r)) } : rec));
+  const existing = useMemo(() => Object.values(state.records).filter((e) => !e.deletedAt), [state.records]);
+  const proposal = useMemo(() => (review ? rota.compare(review.batch, existing) : null), [review, existing, rota]);
+  const rows: ReviewRow[] = useMemo(() => (review && proposal ? reviewRows(review.batch, proposal, existing, choices) : []), [review, proposal, existing, choices]);
+  const issueCount = rows.reduce((n, r) => n + r.issues.length, 0);
+  const included = rows.filter((r) => r.include);
+  const counts = useMemo(() => (proposal ? importCounts(rows, proposal) : null), [rows, proposal]);
+  const changeCount = counts ? counts.added + counts.changed + counts.removed : 0;
 
-  const analysed: Analysed[] = useMemo(
-    () =>
-      recognition?.rows.map((row) => {
-        const status = rowStatus(row, state.events, destinationId);
-        return { row, status, issues: rowIssues(row, status) };
-      }) ?? [],
-    [recognition, state.events, destinationId],
-  );
-  const issueCount = analysed.reduce((n, a) => n + a.issues.length, 0);
-  const included = analysed.filter((a) => a.row.include);
-  const count = (s: RowStatus) => included.filter((a) => a.status === s).length;
-  const removing = included.filter((a) => a.status === 'cancelled' && a.row.decision === 'remove').length;
-  const changeCount = count('new') + count('changed') + count('leave') + count('off') + removing;
+  // ---- the user's answers: revised through the pipeline (reviseDraft), choices kept here
+  const revise = (draftId: string, changes: DraftChanges) => {
+    if (!review) return;
+    const r = rota.reviseDraft(review.batch, draftId, changes);
+    if (!r.ok) {
+      setRowError(r.error.message);
+      return;
+    }
+    setRowError(null);
+    setReview({ ...review, batch: r.value });
+  };
+  const handlers: RowHandlers = {
+    toggle: (id) =>
+      setChoices((c) => {
+        const excluded = new Set(c.excluded);
+        if (excluded.has(id)) excluded.delete(id);
+        else excluded.add(id);
+        return { ...c, excluded };
+      }),
+    decide: (id, decision) => setChoices((c) => ({ ...c, decisions: new Map(c.decisions).set(id, decision) })),
+    code: (id, code) => revise(id, { code }),
+    time: (row, field, text) => {
+      const minutes = parseHHMM(text);
+      const value: LocalTime | null = minutes === null ? null : (minutesToHHMM(minutes) as LocalTime);
+      if (minutes === null && text.trim() !== '') {
+        setRowError('Use 24-hour time, e.g. 09:30.');
+        return;
+      }
+      const current = row[field].value;
+      if (value !== null && current === minutes && row[field].confidence === 'high') return;
+      // Confirming or correcting one time also confirms the row's other uncertain time.
+      const other = field === 'start' ? 'end' : 'start';
+      const changes: DraftChanges = { [field]: value };
+      if (value !== null && row[other].confidence === 'medium' && row[other].value !== null) changes[other] = minutesToHHMM(row[other].value!) as LocalTime;
+      revise(row.id, changes);
+    },
+  };
 
   const doImport = async () => {
-    if (!recognition || issueCount > 0 || !allowed || importing) return;
-    const batchId = randomUuid();
-    const plan = planImport(recognition, state.events, {
-      calendarId: destinationId,
-      calendarUuid: destination.contractId,
-      batchId,
-      sourceFingerprint: recognitionFingerprint(recognition),
-      zone: deviceZone(),
-      newId: randomUuid,
-      location: WORK_LOCATION[state.currentUser],
-    });
+    if (!review || !proposal || !counts || issueCount > 0 || !allowed || importing) return;
     setImporting(true);
     setImportError(null);
-    // One atomic WriteBatch: everything is imported or nothing is.
-    const r = await commands.applyImport({ plan, batchId, calendarId: destinationId, coverageUntil: dateKey(recognition.dateRange.end) });
+    const markers = planRestMarkers(review.batch, rows, review.template, randomUuid);
+    // One atomic batch through @synclife/rota-import approve(): everything is imported or nothing is.
+    const r = await commands.importRota({
+      batch: review.batch,
+      proposal,
+      decisions: approvalDecisions(rows, proposal),
+      markers,
+      counts,
+      calendarId: destinationId,
+      coverageUntil: review.batch.dateRange?.end ?? null,
+    });
     setImporting(false);
     if (!r.ok) {
       setImportError(describeError(r.error, 'import', state.household));
       return;
     }
-    setResult({ batchId, counts: plan.counts });
+    setResult({ batchId: r.value.id, counts });
     if (state.privacy.deleteRotaImages && source?.url) {
       URL.revokeObjectURL(source.url);
       setSource({ ...source, url: undefined });
@@ -209,19 +321,12 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
     setStage('done');
   };
 
-  const sampleImage = (rec: Recognition, focus: number | null) =>
-    rec.layout === 'week-table' ? (
-      <RotaPhoto title={rec.title} rows={rec.rows} focusRow={focus} />
+  const sampleImage = (sample: SampleRota, focus: number | null) =>
+    sample.layout === 'week-table' ? (
+      <RotaPhoto title={sample.title} entries={sample.dates.map((d, i) => ({ id: d, date: parseDateKey(d)!, code: sample.cells[i]!.drawn }))} focusRow={focus} />
     ) : (
-      <SampleRotaImage dates={rec.rows.map((r) => r.date)} codes={rec.rows.map((r) => r.source)} personLabel={`${me.name.toUpperCase()} R.`} focusColumn={focus} />
+      <SampleRotaImage dates={sample.dates.map((d) => parseDateKey(d)!)} codes={sample.cells.map((c) => c.drawn)} personLabel={sample.personLabel} focusColumn={focus} />
     );
-
-  const fileInputs = (
-    <>
-      <input ref={fileRef} type="file" accept="image/*,application/pdf" hidden onChange={onInput} aria-label="Choose a rota file" />
-      <input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden onChange={onInput} aria-label="Take a photo of your rota" />
-    </>
-  );
 
   const errorLine = error ? (
     <p className="error-text rota-error" role="alert">
@@ -263,7 +368,11 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
         onDrop={onDrop}
       >
         <div className="viewfinder-frame">
-          {preview.layout === 'week-table' ? <RotaPhoto title={preview.title} rows={preview.rows} focusRow={null} tall={mobile} /> : sampleImage(preview, null)}
+          {preview.layout === 'week-table' ? (
+            <RotaPhoto title={preview.title} entries={preview.dates.map((d, i) => ({ id: d, date: parseDateKey(d)!, code: preview.cells[i]!.drawn }))} focusRow={null} tall={mobile} />
+          ) : (
+            sampleImage(preview, null)
+          )}
           <span className="vf-corner tl" aria-hidden="true" />
           <span className="vf-corner tr" aria-hidden="true" />
           <span className="vf-corner bl" aria-hidden="true" />
@@ -281,23 +390,22 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
             <br />
             (or choose from your library)
           </p>
-          <button type="button" className="link-btn m-sample" onClick={() => begin({ name: 'Synthetic sample rota', kind: 'sample' })} disabled={!allowed}>
+          <button type="button" className="link-btn m-sample" onClick={trySample} disabled={!allowed}>
             <LuSparkles aria-hidden="true" />
             Try the sample rota
           </button>
           {errorLine}
           <div className="camera-controls">
-            <button type="button" className="cam-btn" aria-label="Choose from library" onClick={() => fileRef.current?.click()}>
+            <button type="button" className="cam-btn" aria-label="Choose from library" onClick={() => void pickWith('library')}>
               <LuImage aria-hidden="true" />
             </button>
-            <button type="button" className="shutter" aria-label="Take photo" onClick={() => cameraRef.current?.click()}>
+            <button type="button" className="shutter" aria-label="Take photo" onClick={() => void pickWith('camera')}>
               <span aria-hidden="true" />
             </button>
-            <button type="button" className="cam-btn" aria-label="Flash (not available in the prototype)" disabled>
+            <button type="button" className="cam-btn" aria-label="Flash (not available)" disabled>
               <LuZap aria-hidden="true" />
             </button>
           </div>
-          {fileInputs}
         </div>,
       );
     }
@@ -308,15 +416,15 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
           {viewfinder}
           <p className="rota-capture-caption">Take a photo of your rota, choose a file, or drop a photo, screenshot or PDF onto the frame. You can also paste a screenshot.</p>
           <div className="rota-capture-actions">
-            <button type="button" className="btn btn-outline" onClick={() => cameraRef.current?.click()}>
+            <button type="button" className="btn btn-outline" onClick={() => void pickWith('camera')}>
               <LuCamera aria-hidden="true" />
               Take photo
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => fileRef.current?.click()}>
+            <button type="button" className="btn btn-primary" onClick={() => void pickWith('file')}>
               <LuFolderOpen aria-hidden="true" />
               Choose file
             </button>
-            <button type="button" className="link-btn" onClick={() => begin({ name: 'Synthetic sample rota', kind: 'sample' })} disabled={!allowed}>
+            <button type="button" className="link-btn" onClick={trySample} disabled={!allowed}>
               <LuSparkles aria-hidden="true" />
               Try the sample rota
             </button>
@@ -328,7 +436,6 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
             <span className="badge">CSV / XLSX later</span>
           </div>
           {errorLine}
-          {fileInputs}
         </section>
         {details}
       </div>,
@@ -356,7 +463,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
                 </li>
               ))}
             </ol>
-            <SourceThumb source={source} image={sampleImage(preview, null)} />
+            <SourceThumb source={source} image={source?.kind === 'sample' ? sampleImage(preview, null) : null} />
           </div>
         </section>
         {mobile ? null : details}
@@ -399,7 +506,8 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
               type="button"
               className="btn btn-primary"
               onClick={() => {
-                if (recognition) dispatch({ type: 'setCursor', date: recognition.dateRange.start });
+                const first = review?.batch.dateRange?.start;
+                if (first) dispatch({ type: 'setCursor', date: parseDateKey(first)! });
                 dispatch({ type: 'setView', view: mobile ? 'agenda' : 'week' });
               }}
             >
@@ -415,21 +523,22 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
     );
   }
 
-  if (!recognition) return null;
-  const focusIndex = focusRow ? recognition.rows.findIndex((r) => r.id === focusRow) : -1;
-  const uncertain = analysed.flatMap((a) => {
-    const pct = uncertainTime(a.row);
-    return pct === null ? [] : [{ row: a.row, pct }];
+  if (!review || !proposal || !counts) return null;
+  const focusIndex = focusRow ? rows.findIndex((r) => r.id === focusRow) : -1;
+  const uncertain = rows.flatMap((r) => {
+    const pct = uncertainTime(r);
+    return pct === null ? [] : [{ row: r, pct }];
   });
-  const shiftsFound = recognition.rows.length;
+  const found = review.batch.shifts.length;
+  const warnings = review.batch.warnings;
 
   const reviewSheet = (
     <ReviewSheet
-      analysed={analysed}
+      rows={rows}
       editing={editing}
       focusRow={focusRow}
       onFocusRow={setFocusRow}
-      onChange={updateRow}
+      handlers={handlers}
       uncertain={uncertain}
       footer={
         <>
@@ -438,14 +547,16 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
               <span className="rv-error" role="alert">
                 {importError}
               </span>
+            ) : rowError ? (
+              <span className="rv-error" role="alert">
+                {rowError}
+              </span>
+            ) : found === 0 ? (
+              <span className="rv-error">Nothing to import from this rota.</span>
             ) : issueCount > 0 ? (
-              <span className="rv-error">
-                Answer {plural(issueCount, 'question')} marked in red to continue.
-              </span>
+              <span className="rv-error">Answer {plural(issueCount, 'question')} marked in red to continue.</span>
             ) : (
-              <span>
-                {summaryText(count('new'), count('changed'), count('off'), count('leave'), removing, count('duplicate'))} Shifts missing from the new rota are only removed if you choose to.
-              </span>
+              <span>{summaryText(counts)} Shifts missing from the new rota are only removed if you choose to.</span>
             )}
           </div>
           <div className="rv-actions">
@@ -455,7 +566,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
               aria-pressed={editing}
               onClick={() => {
                 setEditing((v) => !v);
-                const target = uncertain[0]?.row ?? recognition.rows[0];
+                const target = uncertain[0]?.row ?? rows[0];
                 if (!editing && target) setTimeout(() => document.querySelector<HTMLInputElement>(`[data-row="${target.id}"][data-field="start"]`)?.focus(), 30);
               }}
             >
@@ -477,11 +588,14 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
 
   const intro = (
     <p className="rv-intro">
-      We found {plural(shiftsFound, 'shift')} in your rota.
+      We found {plural(found, 'shift')} in your rota.
       <br />
       Check the times below and confirm.
     </p>
   );
+  const warningList = warnings.length ? <RotaWarnings warnings={warnings} /> : null;
+  const personRow = review.batch.personRow.value ? `${review.batch.personRow.value}${review.sample ? ` ${review.sample.rowNote}` : ''}` : 'Not found';
+  const range = review.batch.dateRange;
 
   if (mobile) {
     return (
@@ -489,6 +603,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
         <MobileTopBar title="Review Shifts" onBack={reset} backLabel="Back to Import Rota" />
         <div className="m-screen-body m-review">
           {intro}
+          {warningList}
           {reviewSheet}
         </div>
       </div>
@@ -510,20 +625,27 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
           </span>
         </div>
         <div className="card-body src-body">
-          {source?.kind === 'sample' || !source ? <div className="source-preview">{sampleImage(recognition, focusIndex >= 0 ? focusIndex : null)}</div> : <SourceThumb source={source} image={null} />}
+          {review.sample ? <div className="source-preview">{sampleImage(review.sample, focusIndex >= 0 ? focusIndex : null)}</div> : <SourceThumb source={source} image={null} />}
           <p className="hint">Select a row to highlight it on the rota.</p>
           <dl className="kv">
             <dt>Your row</dt>
-            <dd>{recognition.personRow.value}</dd>
+            <dd>{personRow}</dd>
             <dt>Dates</dt>
             <dd>
-              {formatShortDate(recognition.dateRange.start)} – {formatShortDate(recognition.dateRange.end)} {recognition.dateRange.end.getFullYear()}
+              {range ? (
+                <>
+                  {formatShortDate(parseDateKey(range.start)!)} – {formatShortDate(parseDateKey(range.end)!)} {parseDateKey(range.end)!.getFullYear()}
+                </>
+              ) : (
+                'Not found'
+              )}
             </dd>
             <dt>Saving to</dt>
             <dd style={calVars(destinationId)}>
               <OwnerDot cal={destination} /> {destination.name}
             </dd>
           </dl>
+          {warningList}
         </div>
       </section>
       <section className="rv-panel" aria-labelledby="rows-title">
@@ -541,19 +663,28 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
   );
 }
 
-function summaryText(added: number, changed: number, off: number, leave: number, removed: number, duplicates: number): string {
-  const parts: string[] = [];
-  if (added) parts.push(`add ${plural(added, 'shift')}`);
-  if (off) parts.push(`mark ${plural(off, 'rest day')}`);
-  if (leave) parts.push(`add ${plural(leave, 'leave day')}`);
-  if (changed) parts.push(`change ${plural(changed, 'shift')}`);
-  if (removed) parts.push(`remove ${plural(removed, 'shift')}`);
-  const lead = parts.length ? `This will ${parts.join(', ')}.` : 'Nothing will change.';
-  return duplicates ? `${lead} ${plural(duplicates, 'shift is', 'shifts are')} already in your calendar.` : lead;
+/** Plain-language reason a document could not be read (no document content is quoted). */
+function readMessage(message: string, kind: RotaInput['kind'], hasEngine: boolean): string {
+  if (kind === 'image' && !hasEngine) return 'This device can’t read rota photos yet: on-device text recognition isn’t available in this version. Try the sample rota to see how the review works.';
+  if (kind === 'pdf') return 'PDF rotas can’t be read yet. Take a screenshot or photo of the rota instead.';
+  return `The rota couldn’t be read. ${message}`;
+}
+
+function RotaWarnings({ warnings }: { warnings: RotaWarning[] }) {
+  return (
+    <ul className="rv-warnings" aria-label="Things to check">
+      {warnings.map((w) => (
+        <li key={`${w.code}:${w.message}`}>
+          <LuTriangleAlert aria-hidden="true" />
+          {w.message}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function ImportDetails({ destinationId }: { destinationId: CalendarId }) {
-  const { state, commands } = useStore();
+  const { state, commands, ocrEngine } = useStore();
   const destination = state.calendars[destinationId];
   return (
     <section className="card" aria-labelledby="dest-title">
@@ -577,14 +708,22 @@ function ImportDetails({ destinationId }: { destinationId: CalendarId }) {
           <dt>Template</dt>
           <dd>{SHIFT_TEMPLATE.name}</dd>
           <dt>Processing</dt>
-          <dd>On this device (simulated)</dd>
+          <dd>{ocrEngine ? 'On this device' : 'On this device (sample only)'}</dd>
           <dt>Original image</dt>
           <dd>{state.privacy.deleteRotaImages ? 'Deleted after review' : 'Kept on this device'}</dd>
         </dl>
         <div className="notice" role="note">
           <LuSparkles aria-hidden="true" />
           <span>
-            <strong>Prototype:</strong> recognition is simulated. Your file never leaves this browser and isn’t read; every upload shows the same synthetic result so the review screen can be judged.
+            {ocrEngine ? (
+              <>
+                <strong>On-device reading:</strong> photos are read on this device and never uploaded. You check every shift before anything is saved.
+              </>
+            ) : (
+              <>
+                <strong>Sample only:</strong> this device can’t read photos yet. The sample rota is read by the same import pipeline; nothing leaves this device.
+              </>
+            )}
           </span>
         </div>
         {state.imports.length > 0 ? (
@@ -628,7 +767,7 @@ function SourceThumb({ source, image }: { source: Source | null; image: ReactNod
         <strong>{source.name}</strong>
         {source.url === undefined && source.kind === 'image' ? ' (image discarded)' : ''}
         <br />
-        Preview shows the synthetic sample result; this file is not read in the prototype.
+        The original isn’t shown, so it stays private.
       </span>
     </div>
   );
@@ -636,33 +775,17 @@ function SourceThumb({ source, image }: { source: Source | null; image: ReactNod
 
 // ---------------------------------------------------------------- Review list (light surface, both themes)
 
-function setCode(code: string) {
-  return (r: RotaRow): RotaRow => {
-    if (code === r.code.value) return r;
-    const def = shiftDef(code);
-    const isShift = def?.kind === 'shift';
-    return {
-      ...r,
-      code: { value: code, confidence: 'high' },
-      start: { value: isShift ? def!.start : null, confidence: 'high' },
-      end: { value: isShift ? def!.end : null, confidence: 'high' },
-      breakMinutes: { value: isShift ? def!.breakMinutes : null, confidence: 'high' },
-      decision: null,
-    };
-  };
+interface RowHandlers {
+  toggle(id: string): void;
+  decide(id: string, decision: 'keep' | 'remove'): void;
+  /** Revises the code through rota-import reviseDraft (times follow the template). */
+  code(id: string, code: string): void;
+  time(row: RotaRow, field: 'start' | 'end', text: string): void;
 }
 
-function setTime(field: 'start' | 'end', value: string) {
-  return (r: RotaRow): RotaRow => {
-    const v = parseHHMM(value);
-    // Confirming or correcting one time resolves the uncertainty for the row's times.
-    const other = field === 'start' ? 'end' : 'start';
-    const otherField = r[other].confidence === 'medium' && v !== null ? { value: r[other].value, confidence: 'high' as const } : r[other];
-    return { ...r, [field]: { value: v, confidence: v === null ? 'low' : 'high' }, [other]: otherField };
-  };
-}
+const dateText = (row: RotaRow) => (row.date ? formatShortDate(row.date).replace(',', '') : 'Unknown date');
 
-function TimeInput({ label, field, row, onChange }: { label: string; field: 'start' | 'end'; row: RotaRow; onChange: (p: (r: RotaRow) => RotaRow) => void }) {
+function TimeInput({ label, field, row, onCommit }: { label: string; field: 'start' | 'end'; row: RotaRow; onCommit: (text: string) => void }) {
   const f = row[field];
   const [text, setText] = useState(f.value === null ? '' : minutesToHHMM(f.value));
   useEffect(() => setText(f.value === null ? '' : minutesToHHMM(f.value)), [f.value]);
@@ -671,23 +794,23 @@ function TimeInput({ label, field, row, onChange }: { label: string; field: 'sta
       className="rv-input"
       inputMode="numeric"
       placeholder="HH:MM"
-      aria-label={`${label} for ${formatShortDate(row.date)}`}
+      aria-label={`${label} for ${dateText(row)}`}
       data-conf={f.confidence}
       data-row={row.id}
       data-field={field}
       value={text}
       onChange={(e) => setText(e.target.value)}
-      onBlur={() => onChange(setTime(field, text))}
+      onBlur={() => onCommit(text)}
       onKeyDown={(e) => {
-        if (e.key === 'Enter') onChange(setTime(field, text));
+        if (e.key === 'Enter') onCommit(text);
       }}
     />
   );
 }
 
-function CodeSelect({ row, onChange }: { row: RotaRow; onChange: (p: (r: RotaRow) => RotaRow) => void }) {
+function CodeSelect({ row, onCode }: { row: RotaRow; onCode: (code: string) => void }) {
   return (
-    <select className="rv-select" aria-label={`Shift code for ${formatShortDate(row.date)}`} data-conf={row.code.confidence} value={row.code.value ?? ''} onChange={(e) => onChange(setCode(e.target.value))}>
+    <select className="rv-select" aria-label={`Shift code for ${dateText(row)}`} data-conf={row.code.confidence} value={row.code.value ?? ''} onChange={(e) => e.target.value && onCode(e.target.value)}>
       {row.code.value === null ? <option value="">?</option> : null}
       {SHIFT_TEMPLATE.codes.map((c) => (
         <option key={c.code} value={c.code}>
@@ -699,27 +822,27 @@ function CodeSelect({ row, onChange }: { row: RotaRow; onChange: (p: (r: RotaRow
 }
 
 function ReviewSheet({
-  analysed,
+  rows,
   editing,
   focusRow,
   onFocusRow,
-  onChange,
+  handlers,
   uncertain,
   footer,
 }: {
-  analysed: Analysed[];
+  rows: ReviewRow[];
   editing: boolean;
   focusRow: string | null;
   onFocusRow: (id: string) => void;
-  onChange: (id: string, p: (r: RotaRow) => RotaRow) => void;
+  handlers: RowHandlers;
   uncertain: { row: RotaRow; pct: number }[];
   footer: ReactNode;
 }) {
   return (
     <div className="rv-sheet">
       <ul className="rv-list" aria-label="Shifts found">
-        {analysed.map((a) => (
-          <ReviewRow key={a.row.id} a={a} editing={editing} focused={focusRow === a.row.id} onFocusRow={() => onFocusRow(a.row.id)} onChange={(p) => onChange(a.row.id, p)} />
+        {rows.map((r) => (
+          <ReviewItem key={r.id} row={r} editing={editing} focused={focusRow === r.id} onFocusRow={() => onFocusRow(r.id)} handlers={handlers} />
         ))}
       </ul>
       {uncertain.map(({ row, pct }) => (
@@ -728,7 +851,7 @@ function ReviewSheet({
           <div>
             <strong>Uncertain time</strong>
             <p>
-              The time for {formatShortDate(row.date).replace(',', '')} may be incorrect ({pct}% confidence). Please check and adjust.
+              The time for {dateText(row)} may be incorrect ({pct}% confidence). Please check and adjust.
             </p>
           </div>
         </div>
@@ -738,27 +861,21 @@ function ReviewSheet({
   );
 }
 
-function ReviewRow({ a, editing, focused, onFocusRow, onChange }: { a: Analysed; editing: boolean; focused: boolean; onFocusRow: () => void; onChange: (p: (r: RotaRow) => RotaRow) => void }) {
-  const { row, status, issues } = a;
+function ReviewItem({ row, editing, focused, onFocusRow, handlers }: { row: ReviewRow; editing: boolean; focused: boolean; onFocusRow: () => void; handlers: RowHandlers }) {
+  const { status, issues } = row;
   const def = shiftDef(row.code.value);
   const check = row.include && issues.length === 0 && [row.code, row.start, row.end, row.breakMinutes].some((f) => f.confidence === 'medium');
   const tone = !row.include ? 'excluded' : issues.length ? 'issue' : check ? 'warn' : 'ok';
   const showFields = row.include && (editing || issues.some((i) => !i.startsWith('Not on the new rota')) || row.code.confidence !== 'high');
   const notes = [row.code, row.start, row.end, row.breakMinutes].filter((f) => f.note && f.confidence !== 'high');
-  const dateText = formatShortDate(row.date).replace(',', '');
+  const when = dateText(row);
   const changedFrom = status === 'changed' ? ' (replaces what’s in your calendar)' : '';
   return (
     <li className={`rv-row ${tone} ${focused ? 'focus' : ''}`} onClick={onFocusRow} onFocus={onFocusRow}>
       <div className="rv-main">
-        <input
-          type="checkbox"
-          className="rv-check"
-          checked={row.include}
-          aria-label={`Include ${dateText}`}
-          onChange={() => onChange((r) => ({ ...r, include: !r.include }))}
-        />
+        <input type="checkbox" className="rv-check" checked={row.include} aria-label={`Include ${when}`} onChange={() => handlers.toggle(row.id)} />
         <div className="rv-date">
-          <strong>{dateText}</strong>
+          <strong>{when}</strong>
           <span className="rv-status">
             {STATUS_TEXT[status]}
             <span className="sr-only">{changedFrom}</span>
@@ -779,29 +896,29 @@ function ReviewRow({ a, editing, focused, onFocusRow, onChange }: { a: Analysed;
         <div className="rv-fields">
           <label>
             <span>Shift</span>
-            <CodeSelect row={row} onChange={onChange} />
+            <CodeSelect row={row} onCode={(code) => handlers.code(row.id, code)} />
           </label>
           {def?.kind === 'shift' || def === undefined ? (
             <>
               <label>
                 <span>Start</span>
-                <TimeInput label="Start" field="start" row={row} onChange={onChange} />
+                <TimeInput label="Start" field="start" row={row} onCommit={(t) => handlers.time(row, 'start', t)} />
               </label>
               <label>
                 <span>End</span>
-                <TimeInput label="End" field="end" row={row} onChange={onChange} />
+                <TimeInput label="End" field="end" row={row} onCommit={(t) => handlers.time(row, 'end', t)} />
               </label>
             </>
           ) : null}
         </div>
       ) : null}
       {row.include && status === 'cancelled' ? (
-        <div className="rv-decision" role="group" aria-label={`Existing shift on ${dateText}`}>
+        <div className="rv-decision" role="group" aria-label={`Existing shift on ${when}`}>
           <span>Your calendar has a shift this day. Keep it or remove it?</span>
-          <button type="button" aria-pressed={row.decision === 'keep'} onClick={() => onChange((r) => ({ ...r, decision: 'keep' }))}>
+          <button type="button" aria-pressed={row.decision === 'keep'} onClick={() => handlers.decide(row.id, 'keep')}>
             Keep
           </button>
-          <button type="button" aria-pressed={row.decision === 'remove'} onClick={() => onChange((r) => ({ ...r, decision: 'remove' }))}>
+          <button type="button" aria-pressed={row.decision === 'remove'} onClick={() => handlers.decide(row.id, 'remove')}>
             Remove
           </button>
         </div>

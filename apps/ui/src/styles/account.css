@@ -1,0 +1,191 @@
+/* ---------- Account flow: sign in, create account, household, invite ----------
+   Same language as the approved welcome screen (gradient canvas, app icon, display
+   title) with the app's cards, fields and cyan primary buttons. */
+.app.acct {
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+/* The decorative arcs belong to the phone welcome; on wide windows they would cross the title bar. */
+.app.acct[data-layout='desktop']::before,
+.app.acct[data-layout='desktop']::after {
+  display: none;
+}
+.app.acct .titlebar {
+  position: relative;
+  z-index: 2;
+}
+.acct-body {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: calc(env(safe-area-inset-top, 0px) + 3.5rem) 1.25rem 2.5rem;
+  text-align: center;
+}
+.acct-back {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: -2rem 0 1rem;
+  padding: 0.5rem 0.25rem;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 1.0625rem;
+  font-weight: 650;
+}
+.acct-back svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+.acct-icon {
+  width: 4.25rem;
+  height: 4.25rem;
+  filter: drop-shadow(0 8px 24px rgba(25, 200, 234, 0.35));
+}
+.acct-brand {
+  margin-top: 0.5rem;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.acct-title {
+  margin-top: 1.25rem;
+  font-family: var(--font-display);
+  font-size: 2rem;
+  font-weight: 800;
+  line-height: 1.15;
+}
+.acct-title:focus {
+  outline: none;
+}
+.acct-sub {
+  margin-top: 0.6rem;
+  max-width: 30rem;
+  color: var(--muted);
+  font-size: 1.0625rem;
+}
+.acct-panel {
+  width: 100%;
+  max-width: 30rem;
+  margin-top: 1.75rem;
+  display: grid;
+  gap: 1rem;
+  text-align: left;
+}
+.acct-card {
+  display: grid;
+  gap: 1rem;
+  padding: 1.25rem;
+  border-radius: 16px;
+}
+.acct-card-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--font-display);
+  font-size: 1.125rem;
+  font-weight: 750;
+}
+.acct-card-title svg,
+.acct-demo-title svg {
+  width: 1.2rem;
+  height: 1.2rem;
+  color: var(--accent-text);
+}
+.acct-actions {
+  display: grid;
+  gap: 0.75rem;
+}
+.acct .btn-lg {
+  border-radius: 999px;
+}
+.acct-alert {
+  margin: 0;
+}
+.acct-switch {
+  text-align: center;
+  color: var(--muted);
+}
+.acct-switch .link-btn {
+  display: inline;
+  font-size: inherit;
+}
+.acct-demo-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 700;
+}
+.acct-demo code,
+.acct-code {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+.acct-demo-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.acct-demo-buttons .btn {
+  flex: 1 1 10rem;
+}
+.acct-code {
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius);
+  background: var(--sunken);
+  border: 1px solid var(--border-strong);
+  font-size: 1.375rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-align: center;
+  word-break: break-all;
+  user-select: all;
+}
+.acct-code-input {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+.acct-signout {
+  justify-self: center;
+}
+.segmented.acct-choice {
+  display: flex;
+  width: 100%;
+}
+.segmented.acct-choice button {
+  flex: 1 1 0;
+  padding: 0 0.5rem;
+}
+
+/* ---------- Changes the server refused (SyncState.rejected) ---------- */
+.rejected-list {
+  list-style: none;
+  display: grid;
+  gap: 0.75rem;
+}
+.rejected-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--sunken);
+}
+.rejected-item p {
+  margin-top: 0.2rem;
+  color: var(--muted);
+}
+
+/* ---------- Settings: account ---------- */
+.set-account-name {
+  font-weight: 650;
+}

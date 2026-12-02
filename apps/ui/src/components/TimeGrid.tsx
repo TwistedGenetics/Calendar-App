@@ -13,7 +13,7 @@ import {
 } from '../domain/dates';
 import { segmentsForDay, type Segment } from '../domain/layout';
 import type { CalEvent, CalendarId } from '../domain/types';
-import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
+import { CALENDAR_ORDER } from '../data/demo';
 import { compactTimeRange, eventLabel } from '../model/labels';
 import { accessFor, accessLabel } from '../domain/permissions';
 import { calVars, eventAriaLabel, OwnerDot } from './ui';
@@ -266,7 +266,7 @@ function TimedEvent({ seg, z }: { seg: Segment; z: number }) {
     zIndex: z,
   } as CSSProperties;
   const short = minutes < 50;
-  const label = eventLabel(e, cal, MEMBERS);
+  const label = eventLabel(e, cal, state.household.members);
   // Family events read "Cinema" here (the column already says which day); work events keep the owner's name.
   const title = cal.kind === 'family' ? e.title : label.line1;
   return (
@@ -274,7 +274,7 @@ function TimedEvent({ seg, z }: { seg: Segment; z: number }) {
       type="button"
       className={`tg-event ${short ? 'short' : ''}`}
       style={style}
-      aria-label={eventAriaLabel(e, cal)}
+      aria-label={eventAriaLabel(e, cal, state.household.members)}
       onClick={(ev) => {
         ev.stopPropagation();
         dispatch({ type: 'openDialog', dialog: { kind: 'event', id: e.id } });

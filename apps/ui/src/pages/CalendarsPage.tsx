@@ -1,10 +1,11 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { LuCalendar, LuCheck, LuEye, LuLock, LuPalette, LuRotateCcw, LuShieldCheck, LuUserX, LuUsers } from 'react-icons/lu';
+import { LuCalendar, LuCheck, LuDownload, LuEye, LuLock, LuPalette, LuRotateCcw, LuShieldCheck, LuUserX, LuUsers } from 'react-icons/lu';
+import { calendarIcs, downloadText, icsAvailable } from '../services/calendarExport';
 import { useStore } from '../state/store';
 import type { CalendarDef, UserId } from '../domain/types';
 import { accessFor, accessLabel, canManageCalendar } from '../domain/permissions';
 import { calendarPalette, contrastRatio, isValidHex, onColour } from '../domain/colour';
-import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
+import { CALENDAR_ORDER } from '../data/demo';
 import { CALENDAR_SWATCHES, THEMES } from '../theme/tokens';
 import { calVars, OwnerDot, Switch } from '../components/ui';
 import { useResolvedTheme } from '../theme/useTheme';
@@ -40,7 +41,7 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
   const me = state.currentUser;
   const myAccess = accessFor(cal, me);
   const canManage = canManageCalendar(cal, me);
-  const owner = cal.ownerId ? MEMBERS[cal.ownerId] : null;
+  const owner = cal.ownerId ? state.household.members[cal.ownerId] : null;
   const [hex, setHex] = useState(cal.colour);
   const [name, setName] = useState(cal.name);
   useEffect(() => setHex(cal.colour), [cal.colour]);
@@ -79,10 +80,10 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
           return (
             <div key={u} className="access-row">
               <span className="avatar" style={calVars(u === 'jamie' ? 'jamie-work' : 'sam-work')} aria-hidden="true">
-                {MEMBERS[u].initials}
+                {state.household.members[u].initials}
               </span>
               <span className="who">
-                {MEMBERS[u].name}
+                {state.household.members[u].name}
                 {u === me ? ' (you)' : ''}
               </span>
               <span className="muted" style={{ fontSize: '0.9375rem' }}>
@@ -196,6 +197,23 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
           {pass ? ' (meets WCAG AA).' : '. Below AA 4.5:1, choose another shade.'}
           <span className="sr-only"> Event fill {palette.fill}. Calendar name colour {palette.text}, {fgContrast.toFixed(1)}:1.</span>
         </span>
+        {icsAvailable() ? (
+          <button
+            type="button"
+            className="btn btn-sm cal-export"
+            onClick={() => {
+              const contract = state.contractCalendars.find((c) => c.id === cal.contractId);
+              const r = contract ? calendarIcs(contract, Object.values(state.records), state.now) : null;
+              if (r?.ok) {
+                downloadText(r.value.fileName, r.value.text);
+                dispatch({ type: 'toast', message: `Exported ${cal.name} as ${r.value.fileName}` });
+              } else dispatch({ type: 'toast', message: r && !r.ok ? r.error.message : 'The calendar couldn’t be exported.', tone: 'error' });
+            }}
+          >
+            <LuDownload aria-hidden="true" />
+            Export calendar (.ics)
+          </button>
+        ) : null}
       </div>
     </section>
   );
@@ -216,14 +234,14 @@ function HouseholdCard() {
         {(['jamie', 'sam'] as UserId[]).map((u) => (
           <div key={u} className="access-row">
             <span className="avatar" style={calVars(u === 'jamie' ? 'jamie-work' : 'sam-work')} aria-hidden="true">
-              {MEMBERS[u].initials}
+              {state.household.members[u].initials}
             </span>
             <span className="who">
-              {MEMBERS[u].name}
+              {state.household.members[u].name}
               {u === state.currentUser ? ' (you)' : ''}
             </span>
             <span className="muted" style={{ fontSize: '0.9375rem' }}>
-              Owns {MEMBERS[u].name} Work · edits Family
+              Owns {state.household.members[u].name} Work · edits Family
             </span>
           </div>
         ))}

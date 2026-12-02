@@ -16,6 +16,7 @@ import { RotaPage } from './pages/RotaPage';
 import { CalendarsPage } from './pages/CalendarsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AvailabilityPage } from './pages/AvailabilityPage';
+import { AccountFlow, accountFlowVisible } from './pages/AccountPage';
 
 function useShortcuts(enabled: boolean) {
   const { state, dispatch } = useStore();
@@ -69,7 +70,31 @@ function CalendarBody() {
   }
 }
 
-function DesktopShell({ showRail, frame }: { showRail: boolean; frame: 'preview' | 'electron' | null }) {
+type Frame = 'preview' | 'electron' | null;
+
+/** macOS window chrome (Electron, or ?frame=mac to preview it in a browser). */
+function TitleBar({ frame }: { frame: Exclude<Frame, null> }) {
+  return (
+    <div className="titlebar">
+      <div className="traffic" aria-hidden="true">
+        {frame === 'preview' ? (
+          <>
+            <span />
+            <span />
+            <span />
+          </>
+        ) : null}
+      </div>
+      <div className="titlebar-title">
+        <AppIcon className="titlebar-icon" />
+        SYNC LIFE
+      </div>
+      <div className="titlebar-right" />
+    </div>
+  );
+}
+
+function DesktopShell({ showRail, frame }: { showRail: boolean; frame: Frame }) {
   const { state } = useStore();
   const rail = showRail && state.route === 'calendar';
   return (
@@ -77,24 +102,7 @@ function DesktopShell({ showRail, frame }: { showRail: boolean; frame: 'preview'
       <a className="sr-only" href="#main">
         Skip to main content
       </a>
-      {frame ? (
-        <div className="titlebar">
-          <div className="traffic" aria-hidden="true">
-            {frame === 'preview' ? (
-              <>
-                <span />
-                <span />
-                <span />
-              </>
-            ) : null}
-          </div>
-          <div className="titlebar-title">
-            <AppIcon className="titlebar-icon" />
-            SYNC LIFE
-          </div>
-          <div className="titlebar-right" />
-        </div>
-      ) : null}
+      {frame ? <TitleBar frame={frame} /> : null}
       <div className={`shell ${rail ? 'with-rail' : ''} ${state.route === 'calendar' ? '' : 'no-head'}`}>
         <Sidebar />
         {/* The header spans the calendar and the right rail, as in the mockup. */}
@@ -143,16 +151,25 @@ function ToastHost() {
 
 export function App() {
   useApplyTheme();
+  const { state } = useStore();
   const mobile = useMediaQuery('(max-width: 759px)');
   const wide = useMediaQuery('(min-width: 1180px)');
-  const frame = useMemo<'preview' | 'electron' | null>(() => {
+  const frame = useMemo<Frame>(() => {
     if (/Electron/i.test(navigator.userAgent)) return 'electron';
     return new URLSearchParams(location.search).get('frame') === 'mac' ? 'preview' : null;
   }, []);
-  useShortcuts(!mobile);
+  // Without a paired household (or when sign-in was opened on purpose) the account flow replaces the calendar.
+  const account = state.account.status !== 'unknown' && accountFlowVisible(state) && (!mobile || state.welcomed);
+  useShortcuts(!mobile && !account);
   return (
     <>
-      {mobile ? <MobileShell /> : <DesktopShell showRail={wide} frame={frame} />}
+      {account ? (
+        <AccountFlow titlebar={!mobile && frame ? <TitleBar frame={frame} /> : null} mobile={mobile} />
+      ) : mobile ? (
+        <MobileShell />
+      ) : (
+        <DesktopShell showRail={wide} frame={frame} />
+      )}
       <EventDialogHost />
       <ToastHost />
     </>

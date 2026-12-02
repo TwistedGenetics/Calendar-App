@@ -3,11 +3,12 @@ import { useStore } from '../state/store';
 import { useMediaQuery } from '../components/ui';
 import { calendarPalette } from '../domain/colour';
 import { THEMES, type ThemeName } from './tokens';
+import { resolveTheme } from './preference';
 
 export function useResolvedTheme(): ThemeName {
   const { state } = useStore();
   const systemDark = useMediaQuery('(prefers-color-scheme: dark)');
-  return state.theme === 'system' ? (systemDark ? 'dark' : 'light') : state.theme;
+  return resolveTheme(state.theme, systemDark);
 }
 
 /**

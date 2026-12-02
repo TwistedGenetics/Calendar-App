@@ -21,7 +21,7 @@ import {
 import { useStore, useVisibleEvents } from '../state/store';
 import type { CalendarId, Route } from '../domain/types';
 import { dateKey, formatFullDate, formatShortDate, isSameDay, isSameMonth, monthGrid, startOfDay } from '../domain/dates';
-import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
+import { CALENDAR_ORDER } from '../data/demo';
 import { AppIcon, CalCheckbox, calVars } from './ui';
 import { periodTitle } from './Toolbar';
 import { SyncStatus } from './SyncStatus';
@@ -79,10 +79,9 @@ export function MobileShell() {
   );
 }
 
-/** First launch (mockup screen 1). Get Started opens the synthetic demo. */
+/** First launch (mockup screen 1). Get Started opens the demo; the link opens sign-in. */
 function Welcome() {
   const { dispatch } = useStore();
-  const [accounts, setAccounts] = useState(false);
   return (
     <div className="app welcome" data-layout="mobile" aria-busy="false">
       <main className="welcome-body" id="main">
@@ -112,14 +111,9 @@ function Welcome() {
         <button type="button" className="btn btn-primary btn-lg btn-block welcome-start" onClick={() => dispatch({ type: 'welcome' })}>
           Get Started
         </button>
-        <button type="button" className="welcome-link" aria-expanded={accounts} onClick={() => setAccounts((v) => !v)}>
+        <button type="button" className="welcome-link" onClick={() => dispatch({ type: 'showAuth', screen: 'choose' })}>
           Sign in or Create Account
         </button>
-        {accounts ? (
-          <p className="welcome-note" role="status">
-            Accounts, partner invites and sync arrive in Phase 3. This prototype has no sign-in: Get Started opens a synthetic demo household (Jamie &amp; Sam) on this device only.
-          </p>
-        ) : null}
       </main>
     </div>
   );
@@ -164,7 +158,11 @@ function MenuSheet({ onClose }: { onClose: () => void }) {
           ))}
         </nav>
         <p className="m-menu-who">
-          Viewing as {MEMBERS[state.currentUser].name} (demo). Switch in Settings › Prototype.
+          {state.account.demoHousehold ? (
+            <>Viewing as {state.household.members[state.currentUser].name} (demo). Switch in Settings › Prototype.</>
+          ) : (
+            <>Signed in as {state.account.info?.displayName ?? state.household.members[state.currentUser].name}.</>
+          )}
         </p>
       </div>
     </div>
@@ -317,7 +315,7 @@ function MobileCalendarList() {
     <ul className="m-cal-list" aria-label="Calendars">
       {CALENDAR_ORDER.map((id) => {
         const cal = state.calendars[id];
-        const whose = cal.kind === 'family' ? 'shared' : cal.ownerId === state.currentUser ? 'mine' : `${MEMBERS[cal.ownerId!].name}’s`;
+        const whose = cal.kind === 'family' ? 'shared' : cal.ownerId === state.currentUser ? 'mine' : `${state.household.members[cal.ownerId!].name}’s`;
         return (
           <li key={id} className="m-cal-row" style={calVars(id)}>
             <label className="m-cal-toggle">

@@ -2,9 +2,8 @@ import { useState, type CSSProperties } from 'react';
 import { LuChevronLeft, LuChevronRight, LuCircleHelp, LuHeart, LuInfo, LuSettings2 } from 'react-icons/lu';
 import { useStore } from '../state/store';
 import { addDays, atTime, dateKey, formatDayMonth, formatDuration, formatShortDate, formatTime, formatWeekdayShort, isSameDay, minutesToHHMM, startOfDay } from '../domain/dates';
-import { upcomingWindows, type DayAvailability, type FreeWindow } from '../domain/together';
-import { MEMBERS } from '../data/demo';
-import { useTogether, planTogetherDraft } from '../components/together';
+import type { DayAvailability, FreeWindow } from '../domain/together';
+import { useBestWindows, useTogether, planTogetherDraft } from '../components/together';
 import { SuggestedTogether } from '../components/Availability';
 import { calVars } from '../components/ui';
 
@@ -41,11 +40,7 @@ export function TogetherPage({ compact }: { compact?: boolean }) {
   const [offset, setOffset] = useState(0);
   const from = addDays(startOfDay(state.now), offset);
   const range = useTogether(SPAN, from);
-  const windows = upcomingWindows(range, state.now, 20)
-    .slice()
-    .sort((a, b) => b.minutes - a.minutes || a.start.getTime() - b.start.getTime())
-    .slice(0, 3)
-    .sort((a, b) => a.start.getTime() - b.start.getTime());
+  const windows = useBestWindows(SPAN, from, 3);
   const t = state.together;
   const unknown = range.filter((d) => d.status === 'unknown');
 
@@ -135,7 +130,7 @@ export function TogetherPage({ compact }: { compact?: boolean }) {
               <div className="notice warn" role="note">
                 <LuCircleHelp aria-hidden="true" />
                 <span>
-                  <strong>{[...new Set(unknown.flatMap((d) => d.unknownFor))].map((u) => MEMBERS[u].name).join(' & ')}’s rota isn’t known</strong> from{' '}
+                  <strong>{[...new Set(unknown.flatMap((d) => d.unknownFor))].map((u) => state.household.members[u].name).join(' & ')}’s rota isn’t known</strong> from{' '}
                   {formatShortDate(unknown[0]!.day)}. Missing rota coverage counts as unknown, never as free. Scan the next rota to fill the gap.
                 </span>
               </div>
@@ -190,7 +185,7 @@ function Timeline({ range, compact }: { range: DayAvailability[]; compact?: bool
             </div>
             <div className="tl-track" role="cell" aria-label={describeDay(d)}>
               {d.status === 'unknown' ? (
-                <div className="tl-unknown">Unknown: {d.unknownFor.map((u) => MEMBERS[u].name).join(' & ')}’s rota not published</div>
+                <div className="tl-unknown">Unknown: {d.unknownFor.map((u) => state.household.members[u].name).join(' & ')}’s rota not published</div>
               ) : (
                 <>
                   {d.windows.map((w, i) => (

@@ -5,8 +5,9 @@ import { parseCalendarEvent } from '@synclife/contracts';
 import { CALENDARS, IDS, MEMBERS } from '@synclife/contracts/fixtures';
 import { accessFor, canWriteEvents } from '../../src/domain/permissions';
 import { DEFAULT_CALENDARS, demoCoverage } from '../../src/data/demo';
-import { buildSeedEvents, createDemoWorld } from '../../src/data/seed';
-import { MockServer } from '../../src/adapters/mockRepository';
+import { buildSeedEvents } from '../../src/data/seed';
+import { createFixtureSeed, createMemoryBackend } from '@synclife/sync';
+import { HOUSEHOLD } from '@synclife/contracts/fixtures';
 import { segmentsForDay } from '../../src/domain/layout';
 import { addDays, parseDateKey } from '../../src/domain/dates';
 import { demoHouseholdIndex } from '../../src/model/household';
@@ -41,9 +42,10 @@ test('synthetic data is well-formed contract data', () => {
   }
   const until = addDays(parseDateKey(demoCoverage(NOW).sam!)!, 1);
   assert.ok(events.filter((e) => e.calendarId === 'sam-work' && e.type === 'shift').every((e) => e.start <= until));
-  const world = createDemoWorld(NOW);
-  assert.equal(world.events.length, seed.length);
-  assert.doesNotThrow(() => new MockServer(world), 'the mock repository accepts the demo world');
+  const backendSeed = createFixtureSeed();
+  backendSeed.events = [...backendSeed.events.filter((e) => e.householdId !== HOUSEHOLD.id), ...seed];
+  const backend = createMemoryBackend({ seed: backendSeed });
+  assert.equal(backend.inspect.eventCount(HOUSEHOLD.id), seed.length, 'the sync backend accepts every demo event');
 });
 
 test('overlapping events get separate layout columns; overnight events are clipped per day', () => {

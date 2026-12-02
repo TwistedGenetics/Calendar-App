@@ -1,7 +1,6 @@
 import type { CalEvent } from '../domain/types';
 import { useStore } from '../state/store';
 import { eventLabel } from '../model/labels';
-import { MEMBERS } from '../data/demo';
 import { calVars, eventAriaLabel } from './ui';
 
 /**
@@ -12,7 +11,7 @@ import { calVars, eventAriaLabel } from './ui';
 export function EventPill({ event, compact, continues, continued }: { event: CalEvent; compact?: boolean; continues?: boolean; continued?: boolean }) {
   const { state, dispatch } = useStore();
   const cal = state.calendars[event.calendarId];
-  const label = eventLabel(event, cal, MEMBERS);
+  const label = eventLabel(event, cal, state.household.members);
   const two = !compact && label.line2 !== null;
   const cls = ['pill', two ? 'two-line' : '', continues ? 'continues' : '', continued ? 'continued' : ''].join(' ');
   return (
@@ -20,7 +19,7 @@ export function EventPill({ event, compact, continues, continued }: { event: Cal
       type="button"
       className={cls}
       style={calVars(event.calendarId)}
-      aria-label={eventAriaLabel(event, cal)}
+      aria-label={eventAriaLabel(event, cal, state.household.members)}
       onClick={(ev) => {
         ev.stopPropagation();
         dispatch({ type: 'openDialog', dialog: { kind: 'event', id: event.id } });

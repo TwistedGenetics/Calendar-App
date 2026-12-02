@@ -10,13 +10,14 @@ import {
   LuPalette,
   LuShieldCheck,
   LuSun,
+  LuUserRound,
 } from 'react-icons/lu';
 import { useStore } from '../state/store';
 import type { TextSize, ThemePref, UserId, ViewMode } from '../domain/types';
 import { minutesToHHMM, parseHHMM } from '../domain/dates';
 import { Segmented, Switch } from '../components/ui';
 import { VIEW_OPTIONS } from '../components/Toolbar';
-import { MEMBERS } from '../data/demo';
+import { THEME_LABEL } from '../theme/preference';
 
 function Row({ label, desc, children, htmlFor }: { label: string; desc?: ReactNode; children: ReactNode; htmlFor?: string }) {
   return (
@@ -80,15 +81,16 @@ export function SettingsPage({ mobile }: { mobile?: boolean }) {
       <div className="page-pad">
         <div className="settings">
           <Group title="Appearance" icon={<LuPalette aria-hidden="true" />}>
-            <Row label="Theme" desc="Follow your system, or choose light or dark.">
+            <Row label="Theme" desc="Follow your system, or choose Day or Night.">
               <Segmented<ThemePref>
                 label="Theme"
+                className="theme-choice"
                 value={state.theme}
                 onChange={(theme) => dispatch({ type: 'setTheme', theme })}
                 options={[
-                  { value: 'system', label: mobile ? 'Auto' : 'System', icon: <LuMonitor aria-hidden="true" /> },
-                  { value: 'light', label: 'Light', icon: <LuSun aria-hidden="true" /> },
-                  { value: 'dark', label: 'Dark', icon: <LuMoon aria-hidden="true" /> },
+                  { value: 'system', label: THEME_LABEL.system, icon: <LuMonitor aria-hidden="true" /> },
+                  { value: 'day', label: THEME_LABEL.day, icon: <LuSun aria-hidden="true" /> },
+                  { value: 'night', label: THEME_LABEL.night, icon: <LuMoon aria-hidden="true" /> },
                 ]}
               />
             </Row>
@@ -194,6 +196,8 @@ export function SettingsPage({ mobile }: { mobile?: boolean }) {
             </Row>
           </Group>
 
+          <AccountGroup />
+
           {!mobile ? (
             <Group title="Keyboard shortcuts" icon={<LuKeyboard aria-hidden="true" />}>
               <Row label="Today · Next · Previous">
@@ -220,18 +224,21 @@ export function SettingsPage({ mobile }: { mobile?: boolean }) {
             </Group>
           ) : null}
 
+          {state.connection.mode === 'demo' ? (
           <Group title="Prototype" icon={<LuFlaskConical aria-hidden="true" />}>
+            {state.account.demoHousehold ? (
             <Row label="Viewing as" desc="Switch to see how permissions look for each partner.">
               <Segmented<UserId>
                 label="Viewing as"
                 value={state.currentUser}
-                onChange={(user) => dispatch({ type: 'setUser', user })}
+                onChange={(user) => void commands.viewAs(user)}
                 options={[
                   { value: 'jamie', label: 'Jamie' },
                   { value: 'sam', label: 'Sam' },
                 ]}
               />
             </Row>
+            ) : null}
             <Row label="Simulate offline" desc="Changes you make queue on this device and sync, in order, when you switch this off. Rota imports need a connection.">
               <Switch
                 checked={state.sync.status === 'offline'}
@@ -239,25 +246,71 @@ export function SettingsPage({ mobile }: { mobile?: boolean }) {
                 label="Simulate offline"
               />
             </Row>
+            {state.account.demoHousehold ? (
             <Row
               label="Simulate a conflict"
-              desc={`${MEMBERS[state.currentUser === 'jamie' ? 'sam' : 'jamie'].name} changes an upcoming family event on another device just before you save an edit to it. You choose which version to keep.`}
+              desc={`${state.household.members[state.currentUser === 'jamie' ? 'sam' : 'jamie'].name} changes an upcoming family event on another device just before you save an edit to it. You choose which version to keep.`}
             >
               <button type="button" className="btn btn-sm" onClick={() => void commands.simulateConflict()} disabled={state.sync.status === 'offline'}>
                 Simulate conflict
               </button>
             </Row>
-            <Row label="Reset demo" desc="Restores the synthetic events and default preferences.">
+            ) : null}
+            <Row label="Reset demo" desc="Restores the synthetic household, signs in as Jamie and restores default preferences. Demo accounts you created are removed.">
               <button type="button" className="btn btn-sm" onClick={() => void commands.resetDemo()}>
                 Reset
               </button>
             </Row>
-            <Row label="About" desc="SYNC LIFE visual prototype on shared contract v0.1 with an in-memory mock repository. Synthetic data only: no account, server, database, OCR or paid service.">
-              <span className="badge">v0.1.0</span>
+            <Row label="About" desc="Demo mode runs the real SYNC LIFE sync engine on this device (shared contract v0.2) with a synthetic household. Nothing leaves this device; no server, cloud OCR or paid service.">
+              <span className="badge">v0.2.0</span>
             </Row>
           </Group>
+          ) : null}
         </div>
       </div>
     </div>
+  );
+}
+
+/** Account, household and connection (contract AuthAdapter / PairingAdapter through the controller). */
+function AccountGroup() {
+  const { state, dispatch, commands } = useStore();
+  const info = state.account.info;
+  const [busy, setBusy] = useState(false);
+  const pending = state.sync.pendingOperations;
+  return (
+    <Group title="Account and household" icon={<LuUserRound aria-hidden="true" />}>
+      <Row label="Signed in as" desc={info ? (info.partnerName ? `Household with ${info.partnerName}.` : 'Waiting for your partner to join.') : 'Not signed in.'}>
+        <span className="set-account-name">{info?.displayName ?? '–'}</span>
+      </Row>
+      <Row label="Connection" desc={state.connection.mode === 'demo' ? 'Runs on this device with synthetic data.' : 'Your household server. Sign-in details are kept in this device’s secure storage.'}>
+        <span className="badge">{state.connection.label}</span>
+        <button type="button" className="btn btn-sm" onClick={() => dispatch({ type: 'showAuth', screen: 'choose' })}>
+          Change
+        </button>
+      </Row>
+      <Row
+        label="Sign out"
+        desc={
+          pending
+            ? `${pending} change${pending === 1 ? ' hasn’t' : 's haven’t'} synced yet and will be removed from this device if you sign out now.`
+            : 'Removes your calendars and any waiting changes from this device.'
+        }
+      >
+        <button
+          type="button"
+          className="btn btn-sm"
+          aria-busy={busy}
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            await commands.signOut();
+            setBusy(false);
+          }}
+        >
+          Sign out
+        </button>
+      </Row>
+    </Group>
   );
 }

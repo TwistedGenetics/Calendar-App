@@ -1,0 +1,67 @@
+// Rota import services for the UI: the real @synclife/rota-import adapter, the
+// signed-in user's template, and the on-device OCR engine when the runtime has one.
+//
+// INTEGRATION SEAM (lead / Stream E): native text recognition (Vision on Apple
+// platforms, ML Kit on Android) reaches the UI as an `OcrEngine` from
+// @synclife/rota-import. Register it at start-up with `registerOcrEngine(engine)`
+// (for example from the mobile or desktop entry file), or expose it on the
+// PlatformServices object as `ocrEngine`; the UI picks it up automatically. Without
+// one, photos are refused with an explanation and the sample rota still runs the
+// real pipeline from a synthetic OCR document.
+import type { PlatformServices, RotaTemplate, UserId } from '@synclife/contracts';
+import { createRotaAdapter, sha256Hex, type OcrEngine, type RotaImportAdapter } from '@synclife/rota-import';
+import { SHIFT_TEMPLATE } from '../data/demo';
+import { minutesToTime } from '../domain/zoned';
+
+let registered: OcrEngine | null = null;
+
+export function registerOcrEngine(engine: OcrEngine | null): void {
+  registered = engine;
+}
+
+function isOcrEngine(x: unknown): x is OcrEngine {
+  return typeof x === 'object' && x !== null && typeof (x as OcrEngine).recognize === 'function' && typeof (x as OcrEngine).name === 'string';
+}
+
+/** The runtime's OCR engine: registered explicitly, or offered by the platform services. */
+export function findOcrEngine(platform?: PlatformServices): OcrEngine | null {
+  if (registered) return registered;
+  const candidate = (platform as unknown as Record<string, unknown> | undefined)?.ocrEngine;
+  return isOcrEngine(candidate) ? candidate : null;
+}
+
+export function createUiRotaAdapter(platform?: PlatformServices): { adapter: RotaImportAdapter; engine: OcrEngine | null } {
+  const engine = findOcrEngine(platform);
+  return { adapter: createRotaAdapter(engine ? { ocrEngine: engine } : {}), engine };
+}
+
+/** Stable UUID-shaped template ID per user (the template belongs to the user, not the device). */
+function templateId(userId: UserId): string {
+  const h = sha256Hex(`synclife-ui-template:${userId}`);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/**
+ * The user's rota template: the demo employer's codes (Day / Late / Night / OFF / AL)
+ * and how their name appears on rotas. User-editable templates are a later phase.
+ */
+export function templateFor(userId: UserId, displayName: string, zone: string): RotaTemplate {
+  const first = displayName.trim().split(/\s+/)[0] ?? displayName;
+  const aliases = [...new Set([displayName.trim(), `${first} R.`].filter(Boolean))];
+  return {
+    id: templateId(userId),
+    ownerId: userId,
+    name: SHIFT_TEMPLATE.name,
+    personAliases: aliases,
+    zone,
+    shared: false,
+    codes: SHIFT_TEMPLATE.codes.map((c) => ({
+      code: c.code,
+      label: c.title,
+      kind: c.kind,
+      ...(c.start !== null ? { start: minutesToTime(c.start) } : {}),
+      ...(c.end !== null ? { end: minutesToTime(c.end) } : {}),
+      ...(c.kind === 'shift' ? { breakMinutes: c.breakMinutes } : {}),
+    })),
+  };
+}

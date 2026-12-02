@@ -1,21 +1,26 @@
-// UI state. Calendar data comes ONLY from the RepositoryAdapter (contract v0.1):
-// the store keeps the adapter's contract records and derives the view models the
-// components render (src/model/mapping.ts). Every write goes through the
-// controller's commands (state/controller.ts) with an operation ID and expected
-// revision. A small set of viewer preferences is kept in localStorage (wrapped in
-// try/catch). No network: the adapter is the in-memory mock until integration.
+// UI state. Calendar data comes ONLY from the repository of the signed-in household
+// (contract RepositoryAdapterV2 through services/connection.ts): the store keeps the
+// adapter's contract records and derives the view models the components render
+// (src/model/mapping.ts). Every write goes through the controller's commands
+// (state/controller.ts) with an operation ID and expected revision. Accounts and
+// pairing go through the contract AuthAdapter / PairingAdapter. A small set of
+// viewer preferences is kept in localStorage (wrapped in try/catch); tokens never are.
 import { createContext, useContext, useEffect, useMemo, useReducer, useRef, type Dispatch, type ReactNode } from 'react';
-import type { Calendar, CalendarEvent, ConflictRecord, LocalDate, Session, SyncState, WriteBatch } from '@synclife/contracts';
-import { addDays, addMonths, startOfDay } from '../domain/dates';
+import type { AccountInfo, Calendar, CalendarEvent, ConflictRecord, ImportReceipt, LocalDate, PlatformServices, Session, SyncState } from '@synclife/contracts';
+import { createDefaultPlatform } from '@synclife/platform';
+import { addDays, addMonths, dateKey, startOfDay } from '../domain/dates';
 import type { CalEvent, CalendarDef, CalendarId, Route, TextSize, ThemePref, TogetherSettings, UserId, ViewMode } from '../domain/types';
 import type { Coverage } from '../domain/together';
-import type { ImportPlan } from '../domain/rota';
+import type { ImportCounts } from '../domain/rota';
+import type { RotaImportAdapter } from '@synclife/rota-import';
 import { DEFAULT_CALENDARS, DEFAULT_TOGETHER, DEMO_USER_IDS, demoCoverage } from '../data/demo';
 import { buildHouseholdIndex, demoHouseholdIndex, type HouseholdIndex } from '../model/household';
 import { toViewCalendar, toViewEvents } from '../model/mapping';
 import { eventLabel } from '../model/labels';
 import { engine } from '../services/engine';
 import { createController, type Commands } from './controller';
+import { readThemePref, writeThemePref } from '../theme/preference';
+import { DEMO_LABEL, type AccountStatus, type ConnectionConfig, type ConnectionMode } from '../services/connection';
 
 export interface PrivacySettings {
   deleteRotaImages: boolean;
@@ -45,17 +50,19 @@ export type Dialog =
   | { kind: 'editor'; draft: EditorDraft }
   /** `base`: the version the local change was made against, when known (shows who changed what). */
   | { kind: 'conflict'; conflict: ConflictRecord; base?: CalendarEvent }
+  /** Changes the server refused (SyncState.rejected). */
+  | { kind: 'rejected' }
   | null;
 
 export interface ImportBatch {
-  /** WriteBatch id of the applied import. */
+  /** WriteBatch id of the applied import (the DraftBatch's batchId). */
   id: string;
   calendarId: CalendarId;
-  counts: ImportPlan['counts'];
+  counts: ImportCounts;
   /** Number of new events the import created. */
   addedCount: number;
-  /** Revision-aware inverse operations for one-step undo. */
-  inverse: WriteBatch;
+  /** From @synclife/rota-import approve(): what was applied and its revision-aware inverse. */
+  receipt: ImportReceipt;
   at: Date;
   undone: boolean;
   previousCoverage: Coverage;
@@ -72,9 +79,32 @@ export interface Toast {
 
 const INITIAL_SYNC: SyncState = { status: 'online', pendingOperations: 0, conflicts: [] };
 
+export interface AccountView {
+  /** 'unknown' until the connection has answered for the first time. */
+  status: AccountStatus | 'unknown';
+  info: AccountInfo | null;
+  /** The household is the seeded synthetic demo household (demo samples and coverage apply). */
+  demoHousehold: boolean;
+  /** Invite code created on this device, shown once. */
+  invite: { code: string; expiresAt: string } | null;
+}
+
+export interface ConnectionView {
+  mode: ConnectionMode;
+  label: string;
+  serverUrl: string | null;
+}
+
+/** Sign-in screens opened on purpose while the account flow would not otherwise show. */
+export type AuthScreen = 'choose' | 'sign-in' | 'create-account';
+
 export interface State {
   now: Date;
+  /** Presentation slot of the signed-in member (first member of the household -> 'jamie'). */
   currentUser: UserId;
+  account: AccountView;
+  connection: ConnectionView;
+  authScreen: AuthScreen | null;
   /** True until the adapter has answered for the first time. */
   loading: boolean;
   household: HouseholdIndex;
@@ -141,13 +171,20 @@ export type Action =
   | { type: 'welcome' }
   | { type: 'setSuggestionFrom'; at: Date | null }
   | { type: 'seenNotifications' }
-  | { type: 'resetDemo' };
+  | { type: 'resetDemo' }
+  | { type: 'connection'; connection: ConnectionView }
+  | { type: 'account'; status: AccountStatus; info: AccountInfo | null; demoHousehold: boolean }
+  | { type: 'invite'; invite: { code: string; expiresAt: string } }
+  | { type: 'showAuth'; screen: AuthScreen | null }
+  /** Signed out, or no paired household yet: drop every record of the previous household. */
+  | { type: 'signedOutData' };
 
 const PREFS_KEY = 'synclife.prototype.prefs.v1';
 
 interface StoredPrefs {
   currentUser?: UserId;
-  theme?: ThemePref;
+  /** How this device reaches its household (no secrets: the token lives in secure storage). */
+  connection?: ConnectionConfig;
   textSize?: TextSize;
   defaultView?: ViewMode;
   together?: TogetherSettings;
@@ -169,7 +206,7 @@ function readPrefs(): StoredPrefs {
 function writePrefs(state: State) {
   const prefs: StoredPrefs = {
     currentUser: state.currentUser,
-    theme: state.theme,
+    connection: state.connection.mode === 'server' && state.connection.serverUrl ? { mode: 'server', serverUrl: state.connection.serverUrl } : { mode: 'demo' },
     textSize: state.textSize,
     defaultView: state.defaultView,
     together: state.together,
@@ -218,6 +255,9 @@ export function initialState(now: Date, hash = '', ignoreStored = false): State 
   return {
     now,
     currentUser,
+    account: { status: 'unknown', info: null, demoHousehold: false, invite: null },
+    connection: { mode: 'demo', label: DEMO_LABEL, serverUrl: null },
+    authScreen: null,
     loading: true,
     household: demoHouseholdIndex(DEMO_USER_IDS[currentUser]),
     records: {},
@@ -230,7 +270,7 @@ export function initialState(now: Date, hash = '', ignoreStored = false): State 
     view: fromHash.view ?? defaultView,
     cursor: startOfDay(now),
     search: '',
-    theme: prefs.theme ?? 'system',
+    theme: ignoreStored ? 'system' : readThemePref(),
     textSize: prefs.textSize ?? 'standard',
     defaultView,
     together: { ...DEFAULT_TOGETHER, ...prefs.together },
@@ -262,6 +302,25 @@ function withCalendars(state: State, incoming: Calendar[], household = state.hou
     if (view) calendars[slot] = view;
   }
   return { ...state, household, contractCalendars, calendars };
+}
+
+/**
+ * Rota coverage for a household other than the demo: a member's rota is known up to
+ * the last day of their own rota imports; with none, every day is unknown (never
+ * assumed free).
+ */
+export function coverageFromRecords(events: CalendarEvent[], household: HouseholdIndex, now: Date): Coverage {
+  const yesterday = dateKey(addDays(startOfDay(now), -1));
+  const coverage: Coverage = { jamie: yesterday, sam: yesterday };
+  for (const e of events) {
+    if (e.deletedAt || e.source?.type !== 'rota-import') continue;
+    const slot = household.calendarSlots[e.calendarId];
+    const owner = slot === 'jamie-work' ? 'jamie' : slot === 'sam-work' ? 'sam' : null;
+    if (!owner) continue;
+    const day = e.timing === 'all-day' ? e.startDate : dateKey(new Date(e.start));
+    if (day > (coverage[owner] ?? '')) coverage[owner] = day;
+  }
+  return coverage;
 }
 
 let toastSeq = 0;
@@ -318,7 +377,9 @@ export function reducer(state: State, action: Action): State {
       const household = buildHouseholdIndex(action.session, action.calendars);
       const withCals = withCalendars({ ...state, contractCalendars: [] }, action.calendars, household);
       const records = Object.fromEntries(action.events.map((e) => [e.id, e]));
-      return { ...withRecords(withCals, records), loading: false, sync: action.sync };
+      const currentUser = household.userSlots[action.session.userId] ?? state.currentUser;
+      const coverage = state.account.demoHousehold ? state.coverage : coverageFromRecords(action.events, household, state.now);
+      return { ...withRecords({ ...withCals, currentUser, coverage }, records), loading: false, sync: action.sync };
     }
     case 'loadFailed':
       return { ...state, loading: false };
@@ -371,13 +432,44 @@ export function reducer(state: State, action: Action): State {
       return { ...state, suggestionFrom: action.at };
     case 'seenNotifications':
       return { ...state, notificationsSeen: true };
+    case 'connection':
+      return { ...state, connection: action.connection };
+    case 'account': {
+      const sameAccount = state.account.info?.userId === action.info?.userId && state.account.info?.householdId === action.info?.householdId;
+      const base = sameAccount ? state : reducer(state, { type: 'signedOutData' });
+      return {
+        ...base,
+        account: { status: action.status, info: action.info, demoHousehold: action.demoHousehold, invite: sameAccount && action.status === 'waiting-for-partner' ? state.account.invite : null },
+        // Explicitly opened sign-in screens stay open while signed out; reaching a household closes them.
+        authScreen: action.status === 'signed-out' ? state.authScreen : null,
+        // Data for a newly signed-in household is still loading; without a household there is nothing to load.
+        loading: action.status === 'ready' ? (sameAccount ? state.loading : true) : false,
+        coverage: action.demoHousehold ? (state.account.demoHousehold && sameAccount ? state.coverage : demoCoverage(state.now)) : state.coverage,
+      };
+    }
+    case 'invite':
+      return { ...state, account: { ...state.account, invite: action.invite } };
+    case 'showAuth':
+      return { ...state, authScreen: action.screen, welcomed: true };
+    case 'signedOutData':
+      return {
+        ...state,
+        records: {},
+        events: [],
+        contractCalendars: [],
+        imports: [],
+        dialog: null,
+        sync: INITIAL_SYNC,
+        suggestionFrom: null,
+        route: state.route === 'settings' ? 'settings' : 'calendar',
+      };
     case 'resetDemo': {
       try {
         globalThis.localStorage?.removeItem(PREFS_KEY);
       } catch {
         /* ignore */
       }
-      return { ...initialState(state.now, '', true), welcomed: true, route: state.route, toast: { id: ++toastSeq, message: 'Demo data and preferences reset.' } };
+      return { ...initialState(state.now, '', true), theme: state.theme, welcomed: true, route: state.route, connection: state.connection, toast: { id: ++toastSeq, message: 'Demo data and preferences reset.' } };
     }
   }
 }
@@ -386,23 +478,33 @@ interface StoreValue {
   state: State;
   dispatch: Dispatch<Action>;
   commands: Commands;
+  /** Camera, files, secure storage and notifications for this runtime (contract PlatformServices). */
+  platform: PlatformServices;
+  connection: () => import('../services/connection').AppConnection;
+  /** The real rota import pipeline (extract, reviseDraft, compare; approve/undo go through commands). */
+  rota: RotaImportAdapter;
+  /** Name of the on-device OCR engine, or null when photos cannot be read here. */
+  ocrEngine: string | null;
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
 
-export function StoreProvider({ children }: { children: ReactNode }) {
+export function StoreProvider({ children, platform: given }: { children: ReactNode; platform?: PlatformServices }) {
   const [state, dispatch] = useReducer(reducer, undefined, () =>
     initialState(new Date(), typeof location !== 'undefined' ? location.hash : ''),
   );
   const stateRef = useRef(state);
   stateRef.current = state;
-  const controller = useMemo(() => createController({ dispatch, getState: () => stateRef.current }), []);
+  const platform = useMemo(() => given ?? createDefaultPlatform(), [given]);
+  const controller = useMemo(() => createController({ dispatch, getState: () => stateRef.current, platform }), [platform]);
 
-  // Sign in to the (mock) repository as the selected demo user; switching user switches session.
+  // Open this device's connection once: the demo signs in as the remembered member;
+  // a household server needs its own sign-in (tokens stay in secure storage).
   useEffect(() => {
-    void controller.connect(state.currentUser);
-  }, [controller, state.currentUser]);
-  useEffect(() => () => controller.dispose(), [controller]);
+    const prefs = readPrefs();
+    void controller.start(prefs.connection?.mode === 'server' ? prefs.connection : { mode: 'demo' }, stateRef.current.currentUser);
+    return () => controller.dispose();
+  }, [controller]);
 
   // Keep "now" fresh for the current-time line and upcoming lists.
   useEffect(() => {
@@ -413,7 +515,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Persist viewer preferences only.
   useEffect(() => {
     writePrefs(state);
-  }, [state.currentUser, state.theme, state.textSize, state.defaultView, state.together, state.privacy, state.calendars, state.welcomed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [state.currentUser, state.connection, state.textSize, state.defaultView, state.together, state.privacy, state.calendars, state.welcomed]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The theme belongs to this device (its own key): sign-out and demo reset keep it.
+  useEffect(() => {
+    writeThemePref(state.theme);
+  }, [state.theme]);
 
   // Hash routing (#/calendar/week, #/together, ...).
   useEffect(() => {
@@ -434,7 +541,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => removeEventListener('hashchange', onHash);
   }, []);
 
-  const value = useMemo(() => ({ state, dispatch, commands: controller.commands }), [state, controller]);
+  const value = useMemo(
+    () => ({ state, dispatch, commands: controller.commands, platform, connection: controller.connection, rota: controller.rota, ocrEngine: controller.ocrEngine }),
+    [state, controller, platform],
+  );
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }
 

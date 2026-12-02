@@ -64,7 +64,7 @@ export function Sidebar() {
                 <span className="cal-toggle-text">
                   <span className="cal-toggle-name">{cal.name}</span>
                   <span className="cal-toggle-meta" id={`side-cal-meta-${id}`}>
-                    {ownershipText(cal)}
+                    {ownershipText(cal, state.household.members)}
                     <span className="sr-only">. You: {accessLabel(access)}</span>
                   </span>
                 </span>

@@ -4,7 +4,7 @@
 // Wall-clock times typed by the user are resolved to UTC instants explicitly
 // through the engine seam (DST policy: reject ambiguous and non-existent times
 // with an explanation), never by implicit Date arithmetic.
-import { DEFAULT_DST_POLICY, err, ok } from '@synclife/contracts';
+import { DEFAULT_DST_POLICY, err, ok, parseEventDraft } from '@synclife/contracts';
 import type {
   AllDayEvent,
   AvailabilityRules,
@@ -26,7 +26,39 @@ import type { Coverage } from '../domain/together';
 import { addLocalDays, minutesToTime, timeToMinutes } from '../domain/zoned';
 import type { UiEngine } from '../services/engine';
 import type { HouseholdIndex } from './household';
-import { stripServerFields } from '../adapters/mockRepository';
+
+// ------------------------------------------------------------------ helpers
+
+const SERVER_FIELDS = ['householdId', 'revision', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt', 'deletedAt'] as const;
+
+export function stripServerFields(e: CalendarEvent): EventDraft {
+  const copy: Record<string, unknown> = { ...e };
+  for (const k of SERVER_FIELDS) delete copy[k];
+  return copy as EventDraft;
+}
+
+const TIMING_FIELDS = ['start', 'end', 'startDate', 'endDate'] as const;
+
+/**
+ * Presentation only (the conflict view's "your version"): applies a patch to an event
+ * and validates the result as a draft. `null` (v0.2) or `undefined` clears an optional
+ * field. The repository applies real patches; this never writes anything.
+ */
+export function applyPatch(existing: CalendarEvent, patch: EventPatch): Result<EventDraft> {
+  if (!patch || typeof patch !== 'object') return err('invalid', 'Patch must be an object');
+  if ('id' in patch || 'calendarId' in patch) {
+    return err('invalid', 'An event keeps its id and calendar. Delete it and create a new one to move it.', {
+      issues: [{ path: 'calendarId', message: 'Cannot be changed by an update' }],
+    });
+  }
+  const base: Record<string, unknown> = { ...stripServerFields(existing) };
+  if (patch.timing && patch.timing !== existing.timing) for (const k of TIMING_FIELDS) delete base[k];
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined || v === null) delete base[k];
+    else base[k] = v;
+  }
+  return parseEventDraft(base);
+}
 
 // ------------------------------------------------------------------ contract -> view
 

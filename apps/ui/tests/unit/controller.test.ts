@@ -2,11 +2,11 @@ import { NOW } from './setup';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IDS } from '@synclife/contracts/fixtures';
-import { createMockRepository } from '../../src/adapters/mockRepository';
-import { demoAnchor } from '../../src/data/demo';
-import { dateKey } from '../../src/domain/dates';
 import { sequentialUuids } from '../../src/domain/ids';
-import { planImport, recognitionFingerprint, sampleRecognition } from '../../src/domain/rota';
+import type { DraftBatch } from '@synclife/contracts';
+import { approvalDecisions, emptyChoices, importCounts, planRestMarkers, reviewRows, type RowChoices } from '../../src/domain/rota';
+import { sampleRota } from '../../src/data/sampleRota';
+import { templateFor } from '../../src/services/rota';
 import type { EditorValues } from '../../src/model/mapping';
 import { contentOf, createHarness } from './harness';
 
@@ -30,10 +30,12 @@ test('connect loads calendars and events from the adapter for the signed-in user
   assert.equal(h.state.calendars['sam-work'].contractId, IDS.samWork);
   assert.equal(h.state.events.length, 82);
   assert.ok(h.state.events.every((e) => h.state.records[e.eventId]?.revision === e.revision));
-  h.dispatch({ type: 'setUser', user: 'sam' });
-  await h.controller.connect('sam');
+  await h.commands.viewAs('sam');
   assert.equal(h.state.household.actingUserId, IDS.sam);
+  assert.equal(h.state.currentUser, 'sam', 'the presentation slot follows the signed-in member');
   assert.equal(h.state.events.length, 82, 'same household data for both partners');
+  assert.equal(h.state.account.status, 'ready');
+  assert.equal(h.state.account.demoHousehold, true);
 });
 
 test('new event: created through the adapter with a client UUID, operation ID and confirmation', async () => {
@@ -41,12 +43,12 @@ test('new event: created through the adapter with a client UUID, operation ID an
   const id = uuid();
   const outcome = await h.commands.saveEvent(values({ location: '  Bella Cucina ' }), id);
   assert.deepEqual(outcome, { ok: true });
-  const stored = h.server().getEvent(IDS.jamie, id);
-  assert.ok(stored.ok);
-  assert.equal(stored.value.revision, 1);
-  assert.equal(stored.value.createdBy, IDS.jamie);
-  assert.equal(stored.value.location, 'Bella Cucina');
-  assert.deepEqual(stored.value.timing === 'timed' && [stored.value.start, stored.value.end], ['2026-12-05T19:00:00Z', '2026-12-05T21:00:00Z']);
+  const stored = h.backend().inspect.event(id);
+  assert.ok(stored, 'stored by the sync server');
+  assert.equal(stored.revision, 1);
+  assert.equal(stored.createdBy, IDS.jamie);
+  assert.equal(stored.location, 'Bella Cucina');
+  assert.deepEqual(stored.timing === 'timed' && [stored.start, stored.end], ['2026-12-05T19:00:00Z', '2026-12-05T21:00:00Z']);
   assert.ok(h.state.events.some((e) => e.eventId === id && e.title === 'Dinner test'));
   assert.equal(h.state.toast?.message, 'Added “Dinner test” in Family');
   assert.equal(h.state.dialog, null);
@@ -92,76 +94,111 @@ test('a partner’s change made while the editor is open is a conflict, never ov
   const h = await createHarness();
   const cinema = h.state.events.find((e) => e.title === 'Cinema' && e.start.getMonth() === 11)!;
   const opened = h.state.records[cinema.eventId]!; // what the editor shows (revision 1)
-  const sam = createMockRepository(h.server(), IDS.sam, { newId: uuid });
-  const theirs = await sam.updateEvent(cinema.eventId, { location: 'Odeon' }, { operationId: uuid(), expectedRevision: 1 });
-  assert.ok(theirs.ok);
-  assert.equal(h.state.records[cinema.eventId]!.location, 'Odeon', 'the subscription already delivered Sam’s change');
+  const theirs = await h.demo().demo.asPartner((sam) => sam.updateEvent(cinema.eventId, { location: 'Odeon' }, { operationId: uuid(), expectedRevision: 1 }));
+  assert.ok(theirs.ok && theirs.value.ok);
+  await h.idle();
+  assert.equal(h.state.records[cinema.eventId]!.location, 'Odeon', 'realtime sync already delivered Sam’s change');
   // Jamie only adds a note; the form still shows the old location.
   const form = values({ eventId: cinema.eventId, base: opened, title: cinema.title, date: '2026-12-06', start: '19:00', end: '22:00', location: 'Picturehouse', notes: 'Bring dessert' });
   const outcome = await h.commands.saveEvent(form, uuid());
   assert.ok(!outcome.ok && outcome.conflict, 'stale base revision -> conflict');
   assert.equal(h.state.dialog?.kind, 'conflict');
-  assert.equal(h.state.sync.conflicts.length, 1, 'shown in the sync status until resolved');
   if (h.state.dialog?.kind !== 'conflict') return;
   assert.deepEqual(h.state.dialog.conflict.local, { kind: 'update', patch: { notes: 'Bring dessert' } }, 'only the field Jamie changed');
   assert.equal(h.state.dialog.conflict.remote.location, 'Odeon');
   await h.commands.resolveConflict(h.state.dialog.conflict, 'local');
-  const stored = h.server().getEvent(IDS.jamie, cinema.eventId);
-  assert.ok(stored.ok);
-  assert.deepEqual([stored.value.revision, stored.value.location, stored.value.notes], [3, 'Odeon', 'Bring dessert'], 'both changes kept');
+  const stored = h.backend().inspect.event(cinema.eventId)!;
+  assert.deepEqual([stored.revision, stored.location, stored.notes], [3, 'Odeon', 'Bring dessert'], 'both changes kept');
   assert.equal(h.state.dialog, null);
   assert.equal(h.state.sync.conflicts.length, 0);
   assert.equal(h.state.toast?.message, 'Kept your version.');
 });
 
-test('delete is a soft delete through the adapter, with an undo that restores the event', async () => {
+test('delete is a soft delete through the adapter, with an undo that restores the same event (exact undo)', async () => {
   const h = await createHarness();
   const victim = h.state.events.find((e) => e.title === 'BBQ')!;
   await h.commands.deleteEvent(victim.id);
   assert.ok(!h.state.events.some((e) => e.id === victim.id));
   assert.ok(h.state.records[victim.eventId]!.deletedAt, 'tombstone kept for sync');
+  assert.ok(h.backend().inspect.event(victim.eventId)!.deletedAt, 'deleted on the server');
   assert.equal(h.state.toast?.message, 'Deleted “BBQ”');
   assert.equal(h.state.toast?.undo?.kind, 'restore');
   await h.commands.undo(h.state.toast!.undo!);
   const back = h.state.events.filter((e) => e.title === 'BBQ');
   assert.equal(back.length, 1);
+  assert.equal(back[0]!.eventId, victim.eventId, 'restored under the same event ID, not a copy');
   assert.equal(contentOf(back[0]!), contentOf(victim), 'same content');
-  assert.equal(h.state.toast, null);
+  const stored = h.backend().inspect.event(victim.eventId)!;
+  assert.deepEqual([stored.deletedAt, stored.revision], [undefined, 3], 'restore is a revision-checked write');
+  assert.equal(h.state.toast?.message, 'Restored “BBQ”');
 });
 
-test('rota import is one atomic batch and its undo puts the calendar back exactly', async () => {
+/** Reads Sam's synthetic sample through the controller's real rota adapter and answers its questions. */
+async function samImport(h: Awaited<ReturnType<typeof createHarness>>, choices?: (b: DraftBatch) => RowChoices) {
+  const template = templateFor(IDS.sam, 'Sam', 'Europe/London');
+  const sample = sampleRota(NOW, 'second', 'Sam');
+  const read = await h.controller.rota.extract({ kind: 'ocr', name: 'sample', document: sample.document }, template, { calendarId: IDS.samWork, now: '2026-12-01T10:30:00Z' });
+  assert.ok(read.ok);
+  let batch = (read as { ok: true; value: DraftBatch }).value;
+  for (const [i, change] of [
+    [8, { end: '16:00' }],
+    [13, { code: 'N' }],
+  ] as const) batch = (h.controller.rota.reviseDraft(batch, batch.shifts[i]!.draftId, change) as { ok: true; value: DraftBatch }).value;
+  const events = Object.values(h.state.records).filter((e) => !e.deletedAt);
+  const proposal = h.controller.rota.compare(batch, events);
+  const picked = choices?.(batch) ?? { excluded: new Set<string>(), decisions: new Map([[batch.shifts[5]!.draftId, 'remove' as const]]) };
+  const rows = reviewRows(batch, proposal, events, picked);
+  return {
+    batch,
+    request: {
+      batch,
+      proposal,
+      decisions: approvalDecisions(rows, proposal),
+      markers: planRestMarkers(batch, rows, template, uuid),
+      counts: importCounts(rows, proposal),
+      calendarId: 'sam-work' as const,
+      coverageUntil: batch.dateRange!.end,
+    },
+  };
+}
+
+test('rota import goes through rota-import approve() as ONE atomic batch, and its undo puts the calendar back', async () => {
   const h = await createHarness({ user: 'sam' });
   const before = h.state.events.map(contentOf).sort();
   const coverageBefore = h.state.coverage;
-  const rec = sampleRecognition(demoAnchor(NOW), 'sam', 'Sam', 'sample', true);
-  rec.rows[8]!.end = { value: 16 * 60, confidence: 'high' };
-  rec.rows[13]!.code = { value: 'N', confidence: 'high' };
-  rec.rows[13]!.start = { value: 22 * 60, confidence: 'high' };
-  rec.rows[13]!.end = { value: 6 * 60, confidence: 'high' };
-  rec.rows[5]!.decision = 'remove';
-  const batchId = uuid();
-  const plan = planImport(rec, h.state.events, {
-    calendarId: 'sam-work',
-    calendarUuid: IDS.samWork,
-    batchId,
-    sourceFingerprint: recognitionFingerprint(rec),
-    zone: 'Europe/London',
-    newId: uuid,
-  });
-  const r = await h.commands.applyImport({ plan, batchId, calendarId: 'sam-work', coverageUntil: dateKey(rec.dateRange.end) });
-  assert.ok(r.ok);
-  // 7 shifts + 4 rest days + 1 leave day added; Tue 29 Dec changed; Sat 2 Jan's night removed (by choice) and marked OFF.
-  assert.deepEqual(plan.counts, { added: 11, changed: 1, removed: 1, skipped: 1 });
+  const { batch, request } = await samImport(h);
+  const r = await h.commands.importRota(request);
+  assert.ok(r.ok, r.ok ? '' : r.error.message);
+  if (!r.ok) return;
+  assert.deepEqual([request.counts.added, request.counts.changed, request.counts.removed], [11, 1, 1]);
+  const imported = h.state.events.filter((e) => e.importBatchId === batch.batchId);
+  assert.equal(imported.length, 12, '6 shifts + 1 leave day + 5 rest-day markers (Sat 2 Jan replaced by OFF)');
+  assert.ok(imported.filter((e) => e.type === 'rest').every((e) => e.allDay && e.shiftCode === 'OFF'), 'markers use the v0.2 rest kind');
+  assert.equal(h.state.events.filter((e) => e.calendarId === 'sam-work' && e.start.toISOString().startsWith('2027-01-02') && e.type === 'shift').length, 0, 'the night was removed by choice');
+  const stored = h.backend().inspect.event(request.proposal.updates[0]!.existing.id)!;
+  assert.deepEqual([stored.shiftCode, stored.revision], ['L', 2], 'Tue 29 Dec changed in place, revision checked');
   assert.equal(h.state.coverage.sam, '2027-01-10', 'rota coverage extended to the end of the import');
-  assert.equal(h.state.events.filter((e) => e.importBatchId === batchId).length, 13, '11 added + 1 OFF marker + 1 changed');
-  assert.equal(h.state.imports[0]!.inverse.operations.length, 14);
+  const receipt = h.state.imports[0]!.receipt;
+  assert.equal(receipt.applied.operations.length, 6 + 1 + 1 + 1 + 5, 'creates, update, delete and markers in one batch');
+  assert.equal(receipt.inverse.operations.length, receipt.applied.operations.length);
 
-  await h.commands.undoImport(batchId);
+  await h.commands.undoImport(batch.batchId);
   assert.deepEqual(h.state.events.map(contentOf).sort(), before, 'calendar content is back as it was');
-  assert.equal(h.state.events.filter((e) => e.importBatchId === batchId).length, 0);
+  assert.equal(h.state.events.filter((e) => e.importBatchId === batch.batchId).length, 0);
   assert.deepEqual(h.state.coverage, coverageBefore);
   assert.equal(h.state.imports[0]!.undone, true);
   assert.equal(h.state.toast?.message, 'Import undone. Your calendar is back as it was.');
+});
+
+test('SCENARIOS.duplicateImport: importing the same rota again proposes nothing new', async () => {
+  const h = await createHarness({ user: 'sam' });
+  const first = await samImport(h);
+  assert.ok((await h.commands.importRota(first.request)).ok);
+  await h.idle();
+  const again = await samImport(h, () => emptyChoices());
+  assert.equal(again.request.proposal.additions.length + again.request.proposal.updates.length, 0, 'all shifts are duplicates');
+  assert.equal(again.request.markers.creates.length, 0, 'rest days already marked');
+  assert.equal(again.request.counts.added + again.request.counts.changed + again.request.counts.removed, 0);
 });
 
 test('offline: single edits queue and show as pending; imports are refused with an offline error', async () => {
@@ -172,16 +209,13 @@ test('offline: single edits queue and show as pending; imports are refused with 
   assert.deepEqual(await h.commands.saveEvent(values({ title: 'Offline plan' }), id), { ok: true });
   assert.equal(h.state.sync.pendingOperations, 1);
   assert.ok(h.state.events.some((e) => e.eventId === id), 'visible straight away');
-  assert.equal(h.server().getEvent(IDS.sam, id).ok, false, 'not on the server yet');
-  const rec = sampleRecognition(demoAnchor(NOW), 'sam', 'Sam', 'sample', true);
-  rec.rows.forEach((row) => (row.include = row.code.value === 'AL'));
-  const batchId = uuid();
-  const plan = planImport(rec, h.state.events, { calendarId: 'sam-work', calendarUuid: IDS.samWork, batchId, sourceFingerprint: 'fp-test-0001', zone: 'Europe/London', newId: uuid });
-  const r = await h.commands.applyImport({ plan, batchId, calendarId: 'sam-work', coverageUntil: null });
-  assert.equal(r.ok ? 'ok' : r.error.code, 'offline');
+  assert.equal(h.backend().inspect.event(id), undefined, 'not on the server yet');
+  const { request } = await samImport(h);
+  const r = await h.commands.importRota(request);
+  assert.equal(r.ok ? 'ok' : r.error.code, 'offline', 'rota imports need a connection (contract v0.2 rule 2)');
   await h.commands.setOnline(true);
   assert.deepEqual([h.state.sync.status, h.state.sync.pendingOperations], ['online', 0]);
-  assert.ok(h.server().getEvent(IDS.sam, id).ok, 'replayed on reconnect');
+  assert.ok(h.backend().inspect.event(id), 'replayed on reconnect');
 });
 
 test('Simulate conflict (Settings > Prototype) opens the dialog with both revisions; "keep theirs" discards mine', async () => {
@@ -192,28 +226,29 @@ test('Simulate conflict (Settings > Prototype) opens the dialog with both revisi
   const c = h.state.dialog.conflict;
   assert.equal(c.remote.updatedBy, IDS.sam);
   assert.equal(c.remote.title, 'Cinema', 'the next upcoming family event');
-  assert.deepEqual(c.local, { kind: 'update', patch: { notes: 'Bring dessert (edited on this device).' } });
+  assert.equal(c.local.kind, 'update');
+  assert.deepEqual(c.local.kind === 'update' && c.local.patch.notes, 'Bring dessert (edited on this device).');
+  assert.equal(h.state.sync.conflicts.length, 1, 'recorded by sync and shown in the status until resolved');
   await h.commands.resolveConflict(c, 'remote');
   assert.equal(h.state.dialog, null);
   assert.equal(h.state.sync.conflicts.length, 0);
   assert.equal(h.state.toast?.message, 'Kept Sam’s version.');
-  const stored = h.server().getEvent(IDS.jamie, c.eventId);
-  assert.ok(stored.ok && stored.value.notes === undefined && stored.value.revision === 2);
+  const stored = h.backend().inspect.event(c.eventId)!;
+  assert.ok(stored.notes === undefined && stored.revision === 2, 'my queued edit was never written');
 });
 
-test('calendar rename goes through the repository: owner only, revision bumped, refusal reported', async () => {
+test('calendar rename goes through RepositoryAdapterV2.updateCalendar; until sync provides it, nothing changes and the user is told', async () => {
   const h = await createHarness();
-  assert.equal(await h.commands.renameCalendar('jamie-work', '  Jamie Office  '), true);
-  assert.deepEqual([h.state.calendars['jamie-work'].name, h.state.calendars['jamie-work'].revision], ['Jamie Office', 2]);
-  assert.equal(await h.commands.renameCalendar('sam-work', 'Not mine'), false);
-  assert.equal(h.state.calendars['sam-work'].name, 'Sam Work');
+  const repo = h.controller.repo()!;
+  assert.equal(repo.supports.calendarUpdates, false, 'today’s @synclife/sync client has no updateCalendar (Stream C is adding it)');
+  assert.equal(await h.commands.renameCalendar('jamie-work', '  Jamie Office  '), false);
+  assert.equal(h.state.calendars['jamie-work'].name, 'Jamie Work');
   assert.equal(h.state.toast?.tone, 'error');
-  assert.match(h.state.toast!.message, /permission/);
+  assert.match(h.state.toast!.message, /isn’t available with this connection yet/);
   h.dispatch({ type: 'setCalendarColour', id: 'family', colour: '#e2a336' });
-  await h.commands.renameCalendar('family', 'Home');
-  assert.deepEqual([h.state.calendars.family.name, h.state.calendars.family.colour], ['Home', '#E2A336'], 'per-device colour kept');
   await h.commands.resetDemo();
-  assert.equal(h.state.calendars['jamie-work'].name, 'Jamie Work', 'reset reseeds the mock repository');
+  assert.equal(h.state.calendars.family.colour, '#32B99B', 'reset restores default colours');
+  assert.equal(h.state.account.status, 'ready', 'reset signs in to a fresh demo household');
 });
 
 test('each demo user is a separate device: switching back to an offline device loads its local data and queue', async () => {
@@ -221,16 +256,14 @@ test('each demo user is a separate device: switching back to an offline device l
   await h.commands.setOnline(false);
   const id = uuid();
   await h.commands.saveEvent(values({ title: 'Queued on Jamie’s device' }), id);
-  h.dispatch({ type: 'setUser', user: 'sam' });
-  await h.controller.connect('sam');
+  await h.commands.viewAs('sam');
   assert.equal(h.state.sync.status, 'online', 'Sam’s device is online');
   assert.ok(!h.state.events.some((e) => e.eventId === id), 'Sam cannot see an edit that has not synced');
-  h.dispatch({ type: 'setUser', user: 'jamie' });
-  await h.controller.connect('jamie');
+  await h.commands.viewAs('jamie');
   assert.equal(h.state.loading, false);
   assert.equal(h.state.toast?.tone, undefined, 'no load error while offline');
   assert.deepEqual([h.state.sync.status, h.state.sync.pendingOperations], ['offline', 1]);
   assert.ok(h.state.events.some((e) => e.eventId === id), 'local change still shown');
   await h.commands.setOnline(true);
-  assert.ok(h.server().getEvent(IDS.sam, id).ok);
+  assert.ok(h.backend().inspect.event(id), 'replayed from Jamie’s device');
 });
