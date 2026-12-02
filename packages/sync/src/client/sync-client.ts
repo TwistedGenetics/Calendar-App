@@ -1315,7 +1315,9 @@ class SyncClientImpl implements SyncClient {
     const reason = authReason(e);
     if (reason === 'membership_revoked' && this.clearOnRevocation) await this.clear();
     const problem = toAuthProblem(reason);
-    if (problem) this.authProblem = problem;
+    // After a revocation the credentials are wiped, so later calls fail with invalid_token locally:
+    // keep the more specific reason until a call succeeds or the client is cleared.
+    if (problem && !(problem === 'invalid_token' && this.authProblem === 'membership_revoked')) this.authProblem = problem;
     this.emitState();
     return { ok: false, error: e };
   }

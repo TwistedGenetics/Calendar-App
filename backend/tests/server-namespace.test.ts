@@ -5,7 +5,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { SESSION_KEY, createMemoryDeviceKeyStore, createMemoryKeyValueStore, createMemorySecureStorage, createRemoteConnection, namespacedKey, serverNamespace } from '@synclife/sync';
+import { PERSIST_PREFIX, SESSION_KEY, createMemoryDeviceKeyStore, createMemoryKeyValueStore, createMemorySecureStorage, createRemoteConnection, namespacedKey, serverNamespace } from '@synclife/sync';
 import type { Connection, DeviceKeyStore } from '@synclife/sync';
 import { startTestServer, waitFor } from './server-helpers';
 import type { TestServer } from './server-helpers';
@@ -57,8 +57,9 @@ describe('one namespace per household server', () => {
     const secure = deviceStorage();
     const first = connect(a.url, secure);
     assert.ok((await first.auth.signUp({ email: 'ns-a@example.test', password: PASSWORD, displayName: 'A', persist: true })).ok);
-    const key = `synclife.session.v1:${uiNamespace(a.url)}`;
-    assert.deepEqual(Object.keys(secure.snapshot()).filter((k) => k.startsWith('synclife.session')), [key], 'stored exactly where the UI wrapper put it');
+    // The UI wrapper's namespace; a persistent session carries the platform's persist: prefix (Stream E's PWA rule).
+    const key = `${PERSIST_PREFIX}synclife.session.v1:${uiNamespace(a.url)}`;
+    assert.deepEqual(Object.keys(secure.snapshot()).filter((k) => k.includes('synclife.session')), [key], 'stored exactly where the UI wrapper put it');
     first.close();
     // A later app start (no wrapper) finds it.
     const again = connect(a.url, secure);
@@ -91,7 +92,8 @@ describe('one namespace per household server', () => {
     const seed = connect(a.url, secure);
     assert.ok((await seed.auth.signUp({ email: 'slash@example.test', password: PASSWORD, displayName: 'Slash', persist: true })).ok);
     seed.close();
-    const value = secure.snapshot()[namespacedKey(SESSION_KEY, serverNamespace(a.url))]!;
+    const value = secure.snapshot()[`${PERSIST_PREFIX}${namespacedKey(SESSION_KEY, serverNamespace(a.url))}`]!;
+    assert.ok(value, 'the persistent session is stored');
     const legacyKey = `synclife.session.v1:${uiNamespace(`${a.url}/`)}`; // the UI kept one of the two slashes
     await secure.clear();
     await secure.set(legacyKey, value);

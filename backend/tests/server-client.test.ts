@@ -5,7 +5,7 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { CalendarEvent, ChangeSet, EventDraft } from '@synclife/contracts';
-import { SESSION_KEY, createMemoryDeviceKeyStore, createMemoryKeyValueStore, createMemorySecureStorage, createRemoteConnection, namespacedKey, serverNamespace } from '@synclife/sync';
+import { PERSIST_PREFIX, SESSION_KEY, createMemoryDeviceKeyStore, createMemoryKeyValueStore, createMemorySecureStorage, createRemoteConnection, namespacedKey, serverNamespace } from '@synclife/sync';
 import type { DeviceKeyStore } from '@synclife/sync';
 import type { Connection, MemoryKeyValueStore } from '@synclife/sync';
 import { MINUTE, api, errOf, startTestServer, uuid, waitFor } from './server-helpers';
@@ -217,6 +217,7 @@ describe('createRemoteConnection against the real server', () => {
     const r = await jamie.connection.auth.signOut();
     assert.ok(r.ok);
     assert.equal(await jamie.secure.get(sessionKey()), null);
+    assert.equal(await jamie.secure.get(`${PERSIST_PREFIX}${sessionKey()}`), null);
     assert.equal(Object.keys(jamie.store.snapshot()).filter((k) => k.startsWith('synclife.sync.v1:')).length, 0);
     errOf(await api(t.url, 'GET', '/v1/account', { token }), 401);
     const acct = await jamie.connection.auth.currentAccount();
@@ -240,7 +241,7 @@ describe('createRemoteConnection against the real server', () => {
   }
 
   function parseToken(d: Device): string | null {
-    const raw = d.secure.snapshot()[sessionKey()];
+    const raw = d.secure.snapshot()[`${PERSIST_PREFIX}${sessionKey()}`] ?? d.secure.snapshot()[sessionKey()];
     return raw ? (JSON.parse(raw) as { token: string }).token : null;
   }
 });

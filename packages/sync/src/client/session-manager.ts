@@ -187,6 +187,15 @@ const endedError = (e: ContractError): Result<never> =>
     ? err('unauthorized', e.message, { reason: 'membership_revoked', issues: [{ path: 'auth', message: 'membership_revoked' }] })
     : err('unauthorized', 'Sign in again', { reason: 'invalid_token', issues: [{ path: 'auth', message: 'invalid_token' }] });
 
+/**
+ * Stream E's PWA rule (packages/platform README, "SecureStorage contract for the sync session"):
+ * in the browser only keys starting with this survive a reload (as AES-GCM ciphertext under a
+ * non-extractable key); every other key stays in memory. Native stores keep every key. So a
+ * persistent ("stay signed in") session is stored under `persist:<session key>`, and a session of
+ * this app run only under the plain key.
+ */
+export const PERSIST_PREFIX = 'persist:';
+
 const ENDED_REASONS = new Set(['session_expired', 'device_key_mismatch', 'proof_replayed', 'membership_revoked', 'invalid_token']);
 
 export function createSessionManager(options: SessionManagerOptions): SessionManager {
@@ -197,12 +206,17 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
   let memoryKey: CryptoKeyPair | null = null;
   let renewing: Promise<RenewOutcome> | null = null;
 
+  const persistKey = `${PERSIST_PREFIX}${sessionKey}`;
+  /** The persistent record wins: it is written before the plain one is removed (and a sign-in removes both first). */
   const read = async (): Promise<StoredSession | null> => {
     await options.migrated;
-    return parseStoredSession(await secureStorage.get(sessionKey));
+    return parseStoredSession(await secureStorage.get(persistKey)) ?? parseStoredSession(await secureStorage.get(sessionKey));
   };
   const serverNow = (s: StoredSession | null) => options.now().getTime() + (s?.clockOffsetMs ?? 0);
-  const write = (s: StoredSession) => secureStorage.set(sessionKey, JSON.stringify(s));
+  async function write(s: StoredSession): Promise<void> {
+    await secureStorage.set(s.persistent ? persistKey : sessionKey, JSON.stringify(s));
+    await secureStorage.delete(s.persistent ? sessionKey : persistKey);
+  }
   const refreshTokenOf = (s: StoredSession) => s.refreshToken ?? (s.persistent ? null : memoryRefresh);
 
   const canRenew = (s: StoredSession): boolean => !!refreshTokenOf(s) && (!s.renewableUntil || Date.parse(s.renewableUntil) > serverNow(s));
@@ -212,6 +226,7 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
     memoryRefresh = null;
     memoryKey = null;
     await secureStorage.delete(sessionKey).catch(() => undefined);
+    await secureStorage.delete(persistKey).catch(() => undefined);
     await deviceKeys.delete(deviceKeyId).catch(() => undefined);
   }
 
@@ -324,9 +339,7 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
     },
     async establish(grant, key, persistRequested) {
       const persistent = key !== null && persistRequested && grant.refresh?.persistent === true && this.canPersist();
-      memoryRefresh = null;
-      memoryKey = null;
-      await deviceKeys.delete(deviceKeyId).catch(() => undefined);
+      await forget(); // a new sign-in replaces every credential of the previous one
       if (grant.refresh && key) {
         if (persistent) await deviceKeys.save(deviceKeyId, key.keys);
         else memoryKey = key.keys;
@@ -364,6 +377,9 @@ export function createSessionManager(options: SessionManagerOptions): SessionMan
             }
           }
           const r = await inner.call(method, ...args);
+          // Removed from the household, or left it: the server ended this person's session families
+          // (ADR-020), so the stored credentials go now, not at the next renewal.
+          if (!r.ok && isAuthenticated(method) && r.error.reason === 'membership_revoked') await forget();
           if (!r.ok && isAuthenticated(method) && r.error.code === 'unauthorized' && r.error.reason === 'invalid_token') {
             const s = await read();
             if (s && canRenew(s)) {
