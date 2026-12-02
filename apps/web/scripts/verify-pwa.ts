@@ -1,12 +1,19 @@
 // Verifies the PWA build in headless Chromium (Playwright). Needs apps/ui/dist
-// (`npm run build`). Builds two PWA versions into a temp folder, serves them on
-// 127.0.0.1 (a secure context) with the build's _headers, and checks:
+// (`npm run build`). Builds three PWA variants into a temp folder (the default
+// build with on-device OCR, a second version of it for the update flow, and the
+// strict --no-ocr build), serves them on 127.0.0.1 (a secure context) with the
+// build's _headers, and checks:
 //   manifest and icons, installability (Chrome's own checks), CSP (meta + header)
 //   with zero violations, service-worker registration, offline reload, that API
 //   responses and images are never cached, the update flow, the install hook,
-//   Day/Night theme-color, and appearance against docs/design/approved
-//   (and against the plain UI bundle as a control).
+//   Day/Night theme-color, appearance against docs/design/approved (and against
+//   the plain UI bundle as a control), and ADR-014: REAL OCR of a synthetic rota
+//   through the UI under the OCR build's policy, OCR files loaded on first use and
+//   then cached only after verification (offline reads, tampered copies refused),
+//   no request leaving the origin, no 'unsafe-eval', worker-src 'self', code from
+//   other origins refused, and the strict build still blocking WebAssembly.
 //   node --import tsx apps/web/scripts/verify-pwa.ts [--screenshots]
+// Chrome: Playwright's Chromium if installed, else $SYNCLIFE_CHROME or /usr/bin/google-chrome.
 // --screenshots also writes the offline render to docs/platform/screenshots/ (the other
 // screens match docs/design/approved, so they are not duplicated).
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
@@ -17,7 +24,28 @@ import path from 'node:path';
 import { buildPwa, type BuildResult } from './build';
 import { buildWebCsp } from '../src/csp';
 import { pngSize } from '../src/icons';
+import { OCR_CACHE_PREFIX } from '../src/sw-logic';
 import { UI_ROOT, WEB_ROOT } from '../src/ui-sources';
+import {
+  crossOriginAttempts,
+  cspViolations,
+  installOcrSpy,
+  isLocalRequest,
+  missingWords,
+  ocrPolicyProblems,
+  openRotaImport,
+  processingLabel,
+  PROBE_PATH,
+  PROBE_SCRIPT,
+  readPhotoThroughUi,
+  renderSyntheticRota,
+  reviewSummary,
+  runProbe,
+  startForeignServer,
+  watchContext,
+  workerUrls,
+  type UiRead,
+} from '../../../packages/platform/tooling/shell-ocr-checks';
 
 const REPO = path.resolve(WEB_ROOT, '../..');
 const APPROVED = path.join(REPO, 'docs/design/approved');
@@ -58,6 +86,8 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json',
   '.json': 'application/json',
+  '.wasm': 'application/wasm',
+  '.txt': 'text/plain; charset=utf-8',
 };
 /** A tiny synthetic PNG standing in for a rota image (never cached). */
 const PROBE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
@@ -104,6 +134,11 @@ async function serve(initialRoot: string, opts: { useHeadersFile: boolean; csp?:
       res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=3600' }).end(PROBE_PNG);
       return;
     }
+    if (url.pathname === PROBE_PATH) {
+      // Test-only CSP probe (not part of any build); the document's policy governs it.
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', ...(headerRules.get('/*') ?? {}) }).end(PROBE_SCRIPT);
+      return;
+    }
     const rel = url.pathname === '/' ? 'index.html' : path.normalize(decodeURIComponent(url.pathname)).replace(/^\/+/, '');
     const file = path.join(root, rel);
     if (!file.startsWith(root) || rel === '_headers') return void res.writeHead(404).end('not found');
@@ -135,7 +170,7 @@ async function launch(): Promise<Browser> {
   try {
     return await chromium.launch();
   } catch {
-    return await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+    return await chromium.launch({ executablePath: process.env.SYNCLIFE_CHROME ?? '/usr/bin/google-chrome' });
   }
 }
 
@@ -180,6 +215,17 @@ async function openApp(page: Page, url: string): Promise<void> {
   await page.waitForSelector('.app[aria-busy="false"], .welcome-title', { timeout: 15_000 });
 }
 
+/** Like openApp, for pages that use installOcrSpy (which records CSP violations itself). */
+async function go(page: Page, url: string): Promise<void> {
+  await page.clock.setFixedTime(FIXED_NOW);
+  await page.goto(url);
+  await page.waitForSelector('.app[aria-busy="false"], .welcome-title', { timeout: 15_000 });
+}
+async function reloadApp(page: Page): Promise<void> {
+  await page.reload();
+  await page.waitForSelector('.app[aria-busy="false"], .welcome-title', { timeout: 15_000 });
+}
+
 async function screenshot(page: Page): Promise<Buffer> {
   await page.waitForTimeout(120);
   await page.evaluate(() => document.querySelectorAll<HTMLElement>('.toast').forEach((t) => (t.style.visibility = 'hidden')));
@@ -187,7 +233,15 @@ async function screenshot(page: Page): Promise<Buffer> {
 }
 
 /** Pixel comparison in a CSP-free blank page: share of pixels whose RGBA differs. */
-async function comparePngs(browser: Browser, a: Buffer, b: Buffer): Promise<{ mismatch: number; diff: number; pixels: number; sizeMatch: boolean }> {
+interface PngDiff {
+  mismatch: number;
+  diff: number;
+  pixels: number;
+  sizeMatch: boolean;
+  /** Bounding box of the differing pixels (null when identical). */
+  box: { x0: number; y0: number; x1: number; y1: number } | null;
+}
+async function comparePngs(browser: Browser, a: Buffer, b: Buffer): Promise<PngDiff> {
   const page = await browser.newPage();
   // tsx (esbuild keepNames) wraps named inner functions in __name(); provide it in the page.
   await page.evaluate('globalThis.__name = globalThis.__name || ((f) => f)');
@@ -202,7 +256,7 @@ async function comparePngs(browser: Browser, a: Buffer, b: Buffer): Promise<{ mi
             img.src = src;
           });
         const [ia, ib] = await Promise.all([load(da), load(db)]);
-        if (ia.naturalWidth !== ib.naturalWidth || ia.naturalHeight !== ib.naturalHeight) return { mismatch: 1, diff: -1, pixels: 0, sizeMatch: false };
+        if (ia.naturalWidth !== ib.naturalWidth || ia.naturalHeight !== ib.naturalHeight) return { mismatch: 1, diff: -1, pixels: 0, sizeMatch: false, box: null };
         const read = (img: HTMLImageElement) => {
           const c = document.createElement('canvas');
           c.width = img.naturalWidth;
@@ -214,11 +268,18 @@ async function comparePngs(browser: Browser, a: Buffer, b: Buffer): Promise<{ mi
         const pa = read(ia);
         const pb = read(ib);
         let diff = 0;
+        let box: { x0: number; y0: number; x1: number; y1: number } | null = null;
+        const width = ia.naturalWidth;
         for (let i = 0; i < pa.length; i += 4) {
-          if (pa[i] !== pb[i] || pa[i + 1] !== pb[i + 1] || pa[i + 2] !== pb[i + 2] || pa[i + 3] !== pb[i + 3]) diff++;
+          if (pa[i] !== pb[i] || pa[i + 1] !== pb[i + 1] || pa[i + 2] !== pb[i + 2] || pa[i + 3] !== pb[i + 3]) {
+            diff++;
+            const x = (i / 4) % width;
+            const y = Math.floor(i / 4 / width);
+            box = box ? { x0: Math.min(box.x0, x), y0: Math.min(box.y0, y), x1: Math.max(box.x1, x), y1: Math.max(box.y1, y) } : { x0: x, y0: y, x1: x, y1: y };
+          }
         }
         const pixels = pa.length / 4;
-        return { mismatch: diff / pixels, diff, pixels, sizeMatch: true };
+        return { mismatch: diff / pixels, diff, pixels, sizeMatch: true, box };
       },
       [`data:image/png;base64,${a.toString('base64')}`, `data:image/png;base64,${b.toString('base64')}`] as const,
     );
@@ -242,7 +303,10 @@ async function main(): Promise<void> {
     await cp(path.join(UI_ROOT, 'dist'), uiCopy, { recursive: true });
     await appendFile(path.join(uiCopy, 'app.css'), '\n/* update probe */\n');
     const b: BuildResult = await buildPwa({ uiDist: uiCopy, outDir: path.join(tmp, 'b'), quiet: true });
-    console.log(`PWA builds: A ${a.version}, B ${b.version} (${a.precache.length} precached files)`);
+    // The strict variant: no OCR, no WebAssembly.
+    const strictBuild: BuildResult = await buildPwa({ outDir: path.join(tmp, 's'), quiet: true, ocr: false });
+    assert(a.ocr && b.ocr && !strictBuild.ocr, 'default builds ship OCR; --no-ocr does not');
+    console.log(`PWA builds: A ${a.version}, B ${b.version} (${a.precache.length} precached files, OCR ${a.ocr.version}); strict ${strictBuild.version}`);
 
     const pwa = await serve(a.outDir, { useHeadersFile: true });
     servers.push(pwa);
@@ -254,6 +318,8 @@ async function main(): Promise<void> {
     const ctx = await newContext(browser, { width: 390, height: 844, scheme: 'dark', mobile: true });
     const page = await ctx.newPage();
     const problems = watchProblems(page);
+    const startRequests: string[] = [];
+    ctx.on('request', (r) => startRequests.push(r.url()));
     await openApp(page, `${pwa.base}/`);
     const manifest = (await (await ctx.request.get(`${pwa.base}/manifest.webmanifest`)).json()) as Record<string, unknown> & { icons: { src: string; sizes: string; type: string; purpose: string }[] };
 
@@ -368,6 +434,12 @@ async function main(): Promise<void> {
       assert(csp.length === 0, csp.join(' | '));
       assert(problems.length === 0, problems.join(' | '));
     });
+    await check('no OCR file is requested while the app starts and runs (loaded only when a photo is read)', async () => {
+      const ocr = startRequests.filter((u) => new URL(u).pathname.startsWith('/ocr/'));
+      assert(ocr.length === 0, ocr.join(' '));
+      assert(!a.precache.some((e) => e.url.startsWith('./ocr/')), 'OCR files in the precache list');
+      return `${startRequests.length} requests, none under /ocr/`;
+    });
     await check('injected inline script is blocked by the PWA policy', async () => {
       const probe = await page.evaluate(async () => {
         const s = document.createElement('script');
@@ -444,6 +516,222 @@ async function main(): Promise<void> {
     await ctx.close();
     await pwa.setRoot(a.outDir);
 
+    console.log('\nOn-device OCR in the default build (ADR-014)');
+    const synthetic = await renderSyntheticRota(browser);
+    const foreign = await startForeignServer();
+    const ocrName = `${OCR_CACHE_PREFIX}${a.ocr.version}`;
+    const ocrWorkerUrl = `${pwa.base}/ocr/rota-ocr-worker.js`;
+    const ocrCtx = await newContext(browser, { width: 1440, height: 900, scheme: 'dark' });
+    const ocrPage = await ocrCtx.newPage();
+    const ocrWatch = watchContext(ocrCtx, ocrPage, [/net::ERR_INTERNET_DISCONNECTED/]);
+    await installOcrSpy(ocrPage);
+    await go(ocrPage, `${pwa.base}/?frame=mac#/calendar/month`);
+    const cacheMap = () =>
+      ocrPage.evaluate(async () => {
+        const out: Record<string, string[]> = {};
+        for (const name of await caches.keys()) out[name] = (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname).sort();
+        return out;
+      });
+    try {
+      await check("OCR build policy (meta, header and the OCR worker's own header): script-src 'self' 'wasm-unsafe-eval', worker-src 'self', no 'unsafe-eval'", async () => {
+        const served = await ocrCtx.request.get(ocrWorkerUrl);
+        const workerPolicy = served.headers()['content-security-policy'] ?? '';
+        const problemsFound = [
+          ...ocrPolicyProblems(a.cspMeta, true).map((x) => `meta: ${x}`),
+          ...ocrPolicyProblems(a.cspHeader, true).map((x) => `header: ${x}`),
+          ...ocrPolicyProblems(workerPolicy, true).map((x) => `worker: ${x}`),
+        ];
+        assert(problemsFound.length === 0, problemsFound.join('; '));
+        assert((await ocrPage.getAttribute('meta[http-equiv="Content-Security-Policy"]', 'content')) === a.cspMeta, 'served meta policy differs from the build');
+        assert((await ocrPage.getAttribute('meta[name="synclife-ocr"]', 'content')) === a.ocr!.meta, 'OCR meta tag');
+        return a.cspMeta.match(/script-src [^;]+/)?.[0];
+      });
+      await check('the UI finds the shell engine ("Processing: On this device") and nothing under /ocr/ has loaded yet', async () => {
+        await ocrPage.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 15_000 });
+        await openRotaImport(ocrPage);
+        const label = await processingLabel(ocrPage);
+        assert(label === 'On this device', `Processing: ${label}`);
+        const early = ocrWatch.requests.filter((u) => new URL(u).pathname.startsWith('/ocr/'));
+        assert(early.length === 0, early.join(' '));
+        return `Processing: "${label}"`;
+      });
+      const first = await readPhotoThroughUi(ocrPage, synthetic.png);
+      await check(`REAL OCR: a synthetic rota photo chosen in Rota Import is read by the WebAssembly worker under the build's policy`, async () => {
+        assert(first.ok && first.words, first.error ?? 'no result');
+        const missing = missingWords(synthetic.words, first.words);
+        assert(missing.length === 0, `not recognised: ${missing.join(' ')}`);
+        const workers = await workerUrls(ocrPage);
+        assert(workers.length === 1 && workers[0] === ocrWorkerUrl, `workers: ${workers.join(' ')}`);
+        return `all ${synthetic.words.length} printed words recognised (${first.words.length} read) in ${first.ms} ms`;
+      });
+      await check('the UI turns the recognised photo into shifts for review', async () => {
+        assert(first.outcome === 'review', first.outcome);
+        const summary = await reviewSummary(ocrPage);
+        assert(summary === `We found ${synthetic.shifts} shifts`, `"${summary}"`);
+        return summary;
+      });
+      await check('0 CSP violations, no console errors, and no request left the app origin (page, OCR worker, service worker)', async () => {
+        const v = await cspViolations(ocrPage);
+        assert(v.length === 0, v.join(' | '));
+        assert(ocrWatch.problems.length === 0, ocrWatch.problems.join(' | '));
+        const away = ocrWatch.requests.filter((u) => !isLocalRequest(u, pwa.base));
+        assert(away.length === 0, away.join(' '));
+        const files = [...new Set(ocrWatch.requests.map((u) => new URL(u).pathname).filter((p) => p.startsWith('/ocr/')))].sort();
+        assert(files.length === a.ocr!.runtime.length, `OCR files requested: ${files.join(' ')}`);
+        return `${ocrWatch.requests.length} requests, all to ${pwa.base}; OCR: ${files.join(', ')}`;
+      });
+      await check('after the first verified load the OCR files are kept in a separate versioned cache; the shell cache is unchanged', async () => {
+        const state = await cacheMap();
+        const expected = a.ocr!.runtime.map((e) => e.url.slice(1)).sort();
+        assert(JSON.stringify(state[ocrName]) === JSON.stringify(expected), `${ocrName}: ${state[ocrName]?.join(' ') ?? 'missing'}`);
+        const shell = `synclife-shell-${a.version}`;
+        assert(Object.keys(state).sort().join(',') === [ocrName, shell].sort().join(','), `caches: ${Object.keys(state).join(', ')}`);
+        assert(!state[shell]!.some((x) => x.startsWith('/ocr/')), 'OCR files in the shell cache');
+        return `${ocrName}: ${expected.length} files`;
+      });
+      await check('offline: the app reloads and reads another photo from the verified OCR cache', async () => {
+        await ocrCtx.setOffline(true);
+        try {
+          await reloadApp(ocrPage);
+          await openRotaImport(ocrPage);
+          const r = await readPhotoThroughUi(ocrPage, synthetic.png);
+          assert(r.ok && r.words && missingWords(synthetic.words, r.words).length === 0, r.error ?? 'words missing');
+          assert(r.outcome === 'review', r.outcome);
+          return `read offline in ${r.ms} ms`;
+        } finally {
+          await ocrCtx.setOffline(false);
+        }
+      });
+      await check('a tampered OCR file in the cache is never used: offline the read fails safely; online a verified copy replaces it', async () => {
+        const wasmPath = a.ocr!.runtime.find((e) => e.url.endsWith('.wasm'))!.url.slice(1);
+        const wasmIntegrity = a.ocr!.runtime.find((e) => e.url.endsWith('.wasm'))!.integrity;
+        await ocrPage.evaluate(
+          async ([name, p]) => {
+            const cache = await caches.open(name);
+            const bytes = new Uint8Array(await (await cache.match(p))!.arrayBuffer());
+            bytes[1000] = bytes[1000]! ^ 0xff;
+            await cache.put(p, new Response(bytes, { headers: { 'content-type': 'application/wasm' } }));
+          },
+          [ocrName, wasmPath] as const,
+        );
+        await ocrCtx.setOffline(true);
+        let offline: UiRead | undefined;
+        try {
+          await reloadApp(ocrPage);
+          await openRotaImport(ocrPage);
+          offline = await readPhotoThroughUi(ocrPage, synthetic.png, 30_000);
+        } finally {
+          await ocrCtx.setOffline(false);
+        }
+        assert(offline && !offline.ok && offline.outcome !== 'review', `tampered copy was used (${offline?.outcome})`);
+        const evicted = await ocrPage.evaluate(async ([name, p]) => (await (await caches.open(name)).match(p)) === undefined, [ocrName, wasmPath] as const);
+        assert(evicted, 'tampered entry still cached');
+        await reloadApp(ocrPage);
+        await openRotaImport(ocrPage);
+        const online = await readPhotoThroughUi(ocrPage, synthetic.png);
+        assert(online.ok && online.outcome === 'review', `online: ${online.error ?? online.outcome}`);
+        const restored = await ocrPage.evaluate(
+          async ([name, p]) => {
+            const bytes = await (await (await caches.open(name)).match(p))!.arrayBuffer();
+            const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+            return `sha256-${btoa(String.fromCharCode(...d))}`;
+          },
+          [ocrName, wasmPath] as const,
+        );
+        assert(restored === wasmIntegrity, 'cached copy not the verified file');
+        return `offline: "${offline.outcome}"; online: re-downloaded, verified, read`;
+      });
+      await check("the page policy still blocks eval and new Function (same-origin probe script); WebAssembly compiles", async () => {
+        const probe = await runProbe(ocrPage);
+        assert(probe.eval === 'EvalError' && probe.fn === 'EvalError' && probe.wasm === 'compiled', JSON.stringify(probe));
+        const v = await cspViolations(ocrPage);
+        assert(v.some((x) => x.startsWith('script-src') && x.endsWith('eval')), v.join(' | '));
+        return JSON.stringify(probe);
+      });
+      await check('code from elsewhere is refused (blob: worker, foreign worker, foreign core script, importScripts in the OCR worker); the foreign server is never contacted', async () => {
+        const r = await crossOriginAttempts(ocrPage, foreign.base, ocrWorkerUrl);
+        assert(Object.values(r).every((x) => x.startsWith('refused')), JSON.stringify(r));
+        assert(foreign.hits() === 0, `foreign server contacted ${foreign.hits()} times`);
+        const v = await cspViolations(ocrPage);
+        assert(v.some((x) => x.startsWith('worker-src') && x.includes('blob')), `no worker-src violation: ${v.join(' | ')}`);
+        return Object.entries(r)
+          .map(([k, x]) => `${k}: ${x}`)
+          .join('; ');
+      });
+    } finally {
+      await ocrCtx.close();
+    }
+
+    await check('meta-only hosting (no response headers, as on GitHub Pages): the photo is still read with 0 violations', async () => {
+      const bare = await serve(a.outDir, { useHeadersFile: false });
+      servers.push(bare);
+      const c = await newContext(browser, { width: 1440, height: 900, scheme: 'dark' });
+      const p = await c.newPage();
+      const w = watchContext(c, p);
+      await installOcrSpy(p);
+      try {
+        await go(p, `${bare.base}/?frame=mac#/calendar/month`);
+        await openRotaImport(p);
+        const r = await readPhotoThroughUi(p, synthetic.png);
+        assert(r.ok && r.words && missingWords(synthetic.words, r.words).length === 0, r.error ?? 'words missing');
+        const v = await cspViolations(p);
+        assert(v.length === 0 && w.problems.length === 0, [...v, ...w.problems].join(' | '));
+        assert(w.requests.every((u) => isLocalRequest(u, bare.base)), 'request left the origin');
+        return `read in ${r.ms} ms under the meta policy only`;
+      } finally {
+        await c.close();
+      }
+    });
+    foreign.close();
+
+    console.log('\nStrict build without OCR (--no-ocr)');
+    const strict = await serve(strictBuild.outDir, { useHeadersFile: true });
+    servers.push(strict);
+    const sCtx = await newContext(browser, { width: 1440, height: 900, scheme: 'dark' });
+    const sPage = await sCtx.newPage();
+    const sWatch = watchContext(sCtx, sPage);
+    await installOcrSpy(sPage);
+    try {
+      await go(sPage, `${strict.base}/?frame=mac#/calendar/month`);
+      await check("strict policy (meta and header): script-src 'self' only; no OCR tag, no ocr/ folder", async () => {
+        const problemsFound = [...ocrPolicyProblems(strictBuild.cspMeta, false), ...ocrPolicyProblems(strictBuild.cspHeader, false)];
+        assert(problemsFound.length === 0, problemsFound.join('; '));
+        assert((await sPage.locator('meta[name="synclife-ocr"]').count()) === 0, 'OCR meta tag present');
+        const res = await sCtx.request.get(`${strict.base}/ocr/rota-ocr-worker.js`);
+        assert(res.status() === 404, `ocr/ served (${res.status()})`);
+        return strictBuild.cspMeta.match(/script-src [^;]+/)?.[0];
+      });
+      await check('without OCR the UI offers the sample only ("Processing: On this device (sample only)")', async () => {
+        await openRotaImport(sPage);
+        const label = await processingLabel(sPage);
+        assert(label === 'On this device (sample only)', `Processing: ${label}`);
+        return `Processing: "${label}"`;
+      });
+      await check('strict build: 0 violations and no console errors while running; every request on the app origin', async () => {
+        const v = await cspViolations(sPage);
+        assert(v.length === 0 && sWatch.problems.length === 0, [...v, ...sWatch.problems].join(' | '));
+        assert(sWatch.requests.every((u) => isLocalRequest(u, strict.base)), 'request left the origin');
+      });
+      await check('strict build still blocks WebAssembly (and eval): compile refused with a script-src violation', async () => {
+        const probe = await runProbe(sPage);
+        const direct = await sPage.evaluate(async () => {
+          try {
+            await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+            return 'compiled';
+          } catch (e) {
+            return (e as Error).name;
+          }
+        });
+        assert(probe.wasm === 'CompileError' && direct === 'CompileError', `probe ${probe.wasm}, direct ${direct}`);
+        assert(probe.eval === 'EvalError' && probe.fn === 'EvalError', JSON.stringify(probe));
+        const v = await cspViolations(sPage);
+        assert(v.some((x) => x.startsWith('script-src') && x.endsWith('wasm-eval')), v.join(' | '));
+        return `${JSON.stringify(probe)}; violations: ${[...new Set(v)].join(', ')}`;
+      });
+    } finally {
+      await sCtx.close();
+    }
+
     console.log('\nAppearance (approved baseline and control)');
     const screens: { file: string; view: ViewSpec; query: string; prepare?: (p: Page) => Promise<void> }[] = [
       { file: 'tablet-light-01-month.png', view: { width: 1024, height: 768, scheme: 'light' }, query: '' },
@@ -483,6 +771,42 @@ async function main(): Promise<void> {
         return `vs control ${px(vsControl)}, vs approved ${px(vsApproved)}`;
       });
     }
+
+    // Rota Import: the one approved screen whose copy depends on OCR being available.
+    const rotaShot = async (base: string) => {
+      const c = await newContext(browser, { width: 1440, height: 900, scheme: 'dark' });
+      const p = await c.newPage();
+      const issues = watchProblems(p);
+      await openApp(p, `${base}/?frame=mac#/calendar/month`);
+      await p.mouse.move(0, 0);
+      await openRotaImport(p);
+      const png = await screenshot(p);
+      const card = await p.locator('section.card', { has: p.locator('#dest-title') }).boundingBox();
+      await c.close();
+      return { png, card, issues };
+    };
+    const approvedRota = await readFile(path.join(APPROVED, 'desktop-dark-09-rota-upload.png'));
+    const strictRota = await rotaShot(strict.base);
+    const ocrRota = await rotaShot(pwa.base);
+    if (takeShots) await writeFile(path.join(SHOTS, 'pwa-ocr-rota-upload-desktop-dark-1440x900.png'), ocrRota.png);
+    await check(`desktop-dark-09-rota-upload.png: the strict build matches the approved screen (tolerance ${pct(MAX_MISMATCH)})`, async () => {
+      const d = await comparePngs(browser, strictRota.png, approvedRota);
+      assert(strictRota.issues.length === 0, strictRota.issues.join(' | '));
+      assert(d.sizeMatch && d.mismatch <= MAX_MISMATCH, `vs approved ${pct(d.mismatch)}`);
+      return `vs approved ${px(d)}`;
+    });
+    await check('desktop-dark-09-rota-upload.png with OCR: differs only inside the Import details card (the UI’s existing copy for an available engine)', async () => {
+      const d = await comparePngs(browser, ocrRota.png, approvedRota);
+      assert(ocrRota.issues.length === 0, ocrRota.issues.join(' | '));
+      assert(d.sizeMatch && ocrRota.card, 'size or card');
+      const card = ocrRota.card!;
+      const box = d.box;
+      if (box) {
+        const inside = box.x0 >= card.x && box.y0 >= card.y && box.x1 <= card.x + card.width && box.y1 <= card.y + card.height;
+        assert(inside, `changes at ${JSON.stringify(box)} outside the card ${JSON.stringify(card)}`);
+      }
+      return `${px(d)} differ, all inside the card at x ${Math.round(card.x)}-${Math.round(card.x + card.width)}, y ${Math.round(card.y)}-${Math.round(card.y + card.height)}${box ? ` (changed area x ${box.x0}-${box.x1}, y ${box.y0}-${box.y1})` : ''}`;
+    });
 
     // The same screen rendered from the offline shell cache.
     await check('mobile-dark-02-month.png rendered OFFLINE from the shell cache matches the approved screen', async () => {
