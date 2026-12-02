@@ -9,7 +9,13 @@ All notable changes to SYNC LIFE. Versions before 1.0 are prototypes and are not
 - Shared contract v0.1.0: TypeScript types, strict zod validators and synthetic cross-stream fixtures (DST, recurrence, overnight shifts, authorisation matrix, scenarios), with 10 contract tests.
 - `docs/WORKSTREAMS.md` kickoff record, CI workflow, ADR-009 to ADR-012.
 
+- First integration of all five streams: calendar engine (wired into the UI), sync backend simulation and client with Postgres RLS harness, rota import with OCR benchmark, platform services with hardened Electron and Capacitor shells, UI on contract v0.1.
+- UI fidelity pass against the owner's original mockup (`docs/design/mockups/`), with a matching day/white mode; side-by-side fidelity sheets in `docs/ui/fidelity/`.
+- Contract v0.2 consolidation plan and the integration 1 review request (`docs/reviews/`).
+
 ### Changed
+- Design tokens are emitted as static CSS (strict CSP without hashes).
+- Synthetic demo data now mirrors the mockup: both partners on Day/Late/Night/OFF rota shifts.
 - Phase 1 prototype moved from the repository root to `apps/ui` (history preserved). New UI screenshots go to `docs/ui/screenshots/`.
 
 ## [0.1.0-phase1] - 2026-12-01 (branch `phase-1/visual-prototype`, not merged)
