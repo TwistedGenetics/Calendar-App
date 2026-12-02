@@ -14,6 +14,17 @@ export interface MainWindowInput {
   preloadPath: string;
   isPackaged: boolean;
   darkMode: boolean;
+  /** 'os' when Electron safeStorage (macOS Keychain) can encrypt; otherwise 'memory'. */
+  secureProtection: 'os' | 'memory';
+}
+
+/** The only value main passes to the preload: how secure storage will be protected (ADR-020). */
+export const SECURE_PROTECTION_ARG = '--synclife-secure-protection=';
+
+/** Reads the protection from the renderer's argv; anything unexpected means 'memory'. */
+export function parseSecureProtectionArg(argv: readonly unknown[]): 'os' | 'memory' {
+  const values = argv.filter((a): a is string => typeof a === 'string' && a.startsWith(SECURE_PROTECTION_ARG));
+  return values.length === 1 && values[0] === `${SECURE_PROTECTION_ARG}os` ? 'os' : 'memory';
 }
 
 export function createMainWindowOptions(input: MainWindowInput): BrowserWindowOptionsLike {
@@ -46,6 +57,7 @@ export function createMainWindowOptions(input: MainWindowInput): BrowserWindowOp
       autoplayPolicy: 'document-user-activation-required',
       // Middle-click "open in new window" is also blocked by the window-open handler.
       disableBlinkFeatures: 'Auxclick',
+      additionalArguments: [`${SECURE_PROTECTION_ARG}${input.secureProtection === 'os' ? 'os' : 'memory'}`],
     },
   };
 }

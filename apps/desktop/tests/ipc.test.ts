@@ -129,7 +129,8 @@ test('end to end: renderer adapter -> preload bridge -> IPC handlers -> services
       return structuredClone(await byChannel.get(channel)!(appEvent(), ...structuredClone(args)));
     },
   };
-  const platform = createElectronPlatform(createPreloadBridge(ipcRenderer));
+  const platform = createElectronPlatform(createPreloadBridge(ipcRenderer, 'os'));
+  assert.equal(platform.secureStorage.protection, 'os');
 
   await platform.secureStorage.set('auth.session', TOKEN);
   assert.equal(store.get('auth.session'), TOKEN);
@@ -157,9 +158,17 @@ test('end to end: renderer adapter -> preload bridge -> IPC handlers -> services
   // Invalid input is stopped in the preload and never reaches ipcRenderer.
   const before = invoked.length;
   await assert.rejects(platform.secureStorage.set('bad key', 'x'));
-  const bridge = createPreloadBridge(ipcRenderer);
+  const bridge = createPreloadBridge(ipcRenderer, 'os');
   assert.equal((await bridge.secureSet('bad key' as string, 'x')).ok, false);
   assert.equal(invoked.length, before);
+
+  // Without OS encryption (protection 'memory'), secrets stay in the renderer and never cross IPC.
+  const memoryPlatform = createElectronPlatform(createPreloadBridge(ipcRenderer, 'memory'));
+  assert.equal(memoryPlatform.secureStorage.protection, 'memory');
+  const sent = invoked.length;
+  await memoryPlatform.secureStorage.set('auth.session', TOKEN);
+  assert.equal(await memoryPlatform.secureStorage.get('auth.session'), TOKEN);
+  assert.equal(invoked.length, sent, 'nothing sent to the main process');
 });
 
 test('preload bridge is frozen, exposes no generic invoke and survives IPC failures', async () => {
@@ -178,9 +187,11 @@ test('preload bridge is frozen, exposes no generic invoke and survives IPC failu
     'secureClear',
     'secureDelete',
     'secureGet',
+    'secureProtection',
     'secureSet',
     'version',
   ]);
+  assert.equal(bridge.secureProtection, 'memory', 'no flag from main: memory');
   const r = await bridge.secureGet('auth.session');
   assert.deepEqual(r, { ok: false, error: { code: 'internal', message: 'Desktop bridge call failed' } });
   const weird = createPreloadBridge({ invoke: async () => ({ ok: true }) });

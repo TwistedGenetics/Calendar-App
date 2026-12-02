@@ -78,11 +78,13 @@ test('main process uses the hardened building blocks', async () => {
 
 test('preload exposes only the validated bridge', async () => {
   const preload = await source('preload.ts');
-  assert.match(preload, /exposeInMainWorld\(ELECTRON_BRIDGE_GLOBAL, createPreloadBridge\(electron\.ipcRenderer\)\)/);
+  assert.match(preload, /exposeInMainWorld\(ELECTRON_BRIDGE_GLOBAL, createPreloadBridge\(electron\.ipcRenderer, parseSecureProtectionArg\(process\.argv\)\)\)/);
   assert.equal((preload.match(/exposeInMainWorld/g) ?? []).length, 1);
   const bridge = await source('preload-bridge.ts');
   assert.doesNotMatch(bridge, /ipc\.(send|on|sendSync)\(|ipcRenderer\b(?!Like)/);
-  assert.doesNotMatch(bridge + preload, /node:|from 'fs'|from 'path'|process\./);
+  assert.doesNotMatch(bridge + preload, /node:|from 'fs'|from 'path'/);
+  // The only process access: reading main's protection flag from argv.
+  assert.deepEqual([...(bridge + preload).matchAll(/process\.[a-zA-Z]+/g)].map((m) => m[0]), ['process.argv']);
 });
 
 test('desktop build has no style-hash workaround left (platform-002 landed)', async () => {
