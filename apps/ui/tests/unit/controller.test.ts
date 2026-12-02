@@ -154,7 +154,7 @@ async function samImport(h: Awaited<ReturnType<typeof createHarness>>, choices?:
       batch,
       proposal,
       decisions: approvalDecisions(rows, proposal),
-      markers: planRestMarkers(batch, rows, template, uuid),
+      markers: planRestMarkers(batch, rows, template, uuid, proposal),
       counts: importCounts(rows, proposal),
       calendarId: 'sam-work' as const,
       coverageUntil: batch.dateRange!.end,
@@ -172,7 +172,7 @@ test('rota import goes through rota-import approve() as ONE atomic batch, and it
   if (!r.ok) return;
   assert.deepEqual([request.counts.added, request.counts.changed, request.counts.removed], [11, 1, 1]);
   const imported = h.state.events.filter((e) => e.importBatchId === batch.batchId);
-  assert.equal(imported.length, 12, '6 shifts + 1 leave day + 5 rest-day markers (Sat 2 Jan replaced by OFF)');
+  assert.equal(imported.length, 13, '6 new shifts + Tue 29 Dec changed in place (now stamped with this import) + 1 leave day + 5 rest-day markers (Sat 2 Jan replaced by OFF)');
   assert.ok(imported.filter((e) => e.type === 'rest').every((e) => e.allDay && e.shiftCode === 'OFF'), 'markers use the v0.2 rest kind');
   assert.equal(h.state.events.filter((e) => e.calendarId === 'sam-work' && e.start.toISOString().startsWith('2027-01-02') && e.type === 'shift').length, 0, 'the night was removed by choice');
   const stored = h.backend().inspect.event(request.proposal.updates[0]!.existing.id)!;

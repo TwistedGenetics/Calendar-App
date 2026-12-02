@@ -297,7 +297,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
     if (!review || !proposal || !counts || issueCount > 0 || !allowed || importing) return;
     setImporting(true);
     setImportError(null);
-    const markers = planRestMarkers(review.batch, rows, review.template, randomUuid);
+    const markers = planRestMarkers(review.batch, rows, review.template, randomUuid, proposal);
     // One atomic batch through @synclife/rota-import approve(): everything is imported or nothing is.
     const r = await commands.importRota({
       batch: review.batch,

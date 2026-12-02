@@ -9,10 +9,12 @@
 // the new rota are only removed by explicit choice, and the destination is always
 // the importing user's own work calendar.
 //
-// Rest-day markers (contract v0.2 kind `rest`, proposal ui-004): today's
-// rota-import compare() does not propose markers for OFF entries, so the UI adds
-// them to the SAME atomic batch (see controller.importRota) and to the receipt's
-// inverse. Remove `planRestMarkers` once rota-import proposes markers itself.
+// Rest-day markers (contract v0.2 kind `rest`, proposal ui-004): rota-import
+// compare() now proposes them itself (additions for OFF/leave entries, updates when
+// a shift replaces a marker), and approve() writes them in its one atomic batch.
+// `planRestMarkers` only adds what a proposal does not cover (a v0.1 batch, or an
+// older adapter), so the same marker is never written twice; with today's package it
+// plans nothing. A rest day the user keeps a shift on is excluded (approvalDecisions).
 import type {
   ApprovalDecisions,
   BatchOperation,
@@ -223,8 +225,10 @@ export function uncertainTime(row: RotaRow): number | null {
 /** The user's explicit decisions in the contract's terms. */
 export function approvalDecisions(rows: ReviewRow[], proposal: ImportProposal): ApprovalDecisions {
   const listed = new Set([...proposal.additions.map((a) => a.draftId), ...proposal.updates.map((u) => u.proposed.draftId), ...proposal.duplicates.map((d) => d.draftId), ...proposal.unresolvedDraftIds]);
+  // An OFF entry over an existing shift the user keeps writes no rest-day marker.
+  const keptOverShift = (r: ReviewRow) => r.include && r.kind === 'off' && r.status === 'cancelled' && r.decision !== 'remove';
   return {
-    excluded: rows.filter((r) => !r.include && listed.has(r.id)).map((r) => r.id),
+    excluded: rows.filter((r) => (!r.include || keptOverShift(r)) && listed.has(r.id)).map((r) => r.id),
     removeCancelled: rows.filter((r) => r.include && r.status === 'cancelled' && r.decision === 'remove').flatMap((r) => r.cancellations.map((e) => e.id)),
   };
 }
@@ -235,16 +239,22 @@ export interface MarkerPlan {
   deletes: CalendarEvent[];
 }
 
-/** Rest-day markers for included OFF entries, and markers a new shift replaces (see header). */
-export function planRestMarkers(batch: DraftBatch, rows: ReviewRow[], template: RotaTemplate, newId: () => string): MarkerPlan {
+/**
+ * Rest-day markers for included OFF entries, and markers a new shift replaces, that
+ * the proposal does not already write (see header).
+ */
+export function planRestMarkers(batch: DraftBatch, rows: ReviewRow[], template: RotaTemplate, newId: () => string, proposal: ImportProposal): MarkerPlan {
   const creates: EventDraft[] = [];
   const deletes = new Map<string, CalendarEvent>();
+  const proposed = new Set([...proposal.additions.map((a) => a.draftId), ...proposal.updates.map((u) => u.proposed.draftId), ...proposal.duplicates.map((d) => d.draftId)]);
+  const handled = new Set([...proposal.updates.map((u) => u.existing.id), ...proposal.duplicates.map((d) => d.existing.id)]);
   for (const row of rows) {
     if (!row.include || !row.date) continue;
     const draft = batch.shifts.find((s) => s.draftId === row.id);
     const date = draft?.date.value;
     if (!draft || !date) continue;
     if (row.kind === 'off' && (row.status === 'off' || (row.status === 'cancelled' && row.decision === 'remove'))) {
+      if (proposed.has(row.id)) continue;
       const def = template.codes.find((c) => norm(c.code) === norm(draft.code.value));
       if (!def) continue;
       creates.push({
@@ -260,7 +270,7 @@ export function planRestMarkers(batch: DraftBatch, rows: ReviewRow[], template: 
         source: { type: 'rota-import', importBatchId: batch.batchId, sourceFingerprint: batch.sourceFingerprint },
       });
     } else if ((row.status === 'new' || row.status === 'changed' || row.status === 'leave') && row.issues.length === 0) {
-      for (const m of row.replacesMarkers) deletes.set(m.id, m);
+      for (const m of row.replacesMarkers) if (!handled.has(m.id)) deletes.set(m.id, m);
     }
   }
   return { creates, deletes: [...deletes.values()] };

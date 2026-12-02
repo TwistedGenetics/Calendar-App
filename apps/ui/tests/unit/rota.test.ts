@@ -5,7 +5,7 @@ import { NOW } from './setup';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IDS } from '@synclife/contracts/fixtures';
-import { parseEventDraft, type CalendarEvent, type DraftBatch, type RotaTemplate } from '@synclife/contracts';
+import { parseEventDraft, type ApprovalDecisions, type CalendarEvent, type DraftBatch, type ImportProposal, type RotaTemplate } from '@synclife/contracts';
 import { approvalDecisions, emptyChoices, importCounts, planRestMarkers, problemNote, reviewRows, summaryText, uncertainTime, type RowChoices } from '../../src/domain/rota';
 import { DEFAULT_CALENDARS } from '../../src/data/demo';
 import { buildSeedEvents } from '../../src/data/seed';
@@ -59,9 +59,10 @@ test('Jamie’s sample through the real pipeline: w/c 7 Dec, five rows, Friday�
   const counts = importCounts(rows, proposal);
   assert.equal(summaryText(counts), 'This will add 2 shifts, mark 1 rest day, change 1 shift. 1 shift is already in your calendar.', 'the approved Review Shifts wording');
   assert.deepEqual([counts.added, counts.changed, counts.removed, counts.skipped], [3, 1, 0, 1]);
-  const markers = planRestMarkers(batch, rows, (await read('jamie')).template, uuid);
-  assert.equal(markers.creates.length, 1);
-  const off = markers.creates[0]!;
+  assert.deepEqual(planRestMarkers(batch, rows, (await read('jamie')).template, uuid, proposal), { creates: [], deletes: [] }, 'rota-import proposes the marker itself');
+  const restAdds = proposal.additions.map((a) => a.draft).filter((d) => d.kind === 'rest');
+  assert.equal(restAdds.length, 1);
+  const off = restAdds[0]!;
   assert.deepEqual(off.timing === 'all-day' && [off.startDate, off.endDate, off.kind, off.title, off.shiftCode], ['2026-12-10', '2026-12-11', 'rest', 'OFF', 'OFF']);
   assert.ok(parseEventDraft(off).ok && off.calendarId === IDS.jamieWork && off.source?.importBatchId === batch.batchId);
   assert.equal(proposal.updates[0]!.proposed.draft.shiftCode, 'D');
@@ -120,7 +121,8 @@ test('shifts missing from the new rota are only removed after an explicit "remov
   const missing = answered.shifts[5]!.draftId;
   const keep = view(adapter, answered, { excluded: new Set(), decisions: new Map([[missing, 'keep']]) });
   assert.deepEqual(approvalDecisions(keep.rows, keep.proposal).removeCancelled, [], 'nothing is removed without a decision');
-  assert.equal(planRestMarkers(answered, keep.rows, template, uuid).creates.length, 4, 'no rest-day marker over a kept shift');
+  assert.equal(planRestMarkers(answered, keep.rows, template, uuid, keep.proposal).creates.length, 0, 'the proposal carries the markers');
+  assert.equal(restMarkersWritten(keep.proposal, approvalDecisions(keep.rows, keep.proposal)), 4, 'no rest-day marker over a kept shift');
   const remove = view(adapter, answered, { excluded: new Set(), decisions: new Map([[missing, 'remove']]) });
   const decisions = approvalDecisions(remove.rows, remove.proposal);
   assert.equal(decisions.removeCancelled.length, 1);
@@ -128,7 +130,7 @@ test('shifts missing from the new rota are only removed after an explicit "remov
   assert.equal(removed.timing === 'timed' && removed.start.slice(0, 10), '2027-01-02');
   const counts = importCounts(remove.rows, remove.proposal);
   assert.deepEqual([counts.added, counts.changed, counts.removed], [11, 1, 1], '6 new shifts + 4 rest days + 1 leave day; Tue 29 Dec changed; Sat 2 Jan removed');
-  assert.equal(planRestMarkers(answered, remove.rows, template, uuid).creates.length, 5, 'the removed day is marked OFF');
+  assert.equal(restMarkersWritten(remove.proposal, decisions), 5, 'the removed day is marked OFF');
   const night = remove.proposal.additions.find((a) => a.draft.timing === 'timed' && a.draft.start.startsWith('2027-01-08'))!.draft;
   assert.equal(night.timing === 'timed' && night.end, '2027-01-09T06:00:00Z', 'night shift ends the next morning');
   assert.ok(remove.proposal.additions.every((a) => a.draft.calendarId === IDS.samWork && a.draft.source?.type === 'rota-import'));
@@ -139,7 +141,11 @@ test('excluded rows are skipped, do not block import and are passed to approve()
   const excluded = new Set([5, 8, 13].map((i) => batch.shifts[i]!.draftId));
   const { rows, proposal } = view(adapter, batch, { excluded, decisions: new Map() });
   assert.equal(rows.reduce((n, r) => n + r.issues.length, 0), 0);
-  assert.deepEqual(approvalDecisions(rows, proposal).excluded.sort(), [batch.shifts[8]!.draftId, batch.shifts[13]!.draftId].sort(), 'only drafts the proposal lists can be excluded');
+  assert.deepEqual(
+    approvalDecisions(rows, proposal).excluded.sort(),
+    [5, 8, 13].map((i) => batch.shifts[i]!.draftId).sort(),
+    'all three are listed by the proposal (row 5 is a rest day, which rota-import now proposes as a marker)',
+  );
 });
 
 test('pipeline notes: provenance is not shown, problems are', () => {
@@ -176,3 +182,9 @@ test('imports may only target the importing user’s own work calendar', () => {
   assert.equal(canImportRota(DEFAULT_CALENDARS['sam-work'], 'jamie'), false);
   assert.equal(canImportRota(DEFAULT_CALENDARS.family, 'jamie'), false);
 });
+
+/** Rest-day markers approve() would write: proposed rest additions the user did not exclude. */
+function restMarkersWritten(proposal: ImportProposal, decisions: ApprovalDecisions): number {
+  const excluded = new Set(decisions.excluded);
+  return proposal.additions.filter((a) => a.draft.kind === 'rest' && !excluded.has(a.draftId)).length;
+}
