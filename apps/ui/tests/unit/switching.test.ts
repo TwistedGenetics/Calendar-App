@@ -15,7 +15,7 @@ import type { EditorValues } from '../../src/model/mapping';
 import { describeError } from '../../src/model/errors';
 import { connectionProblemText, type AppConnection, type ConnectionConfig } from '../../src/services/connection';
 import { createDemoConnection, DEMO_EMAILS, DEMO_PASSWORD } from '../../src/services/demoConnection';
-import { createServerConnection, diagnose, namespacedSecureStorage, observeFetch, serverNamespace } from '../../src/services/remoteConnection';
+import { createServerConnection, diagnose, namespacedSecureStorage, observeFetch, problemFromReason, serverNamespace } from '../../src/services/remoteConnection';
 import { createHarness } from './harness';
 
 const uuid = sequentialUuids('5300');
@@ -315,4 +315,17 @@ test('ISS-032: errors in server mode use the connection wording, with what was (
   assert.equal(describeError({ code: 'offline', message: 'x' }, 'import', undefined, text), 'Can’t reach calendar.example.org. Check the address or try again later. Nothing was imported.');
   assert.equal(describeError({ code: 'offline', message: 'x' }, 'import'), 'You’re offline. Rota imports need a connection. Nothing was imported.', 'demo wording unchanged');
   assert.equal(describeError({ code: 'conflict', message: 'x' }, 'save', undefined, text), 'Someone changed this since you opened it. Choose which version to keep.', 'server answers keep their own wording');
+});
+
+test('ui-008 (v0.3): the transport’s own reason decides; the observed fetch is only the fallback', () => {
+  const misleading = { kind: 'http' as const, status: 200, json: true };
+  const e = (reason: string, code: 'offline' | 'unknown' = 'offline', status?: number) => ({ code, message: 'x', reason, ...(status ? { status } : {}) });
+  assert.equal(diagnose(e('device_offline'), misleading, false), 'device-offline');
+  assert.equal(diagnose(e('network'), misleading, false), 'unreachable');
+  assert.equal(diagnose(e('timeout'), misleading, false), 'unreachable');
+  assert.equal(diagnose(e('network'), misleading, true), 'device-offline', 'navigator.onLine false: the device');
+  assert.equal(diagnose(e('server_error', 'unknown', 502), misleading, false), 'server-error');
+  assert.equal(diagnose(e('bad_response', 'unknown', 404), misleading, false), 'not-synclife');
+  assert.equal(problemFromReason({ reason: 'rate_limited' }), undefined, 'server answers keep their own wording');
+  assert.equal(problemFromReason({}), undefined);
 });

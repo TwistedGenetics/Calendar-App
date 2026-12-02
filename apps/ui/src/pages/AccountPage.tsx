@@ -9,9 +9,9 @@ import { LuArrowLeft, LuCircleAlert, LuCopy, LuHouse, LuLogOut, LuMonitorSmartph
 import { PASSWORD_MIN_LENGTH } from '@synclife/contracts';
 import { useStore, type AuthScreen } from '../state/store';
 import type { FormOutcome } from '../state/controller';
-import { AppIcon, Segmented } from '../components/ui';
+import { AppIcon, Segmented, Switch } from '../components/ui';
 import { formatFullDate, formatTime } from '../domain/dates';
-import type { ConnectionMode } from '../services/connection';
+import { offersPersistentSignIn, type ConnectionMode } from '../services/connection';
 import { remoteConnectionAvailable } from '../services/remoteConnection';
 
 type Errors = Record<string, string>;
@@ -171,20 +171,51 @@ function ChooseConnection({ onBack }: { onBack?: () => void }) {
 
 /** The connection sign-in and create-account act on: the pending one chosen on "Connect to", else the current one. */
 function useAuthTarget() {
-  const { state, authConnection } = useStore();
-  return { view: state.pendingConnection ?? state.connection, demo: authConnection().demo };
+  const { state, authConnection, platform } = useStore();
+  const target = authConnection();
+  return { view: state.pendingConnection ?? state.connection, demo: target.demo, persistOffered: offersPersistentSignIn(platform.secureStorage?.protection, target) };
+}
+
+/** ADR-020 opt-in, in the editor's switch style. Offered only where the platform keeps it protected. */
+function StaySignedIn({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div className="field">
+      <div className="inline-check">
+        <Switch checked={checked} onChange={onChange} label="Stay signed in on this device" id="stay-signed-in" describedBy="stay-signed-in-hint" />
+        <label htmlFor="stay-signed-in">Stay signed in on this device</label>
+      </div>
+      <p className="hint" id="stay-signed-in-hint">
+        Kept in this device’s secure storage. Signing out removes it.
+      </p>
+    </div>
+  );
+}
+
+/** The session ended under this account (ISS-058): what happened, and that waiting changes are kept. */
+function SessionEnded() {
+  const { state } = useStore();
+  const ended = state.sessionEnded;
+  if (!ended) return null;
+  const waiting = ended.pending ? ` ${ended.pending} change${ended.pending === 1 ? '' : 's'} waiting on this device ${ended.pending === 1 ? 'is' : 'are'} kept and will sync after you sign in.` : '';
+  return (
+    <div className="perm-banner ro acct-alert" role="status">
+      <LuCircleAlert aria-hidden="true" />
+      Your session on this device has ended. Sign in again as {ended.name} to carry on.{waiting}
+    </div>
+  );
 }
 
 function SignIn() {
   const { dispatch, commands } = useStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [persist, setPersist] = useState(false);
   const form = useForm();
-  const { view, demo } = useAuthTarget();
+  const { view, demo, persistOffered } = useAuthTarget();
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void form.run(
-      () => commands.signIn(email, password),
+      () => commands.signIn(email, password, persistOffered && persist),
       () => {
         const errs: Errors = {};
         if (!email.trim()) errs.email = 'Enter your email address.';
@@ -196,6 +227,7 @@ function SignIn() {
   return (
     <Shell title="Sign in" sub={view.mode === 'demo' ? 'Demo (on this device)' : `Household server: ${view.label}`} onBack={() => dispatch({ type: 'showAuth', screen: 'choose' })}>
       <form className="card acct-card" onSubmit={submit} noValidate aria-label="Sign in">
+        <SessionEnded />
         <FormAlert message={form.message} />
         <Field label="Email" error={form.errors.email}>
           {(p) => <input {...p} className="input" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />}
@@ -203,6 +235,7 @@ function SignIn() {
         <Field label="Password" error={form.errors.password}>
           {(p) => <input {...p} className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />}
         </Field>
+        {persistOffered ? <StaySignedIn checked={persist} onChange={setPersist} /> : null}
         <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={form.busy} aria-busy={form.busy}>
           Sign in
         </button>
@@ -240,11 +273,13 @@ function CreateAccount() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [persist, setPersist] = useState(false);
+  const { persistOffered } = useAuthTarget();
   const form = useForm();
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void form.run(
-      () => commands.signUp(name, email, password),
+      () => commands.signUp(name, email, password, persistOffered && persist),
       () => {
         const errs: Errors = {};
         if (!name.trim()) errs.displayName = 'Enter your name.';
@@ -267,6 +302,7 @@ function CreateAccount() {
         <Field label="Password" error={form.errors.password} hint={`At least ${PASSWORD_MIN_LENGTH} characters.`}>
           {(p) => <input {...p} className="input" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />}
         </Field>
+        {persistOffered ? <StaySignedIn checked={persist} onChange={setPersist} /> : null}
         <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={form.busy} aria-busy={form.busy}>
           Create Account
         </button>

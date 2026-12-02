@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IDS } from '@synclife/contracts/fixtures';
 import { parseEventDraft, type ApprovalDecisions, type CalendarEvent, type DraftBatch, type ImportProposal, type RotaTemplate } from '@synclife/contracts';
-import { approvalDecisions, emptyChoices, importCounts, planRestMarkers, problemNote, reviewRows, summaryText, uncertainTime, type RowChoices } from '../../src/domain/rota';
+import { approvalDecisions, emptyChoices, fromTemplate, importCounts, planRestMarkers, problemNote, reviewRows, summaryText, uncertainTime, type RowChoices } from '../../src/domain/rota';
 import { DEFAULT_CALENDARS } from '../../src/data/demo';
 import { buildSeedEvents } from '../../src/data/seed';
 import { sampleRota } from '../../src/data/sampleRota';
@@ -188,3 +188,21 @@ function restMarkersWritten(proposal: ImportProposal, decisions: ApprovalDecisio
   const excluded = new Set(decisions.excluded);
   return proposal.additions.filter((a) => a.draft.kind === 'rest' && !excluded.has(a.draftId)).length;
 }
+
+test('v0.3 FieldEvidence.source decides whether a time came from the template; the note is not parsed when source is set', async () => {
+  const ev = (over: object) => ({ value: '08:00', confidence: 0.8, ...over }) as Parameters<typeof fromTemplate>[0];
+  assert.equal(fromTemplate(ev({ source: 'template' })), true);
+  assert.equal(fromTemplate(ev({ source: 'printed', note: 'From your template for D.' })), false, 'source wins over the note');
+  assert.equal(fromTemplate(ev({ source: 'user' })), false);
+  assert.equal(fromTemplate(ev({ note: 'From your template for D.' })), true, 'v0.2 batches without source: the note is still read');
+  assert.equal(fromTemplate(ev({})), false);
+  // In the review: a template time at medium confidence is not flagged on its own; a printed one is.
+  const { adapter, batch } = await read('jamie');
+  const shift = batch.shifts[0]!;
+  const tweak = (source: 'template' | 'printed'): DraftBatch => ({
+    ...batch,
+    shifts: [{ ...shift, start: { ...shift.start, confidence: 0.7, source }, end: { ...shift.end, confidence: 0.7, source } }, ...batch.shifts.slice(1)],
+  });
+  assert.equal(view(adapter, tweak('template')).rows[0]!.start.confidence, 'high');
+  assert.equal(view(adapter, tweak('printed')).rows[0]!.start.confidence, 'medium');
+});

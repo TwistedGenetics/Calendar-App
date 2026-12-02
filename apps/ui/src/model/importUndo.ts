@@ -127,3 +127,29 @@ export function undoWaitingText(unreachableHost: string | null): string {
     ? `Undo is waiting: can’t reach ${unreachableHost}. The import will be undone in one step when it can be reached; until then its shifts stay in your calendar.`
     : 'Undo is waiting: you’re offline. The import will be undone in one step when you’re back online; until then its shifts stay in your calendar.';
 }
+
+// ---------------------------------------------------------------- retention (ADR-021)
+
+const DAY_MS = 86_400_000;
+
+/** Undo of an import needs every entry it removed; after the retention period those are purged. */
+export function importUndoExpired(at: Date, now: Date, retentionDays: number | null): boolean {
+  return retentionDays !== null && now.getTime() - at.getTime() > retentionDays * DAY_MS;
+}
+
+const keptFor = (days: number | null) => (days === null ? 'are only kept for a limited time' : `are kept for ${days} day${days === 1 ? '' : 's'}`);
+
+/** Why "Undo import" is not offered (Rota Import, Recent imports). */
+export function importUndoExpiredText(retentionDays: number | null): string {
+  return `Undo isn’t available: deleted entries ${keptFor(retentionDays)}, and this import is older than that.`;
+}
+
+/** restoreEvent refused with reason restore_expired. */
+export function restoreExpiredText(title: string, retentionDays: number | null): string {
+  return `“${title}” can’t be restored: deleted entries ${keptFor(retentionDays)}, and it was deleted before that.`;
+}
+
+/** Import undo refused because entries it removed were purged (reason restore_expired). Nothing was undone. */
+export function undoExpiredText(retentionDays: number | null): string {
+  return `Nothing was undone: this import removed entries that are no longer kept (deleted entries ${keptFor(retentionDays)}).`;
+}

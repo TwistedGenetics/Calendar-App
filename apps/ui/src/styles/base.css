@@ -97,6 +97,29 @@ ol {
   border: 0;
 }
 
+/* The skip link is drawn only while it has keyboard focus, in the outline button style (WCAG 2.4.7). */
+.skip-link:focus {
+  position: fixed !important;
+  top: 0.5rem;
+  left: 0.5rem;
+  z-index: 200;
+  display: inline-flex;
+  align-items: center;
+  width: auto;
+  height: auto;
+  min-height: 2.75rem;
+  margin: 0;
+  padding: 0 1.05rem;
+  clip: auto;
+  overflow: visible;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 650;
+  text-decoration: none;
+}
+
 .muted {
   color: var(--muted);
 }

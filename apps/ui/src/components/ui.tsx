@@ -57,12 +57,15 @@ export function Switch({
   label,
   disabled,
   id,
+  describedBy,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   label: string;
   disabled?: boolean;
   id?: string;
+  /** id of a hint that describes the switch */
+  describedBy?: string;
 }) {
   return (
     <button
@@ -72,6 +75,7 @@ export function Switch({
       className="switch"
       aria-checked={checked}
       aria-label={label}
+      aria-describedby={describedBy}
       disabled={disabled}
       onClick={() => onChange(!checked)}
     />

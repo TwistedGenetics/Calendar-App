@@ -73,6 +73,8 @@ export function namespacedSecureStorage(inner: SecureStorage, namespace: string)
   const written = new Set<string>();
   const k = (key: string) => `${key}:${namespace}`;
   return {
+    // The same protection as the platform storage underneath (ADR-020 decides on it).
+    ...(inner.protection !== undefined ? { protection: inner.protection } : {}),
     get: (key) => inner.get(k(key)),
     async set(key, value) {
       written.add(key);
@@ -131,6 +133,11 @@ const deviceOffline = () => (globalThis as { navigator?: { onLine?: boolean } })
  * and navigator.onLine tell them apart.
  */
 export function diagnose(error: ContractError, last: FetchOutcome | null, offline: boolean = deviceOffline()): ConnectionProblem | null {
+  // v0.3 (ui-008): the transport says why. Its reasons are used as they are.
+  const fromReason = problemFromReason(error, offline);
+  if (fromReason !== undefined) return fromReason;
+  // FALLBACK for a transport without ui-008 reasons (sync before Stream C's sprint 4 change):
+  // inferred from the observed fetch. Delete with observeFetch once every transport sets `reason`.
   if (error.code === 'offline') {
     if (offline) return 'device-offline';
     return 'unreachable';
@@ -144,6 +151,26 @@ export function diagnose(error: ContractError, last: FetchOutcome | null, offlin
     return 'server-error';
   }
   return null;
+}
+
+/**
+ * The transport's own reason (contract v0.3 KnownErrorReason, ui-008), or undefined when it gave
+ * none of these. `network` and `timeout` while the device reports no network are the device's.
+ */
+export function problemFromReason(error: Pick<ContractError, 'reason' | 'status'>, offline: boolean = deviceOffline()): ConnectionProblem | null | undefined {
+  switch (error.reason) {
+    case 'device_offline':
+      return 'device-offline';
+    case 'network':
+    case 'timeout':
+      return offline ? 'device-offline' : 'unreachable';
+    case 'server_error':
+      return 'server-error';
+    case 'bad_response':
+      return 'not-synclife';
+    default:
+      return undefined;
+  }
 }
 
 // ---------------------------------------------------------------- connection

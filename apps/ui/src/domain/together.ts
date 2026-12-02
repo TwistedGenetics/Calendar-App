@@ -86,19 +86,24 @@ export function describeReason(reason: WindowReason, w: EngineWindow, source: To
     case 'event-starts':
     case 'event-ends': {
       const record = source.records[reason.eventId];
-      const plain = record && record.timing === 'timed' && !record.recurrence ? record : null;
       const title = record?.title ?? 'event';
       const slot = reason.userId ? source.index.userSlots[reason.userId] : undefined;
       const name = slot ? source.index.members[slot].name : 'Partner';
       const travel = reason.travelMinutes;
+      // engine-004 (ISS-049): `eventTime` is when the event, or the piece of it that is left, starts or
+      // ends; `absenceEventId` when leave made that boundary. Without them (an engine before v0.3) the
+      // time comes from the window, never from the stored event: leave can cut an event short.
+      const extra = reason as { eventTime?: string; absenceEventId?: string };
+      const absence = extra.absenceEventId ? source.records[extra.absenceEventId] : undefined;
       if (reason.code === 'event-starts') {
-        const at = plain ? new Date(plain.start) : new Date(Date.parse(w.end) + travel * MS_MINUTE);
+        const at = extra.eventTime ? new Date(extra.eventTime) : new Date(Date.parse(w.end) + travel * MS_MINUTE);
         if (reason.userId === null) return `Family plan “${title}” at ${formatTime(at)}`;
-        return `${name}’s ${title} starts ${formatTime(at)}${travel ? ` (−${travel} min travel)` : ''}`;
+        return `${name}’s ${title} starts ${formatTime(at)}${absence ? ` after ${absence.title}` : ''}${travel ? ` (−${travel} min travel)` : ''}`;
       }
       const rest = reason.restMinutes;
-      const at = plain ? new Date(plain.end) : new Date(Date.parse(w.start) - (travel + rest) * MS_MINUTE);
+      const at = extra.eventTime ? new Date(extra.eventTime) : new Date(Date.parse(w.start) - (travel + rest) * MS_MINUTE);
       if (reason.userId === null) return `After family plan “${title}” (${formatTime(at)})`;
+      if (absence) return `${name}’s ${title} ends ${formatTime(at)} for ${absence.title}${travel ? ` (+${travel} min travel)` : ''}`;
       const after = rest
         ? ` (+${travel ? `${travel} min travel, ` : ''}${Math.round(rest / 60)} h rest after nights)`
         : travel

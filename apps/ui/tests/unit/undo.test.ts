@@ -13,7 +13,7 @@ import { approvalDecisions, importCounts, planRestMarkers, reviewRows } from '..
 import { sampleRota } from '../../src/data/sampleRota';
 import { templateFor } from '../../src/services/rota';
 import { createDemoConnection, type DemoConnection } from '../../src/services/demoConnection';
-import { entryName, undoConflicts, undoConflictText, undoDifferences, undoDifferenceText, undoWaitingText } from '../../src/model/importUndo';
+import { entryName, importUndoExpired, undoConflicts, undoConflictText, undoDifferences, undoDifferenceText, undoWaitingText } from '../../src/model/importUndo';
 import { buildHouseholdIndex } from '../../src/model/household';
 import type { UiRepository } from '../../src/services/repositoryV2';
 import { contentOf, createHarness } from './harness';
@@ -284,10 +284,8 @@ test('ISS-031: undo of an import that changed an entry brings back its notes and
   assert.equal(h.state.toast?.message, 'Import undone. Your calendar is back as it was.');
 });
 
-// Waits for Stream C (ISS-031: restore keeps every field in the server, cache AND offline queue).
-// Today contract v0.2 rule 2 refuses restoreEvent while offline, so the toast's Undo says
-// "You're offline ... Nothing was restored." Enable at integration once C's fix lands.
-test.todo('ISS-031 (waits for Stream C): undoing a delete while offline queues the restore as pending and brings back notes and location', async () => {
+// ISS-031 with sync-004 (contract v0.3 rule 2): an offline restore is applied here, queued and synced later.
+test('ISS-031: undoing a delete while offline queues the restore as pending and brings back notes and location', async () => {
   const h = await createHarness();
   const id = uuid();
   const saved = await h.commands.saveEvent(
@@ -301,9 +299,108 @@ test.todo('ISS-031 (waits for Stream C): undoing a delete while offline queues t
   await h.commands.setOnline(false);
   await h.commands.undo(undo);
   assert.equal(h.state.sync.pendingOperations, 1, 'the restore waits in the queue');
+  assert.equal(h.state.toast?.message, 'Restored “Parents evening” on this device. It syncs when you’re back online.');
   const local = h.state.records[id]!;
   assert.deepEqual([local.deletedAt, local.notes, local.location], [undefined, 'Bring the reading log', 'School hall'], 'shown back, whole, straight away');
   await h.commands.setOnline(true);
   const server = h.backend().inspect.event(id)!;
   assert.deepEqual([server.deletedAt, server.notes, server.location], [undefined, 'Bring the reading log', 'School hall']);
+});
+
+test('ISS-031 / sync-004: a queued restore that meets a newer revision becomes a restore conflict, explained, never overwritten', async () => {
+  const h = await createHarness();
+  const id = uuid();
+  assert.deepEqual(
+    await h.commands.saveEvent({ calendarId: 'family', title: 'School play', allDay: false, date: '2026-12-10', start: '18:00', end: '19:30', location: 'Hall', notes: '' }, id),
+    { ok: true },
+  );
+  const view = h.state.events.find((e) => e.eventId === id)!;
+  await h.commands.deleteEvent(view.id);
+  const undo = h.state.toast!.undo!;
+  await h.commands.setOnline(false);
+  await h.commands.undo(undo);
+  assert.equal(h.state.sync.pendingOperations, 1);
+  // Meanwhile Sam, on another device, brings it back and moves it.
+  const sam = await h.demo().demo.asPartner(async (partner) => {
+    const tomb = await partner.listEvents({ window: { start: '2026-12-01T00:00:00Z', end: '2026-12-31T00:00:00Z' }, includeDeleted: true });
+    const t = tomb.ok ? tomb.value.find((e) => e.id === id)! : null;
+    const back = await partner.restoreEvent(id, { operationId: uuid(), expectedRevision: t!.revision });
+    if (!back.ok) return back;
+    return partner.updateEvent(id, { title: 'School play (moved)' }, { operationId: uuid(), expectedRevision: back.value.revision });
+  });
+  assert.ok(sam.ok && sam.value.ok, 'the partner changed it');
+  await h.commands.setOnline(true);
+  const conflict = h.state.sync.conflicts.find((c) => c.eventId === id);
+  assert.ok(conflict && conflict.local.kind === 'restore', 'recorded as a restore conflict');
+  assert.equal(h.state.dialog?.kind, 'conflict', 'the conflict is shown');
+  assert.equal(h.backend().inspect.event(id)!.title, 'School play (moved)', 'nothing overwritten');
+  await h.commands.resolveConflict(conflict!, 'remote');
+  assert.equal(h.state.sync.conflicts.length, 0);
+  assert.equal(h.backend().inspect.event(id)!.title, 'School play (moved)', 'Sam’s version kept');
+});
+
+// ---------------------------------------------------------------- retention (ADR-021)
+
+/** The demo connection with Session.retention set and, optionally, purged tombstones (restore_expired). */
+function withRetention(days: number, purged: () => boolean) {
+  const createConnection = () => {
+    const demo = createDemoConnection({ now: () => NOW, newId: sequentialUuids('d000') });
+    return ok({
+      ...demo,
+      async openRepository(): Promise<Result<UiRepository>> {
+        const r = await demo.openRepository();
+        if (!r.ok) return r;
+        const repo = r.value;
+        const expired = { ok: false as const, error: { code: 'not_found' as const, message: 'Purged', reason: 'restore_expired' } };
+        return ok(
+          new Proxy(repo, {
+            get(target, prop) {
+              if (prop === 'getSession') return async () => {
+                const s = await target.getSession();
+                return s.ok ? ok({ ...s.value, retention: { deletedEventDays: days } }) : s;
+              };
+              if (prop === 'restoreEvent' && purged()) return async () => expired;
+              if (prop === 'applyBatch' && purged()) return async () => expired;
+              const v = (target as unknown as Record<string | symbol, unknown>)[prop];
+              return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+            },
+          }),
+        );
+      },
+    });
+  };
+  return createConnection;
+}
+
+test('ADR-021: a restore refused as restore_expired says why, with the retention period', async () => {
+  let purged = false;
+  const h = await createHarness({ createConnection: withRetention(30, () => purged) });
+  assert.equal(h.state.retentionDays, 30, 'Session.retention is read');
+  const view = h.state.events.find((e) => e.title === 'Cinema')!;
+  await h.commands.deleteEvent(view.id);
+  const undo = h.state.toast!.undo!;
+  purged = true;
+  await h.commands.undo(undo);
+  assert.deepEqual([h.state.toast?.tone, h.state.toast?.message], ['error', '“Cinema” can’t be restored: deleted entries are kept for 30 days, and it was deleted before that.']);
+});
+
+test('ADR-021: undo of an import older than the retention period is unavailable, with the reason; a purged entry stops it too', async () => {
+  let clock = NOW;
+  let purged = false;
+  const h = await createHarness({ user: 'sam', createConnection: withRetention(30, () => purged), clock: () => clock });
+  const { batch, request } = await samImport(h);
+  assert.ok((await h.commands.importRota(request)).ok);
+  assert.equal(importUndoExpired(h.state.imports[0]!.at, NOW, 30), false);
+  clock = new Date(NOW.getTime() + 31 * 86_400_000);
+  assert.equal(importUndoExpired(h.state.imports[0]!.at, clock, 30), true);
+  await h.commands.undoImport(batch.batchId);
+  assert.equal(h.state.imports[0]!.undone, false);
+  assert.deepEqual([h.state.toast?.tone, h.state.toast?.message], ['error', 'Undo isn’t available: deleted entries are kept for 30 days, and this import is older than that.']);
+  // Within the period, but the server already purged something the import removed.
+  clock = NOW;
+  purged = true;
+  await h.commands.undoImport(batch.batchId);
+  assert.equal(h.state.imports[0]!.undone, false);
+  assert.equal(h.state.toast?.message, 'Nothing was undone: this import removed entries that are no longer kept (deleted entries are kept for 30 days).');
+  assert.equal(importUndoExpired(NOW, new Date(NOW.getTime() + 400 * 86_400_000), null), false, 'unknown retention never blocks undo on this device');
 });

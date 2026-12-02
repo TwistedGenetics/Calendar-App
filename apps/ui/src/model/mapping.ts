@@ -169,7 +169,20 @@ export interface EditorValues {
   end: LocalTime;
   location: string;
   notes: string;
+  /** Work calendars (ISS-049): work or leave. Absent: work. Family events are always social. */
+  kind?: WorkKind;
+  /**
+   * v0.3 leaveCoversWork (ISS-060): the owner confirms this all-day leave replaces work recorded
+   * on those dates. Sent only for all-day leave on a work calendar; never inferred.
+   */
+  leaveCoversWork?: boolean;
 }
+
+/** The kinds the editor offers on a work calendar (imported shifts and rest days keep their own). */
+export type WorkKind = 'work' | 'leave';
+
+/** True when the editor's values describe all-day leave on a work calendar (the only place leaveCoversWork means something). */
+export const isAllDayLeave = (v: Pick<EditorValues, 'calendarId' | 'kind' | 'allDay'>) => v.calendarId !== 'family' && v.kind === 'leave' && v.allDay;
 
 type Timing = Pick<TimedEvent, 'timing' | 'start' | 'end' | 'zone'> | Pick<AllDayEvent, 'timing' | 'startDate' | 'endDate' | 'zone'>;
 
@@ -204,10 +217,11 @@ export function draftFromEditor(v: EditorValues, index: HouseholdIndex, id: stri
     id,
     calendarId: index.calendarIds[v.calendarId],
     title: v.title.trim(),
-    kind: v.calendarId === 'family' ? 'social' : 'work',
+    kind: v.calendarId === 'family' ? 'social' : (v.kind ?? 'work'),
     ...timing.value,
     source: { type: 'manual' },
   };
+  if (isAllDayLeave(v) && v.leaveCoversWork) draft.leaveCoversWork = true;
   if (optional(v.location)) draft.location = optional(v.location);
   if (optional(v.notes)) draft.notes = optional(v.notes);
   return ok(draft as EventDraft);
@@ -223,6 +237,10 @@ export function patchFromEditor(existing: CalendarEvent, v: EditorValues, zone: 
   if (v.title.trim() !== existing.title) patch.title = v.title.trim();
   if (optional(v.location) !== existing.location) patch.location = optional(v.location);
   if (optional(v.notes) !== existing.notes) patch.notes = optional(v.notes);
+  // Work or leave, only between those two (an imported shift or a rest day keeps its kind).
+  if (v.kind && (existing.kind === 'work' || existing.kind === 'leave') && v.kind !== existing.kind) patch.kind = v.kind;
+  const covers = isAllDayLeave({ ...v, kind: v.kind ?? (existing.kind === 'leave' ? 'leave' : 'work') }) && !!v.leaveCoversWork;
+  if (covers !== !!existing.leaveCoversWork) patch.leaveCoversWork = covers ? true : null;
   const before = existing as unknown as Record<string, unknown>;
   const after = timing.value as unknown as Record<string, unknown>;
   if (TIMING_KEYS.some((k) => before[k] !== after[k])) Object.assign(patch, timing.value);
