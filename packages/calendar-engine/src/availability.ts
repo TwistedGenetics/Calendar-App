@@ -189,8 +189,6 @@ interface Analysis {
   blocks: Block[];
   absences: Absence[];
   works: Timed[];
-  /** calendarId -> sorted, disjoint union of trusted absence time on that calendar. */
-  freeing: Map<CalendarId, Interval[]>;
 }
 
 function plainBlock(t: Timed, start: number, end: number, travel: number, rest: number): Block {
@@ -255,6 +253,7 @@ function analyse(input: AvailabilityInput, cuts: Map<UserId, number>): Analysis 
     blocks.push(plainBlock(t, s, e, 0, 0));
   }
 
+  // calendarId -> sorted, disjoint union of trusted absence time on that calendar.
   const freeing = new Map<CalendarId, Interval[]>();
   for (const [id, list] of trustedByCal) freeing.set(id, mergeIntervals(list));
 
@@ -268,7 +267,7 @@ function analyse(input: AvailabilityInput, cuts: Map<UserId, number>): Analysis 
   }
 
   blocks.sort((a, b) => a.start - b.start || a.end - b.end || (a.busy.eventId < b.busy.eventId ? -1 : a.busy.eventId > b.busy.eventId ? 1 : 0));
-  return { blocks, absences, works, freeing };
+  return { blocks, absences, works };
 }
 
 /** Engine-local (proposal engine-004): what one explicit absence did in calculateAvailability. */
