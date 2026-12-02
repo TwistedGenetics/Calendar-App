@@ -209,6 +209,37 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node --import tsx apps/mobile/scripts/verify-mobile.ts
 
+  integrated:
+    name: Integrated app (PWA + household server over HTTPS, two devices)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - id: install
+        run: npm ci --no-audit --no-fund
+      - uses: ./.github/actions/baseline-renderer
+        with:
+          chrome-version: ${{ env.BASELINE_CHROME }}
+          headless-shell-zip-sha256: ${{ env.BASELINE_HEADLESS_SHELL_ZIP_SHA256 }}
+          chrome-zip-sha256: ${{ env.BASELINE_CHROME_ZIP_SHA256 }}
+          inter-sha256: ${{ env.BASELINE_INTER_SHA256 }}
+      - id: build
+        run: npm run build
+      - name: Offline restore, persistent sign-in, revocation and server isolation, end to end
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/ci/integrated-e2e.mjs
+      - name: Keep screenshots of failed steps
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: integrated-results
+          path: test-results/integrated/
+          retention-days: 14
+          if-no-files-found: ignore
+
   rls:
     name: PostgreSQL row-level security
     runs-on: ubuntu-24.04
