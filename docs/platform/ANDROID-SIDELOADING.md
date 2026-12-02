@@ -1,6 +1,6 @@
 # Installing SYNC LIFE on Android from an APK
 
-**Status:** written from the Android tooling documentation; **not yet tried on a device or in CI**. Nothing is published to Google Play. Overview of all options and costs: [DISTRIBUTION.md](DISTRIBUTION.md).
+**Status:** written from the Android tooling documentation; **not yet tried on a device or in CI**. Google's developer-verification rules re-checked on 2 December 2026 (section 5). Nothing is published to Google Play. Overview of all options and costs: [DISTRIBUTION.md](DISTRIBUTION.md).
 
 The workflow `.github/workflows/platform-android.yml` (manual only) builds one of two APKs:
 
@@ -55,10 +55,24 @@ Download the artifact (kept 7 days): `SyncLife-release-<run>.apk` and `SHA256SUM
 - **From a computer:** enable *Developer options > USB debugging*, then `adb install -r SyncLife-release-<run>.apk`.
 - **Updates:** install the newer APK the same way. Same key and a higher `versionCode`: Android updates in place and keeps the data. "App not installed" or "package conflicts with an existing package" means a different key (for example a debug APK over a release one): uninstall first.
 
-## 5. Coming change: Android developer verification
+## 5. Android developer verification (rules checked 2 December 2026)
 
-Google is requiring apps on certified Android devices to come from **verified developers**, also outside Google Play: enforcement starts on 30 September 2026 in Indonesia, Singapore and Thailand, and is planned **globally in 2027** ([Google support](https://support.google.com/android-developer-console/answer/16561738?hl=en)). Installs with **ADB stay possible**, a free *limited distribution* account (no fee, no government ID) covers up to 20 devices, and Google describes an advanced flow for users to install unverified apps after a one-time setup. Before enforcement reaches the UK the owner should decide between `adb install` and registering the signing key in a free limited-distribution account (an external service: owner approval needed).
+Google now requires apps on **certified Android devices** to be registered by verified developers, "regardless of your app's download source" ([developer guide](https://developer.android.com/developer-verification/guides)):
+
+- **When:** enforcement started on **30 September 2026** in the first countries (the guide lists Brazil, Indonesia, Singapore and Thailand; the [support page](https://support.google.com/android-developer-console/answer/16561738?hl=en) lists Indonesia, Singapore and Thailand). It expands "globally for all apps on certified Android devices in **2027**". The UK is not named and no UK date is given, so it is expected in 2027.
+- **`adb install` stays open:** "ADB workflow and experience stays the same" (guide); "Developers and power users can still use Android Debug Bridge (ADB) to build, test, and install modified or unverified apps" on their own devices (support page). This is the zero-sign-up route for two phones.
+- **Free limited-distribution account (students, hobbyists, personal use):** no fee and no government ID. The users "accept invitation to install from a developer you know". Device cap: **20** per the [19 March 2026 announcement](https://developer.android.com/blog/posts/android-developer-verification-balancing-openness-and-choice-with-safety?hl=en) and the support page, **50** per the developer guide. Either covers a household. This is an Android Developer Console account (an external service: owner approval), and the app's signing key gets registered there, so keep using the same owner keystore.
+- **Full-distribution account:** US$25 one-off plus identity verification. Not needed here.
+- **Advanced flow for unverified apps** (available from August 2026, per the announcement): a one-time setup on the phone. Enable developer mode, confirm that nobody is coaching you, restart and re-authenticate, wait one day, then confirm with fingerprint, face or PIN. Installs from unverified developers can then be allowed for 7 days or indefinitely; each install still shows a warning with *Install Anyway*.
+
+**For SYNC LIFE (owner decides before UK enforcement in 2027):**
+
+1. **`adb install -r SyncLife-release-<run>.apk`** from a computer for every install and update. No account, but it needs a computer and USB debugging each time.
+2. **Free limited-distribution account**, register the package name and the owner keystore's certificate, and invite both phones. Taps-only installs and updates continue. Needs the real app ID (ISS-023) first.
+3. **Advanced flow** on each phone (one-time, one-day wait), then install the APK from Files as in section 4.
+
+Until enforcement reaches the UK, section 4 works as written.
 
 ## Unverified until run in CI or on a phone
 
-`cap add android` with Capacitor 8 (minSdk 24, target 36), the debug and release Gradle builds, `zipalign -P 16` on the runner's build-tools, `apksigner` signing and verification, installation and in-place update on a real device, Keystore token storage across updates, exact-alarm reminders, and the ML Kit OCR plugin.
+`cap add android` with Capacitor 8 (minSdk 24, target 36), the native OCR registration (`dist/web/native-ocr.js` finding `TextRecognition` through `Capacitor.PluginHeaders`; tested with a mocked bridge only), the debug and release Gradle builds, `zipalign -P 16` on the runner's build-tools, `apksigner` signing and verification, installation and in-place update on a real device, Keystore token storage across updates, exact-alarm reminders, and the ML Kit OCR plugin.

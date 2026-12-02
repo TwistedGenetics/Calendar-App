@@ -1,6 +1,6 @@
 # Installing SYNC LIFE on an iPhone without a paid Apple Developer membership
 
-**Status:** written from the tools' documentation; **not yet tried on a device**. No Apple Developer Program membership is bought or needed for anything here (owner instruction, 2 Dec 2026). Overview of all options and costs: [DISTRIBUTION.md](DISTRIBUTION.md).
+**Status:** written from the tools' documentation; **not yet tried on a device**. SideStore and AltStore terms **re-checked on 2 December 2026** (sources linked inline). No Apple Developer Program membership is bought or needed for anything here (owner instruction, 2 Dec 2026). Overview of all options and costs: [DISTRIBUTION.md](DISTRIBUTION.md).
 
 Two native routes, both with a **free Apple ID**:
 
@@ -13,11 +13,11 @@ Two native routes, both with a **free Apple ID**:
 
 A third route needs no signing at all: **install the web app (PWA)** from Safari (DISTRIBUTION.md).
 
-## Limits of free signing (both routes)
+## Limits of free signing (both routes; checked 2 Dec 2026)
 
-- **7 days:** the free provisioning profile expires after 7 days. The app then will not open until it is re-signed; refreshing installs over the existing app and **keeps its data**.
-- **3 apps:** a free Apple ID can have at most three sideloaded apps active on a device at once; AltStore or SideStore itself uses one of the three ([XDA](https://www.xda-developers.com/how-to-sideload-apps-on-iphone/)).
-- **10 App IDs:** a free account can register up to 10 App IDs at a time, each expiring after a week ([AltStore FAQ](https://faq.altstore.io/altstore-classic/app-ids)). Re-installing under a different bundle ID uses up another.
+- **7 days:** apps signed with a free Apple ID have a 7-day development period. The app then will not open until it is re-signed; refreshing installs over the existing app and **keeps its data**. SideStore "will periodically 'refresh' your apps in the background, to keep their normal 7-day development period from expiring" ([SideStore FAQ](https://docs.sidestore.io/docs/faq)).
+- **3 apps:** "If using a free Apple Account, SideStore can only install 3 apps (including itself) at a time" ([SideStore FAQ](https://docs.sidestore.io/docs/faq)). So SYNC LIFE plus SideStore uses two of the three. The FAQ names **LiveContainer** as the way around this limit: it runs further apps inside one signed app. SYNC LIFE does not need it, and it is not recommended here because the Keychain and notifications inside LiveContainer are untested.
+- **10 App IDs:** "only 10 different apps may be installed in a week" ([SideStore FAQ](https://docs.sidestore.io/docs/faq)); "each App ID expires after one week" ([AltStore FAQ](https://faq.altstore.io/altstore-classic/app-ids)). Re-installing under a different bundle ID uses up another.
 - **Developer Mode:** iOS 16 and later require *Settings > Privacy & Security > Developer Mode* (the phone restarts).
 - **Capabilities:** no push notifications, iCloud or App Groups with a free team. SYNC LIFE uses **local** notifications only (OS-scheduled reminders, `deliversWhenClosed: true`), which work.
 - **Keychain:** the sync session token lives in the Keychain (`afterFirstUnlockThisDeviceOnly`, no iCloud). Items belong to the signing team: keep using the **same Apple ID and the same tool**, otherwise the app cannot read its token and the user signs in again.
@@ -29,8 +29,9 @@ A third route needs no signing at all: **install the web app (PWA)** from Safari
 1. On the Mac: install **Xcode 26 or later** (free, Mac App Store; Capacitor 8 needs it) and Node.js 22.
 2. In the repository (after the lead has installed the dependencies):
    ```sh
-   npm install
+   npm ci
    npm run build                                       # UI -> apps/ui/dist
+   node --import tsx apps/mobile/scripts/build-web.ts  # -> apps/mobile/dist/web (UI + native OCR registration)
    cd apps/mobile
    npx cap add ios                                     # first time only; creates apps/mobile/ios
    node --import tsx scripts/apply-native-config.ts    # camera/photo usage strings
@@ -51,11 +52,22 @@ A third route needs no signing at all: **install the web app (PWA)** from Safari
 3. **Sign and install** with one of:
    - **Sideloadly** (macOS/Windows, closed-source freeware): connect the iPhone, drag the IPA in, enter the signing Apple ID, *Start*. Then trust the profile as in A.7. Re-sign within 7 days by repeating (or its optional auto-refresh with the computer on the same Wi-Fi).
    - **AltStore Classic** (open source; needs **AltServer** on a Mac or PC): install AltServer, use it to install AltStore on the phone with the Apple ID, then in AltStore *My Apps > +* pick the IPA (Files or AirDrop). AltStore refreshes in the background when AltServer is running on the same Wi-Fi, or with *Refresh All*.
-   - **SideStore** (open source fork of AltStore): one-time setup with a computer (pairing file), then installs and refreshes **on the phone** through a local VPN app, no computer needed. Follow SideStore's own setup guide; add the IPA with *+*.
+   - **SideStore** (open source fork of AltStore), recommended for day-to-day use; see the section below.
 4. **Updates:** run the workflow again and install the new IPA with the **same tool and Apple ID**: it replaces the app and keeps its data.
+
+## SideStore in detail (checked 2 Dec 2026)
+
+Requirements ([SideStore prerequisites](https://docs.sidestore.io/docs/installation/prerequisites)): iPhone with a passcode on **iOS/iPadOS 15.0 or later**; an Apple Account; **Wi-Fi** ("a mobile network is not suitable"); the **LocalDevVPN** app from the App Store, which "is required to be turned on any time you wish to install, update, or refresh apps in SideStore"; and a computer (Windows 8+, macOS High Sierra+, Linux or an un-enrolled Chromebook) **only for the first install**: "You only need a computer once during installation" ([FAQ](https://docs.sidestore.io/docs/faq)).
+
+1. On the computer, use **iloader** ([github.com/nab138/iloader](https://github.com/nab138/iloader); Windows needs iTunes for `usbmuxd`, Linux needs `usbmuxd`) to install SideStore over USB and place the **pairing file** on the phone. It can also list and revoke the account's development certificates and App IDs.
+2. On the phone: trust the developer profile (*Settings > General > VPN & Device Management*), enable Developer Mode, turn LocalDevVPN on, open SideStore and sign in with the signing Apple ID.
+3. *My Apps > +*: pick `SyncLife-unsigned-Release.ipa` (Files app). SideStore signs and installs it.
+4. Refresh happens in the background with LocalDevVPN on and Wi-Fi available; *Refresh All* forces it. Watch the days-left counter in *My Apps*.
+
+**The pairing file is a credential.** It lets software on the phone install and remove apps and read device information (not photos or messages), so never share it. It has to be generated again after you reset or restore the phone, revoke the computer's trust, use *Reset Location & Privacy*, and sometimes after an iOS update ([pairing files explained](https://www.mintlify.com/claration/Impactor/concepts/pairing-files)). Keep iloader and the computer available for that.
 
 Not supported or not chosen: TestFlight and the App Store (paid membership), enterprise certificates (not available to individuals, and against Apple's terms for this use), EU alternative app marketplaces (not available in the UK).
 
 ## Unverified until run on a Mac, CI or a phone
 
-The workflow itself, Xcode 26 selection on the runner image, `cap add ios` with Capacitor 8 (Swift Package Manager by default), the unsigned archive and IPA layout, each tool's acceptance of the unsigned IPA, the Swift OCR plugin, Keychain behaviour after refreshes, notification delivery while closed, and the safe-area layout on a real notch/Dynamic Island screen.
+The workflow itself, Xcode 26 selection on the runner image, the native OCR registration on a device (`dist/web/native-ocr.js` finding `VisionTextRecognition` through `Capacitor.PluginHeaders`; tested with a mocked bridge only), `cap add ios` with Capacitor 8 (Swift Package Manager by default), the unsigned archive and IPA layout, each tool's acceptance of the unsigned IPA, the Swift OCR plugin, Keychain behaviour after refreshes, notification delivery while closed, and the safe-area layout on a real notch/Dynamic Island screen.
