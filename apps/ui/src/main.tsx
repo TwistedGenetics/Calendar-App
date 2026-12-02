@@ -8,6 +8,7 @@ import './styles/shell.css';
 import './styles/calendar.css';
 import './styles/pages.css';
 import './styles/mobile.css';
+import './styles/account.css';
 import { StoreProvider } from './state/store';
 import { App } from './App';
 import { readThemePref, resolveTheme } from './theme/preference';

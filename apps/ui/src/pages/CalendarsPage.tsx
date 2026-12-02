@@ -4,7 +4,7 @@ import { useStore } from '../state/store';
 import type { CalendarDef, UserId } from '../domain/types';
 import { accessFor, accessLabel, canManageCalendar } from '../domain/permissions';
 import { calendarPalette, contrastRatio, isValidHex, onColour } from '../domain/colour';
-import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
+import { CALENDAR_ORDER } from '../data/demo';
 import { CALENDAR_SWATCHES, THEMES } from '../theme/tokens';
 import { calVars, OwnerDot, Switch } from '../components/ui';
 import { useResolvedTheme } from '../theme/useTheme';
@@ -40,7 +40,7 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
   const me = state.currentUser;
   const myAccess = accessFor(cal, me);
   const canManage = canManageCalendar(cal, me);
-  const owner = cal.ownerId ? MEMBERS[cal.ownerId] : null;
+  const owner = cal.ownerId ? state.household.members[cal.ownerId] : null;
   const [hex, setHex] = useState(cal.colour);
   const [name, setName] = useState(cal.name);
   useEffect(() => setHex(cal.colour), [cal.colour]);
@@ -79,10 +79,10 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
           return (
             <div key={u} className="access-row">
               <span className="avatar" style={calVars(u === 'jamie' ? 'jamie-work' : 'sam-work')} aria-hidden="true">
-                {MEMBERS[u].initials}
+                {state.household.members[u].initials}
               </span>
               <span className="who">
-                {MEMBERS[u].name}
+                {state.household.members[u].name}
                 {u === me ? ' (you)' : ''}
               </span>
               <span className="muted" style={{ fontSize: '0.9375rem' }}>
@@ -216,14 +216,14 @@ function HouseholdCard() {
         {(['jamie', 'sam'] as UserId[]).map((u) => (
           <div key={u} className="access-row">
             <span className="avatar" style={calVars(u === 'jamie' ? 'jamie-work' : 'sam-work')} aria-hidden="true">
-              {MEMBERS[u].initials}
+              {state.household.members[u].initials}
             </span>
             <span className="who">
-              {MEMBERS[u].name}
+              {state.household.members[u].name}
               {u === state.currentUser ? ' (you)' : ''}
             </span>
             <span className="muted" style={{ fontSize: '0.9375rem' }}>
-              Owns {MEMBERS[u].name} Work · edits Family
+              Owns {state.household.members[u].name} Work · edits Family
             </span>
           </div>
         ))}

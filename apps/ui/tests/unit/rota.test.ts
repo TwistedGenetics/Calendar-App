@@ -14,14 +14,14 @@ import {
   type Recognition,
 } from '../../src/domain/rota';
 import { demoAnchor, DEFAULT_CALENDARS } from '../../src/data/demo';
-import { buildSeedEvents, createDemoWorld } from '../../src/data/seed';
+import { buildSeedEvents } from '../../src/data/seed';
 import { canImportRota } from '../../src/domain/permissions';
 import { dateKey } from '../../src/domain/dates';
 import { sequentialUuids } from '../../src/domain/ids';
 import { demoHouseholdIndex } from '../../src/model/household';
 import { toViewEvents } from '../../src/model/mapping';
 import { engine } from '../../src/services/engine';
-import { createMockRepository, MockServer } from '../../src/adapters/mockRepository';
+import { createDemoConnection } from '../../src/services/demoConnection';
 
 const events = toViewEvents(buildSeedEvents(NOW), demoHouseholdIndex(), NOW, engine);
 const samSample = () => sampleRecognition(demoAnchor(NOW), 'sam', 'Sam', 'sample', true);
@@ -128,8 +128,12 @@ test('shifts missing from the new rota are only removed after an explicit "remov
 });
 
 test('SCENARIOS.duplicateImport: importing the same rota twice yields only duplicates and no writes', async () => {
-  const server = new MockServer(createDemoWorld(NOW));
-  const repo = createMockRepository(server, IDS.sam, { newId: uuid });
+  const demo = createDemoConnection({ now: () => NOW, newId: sequentialUuids('e100') });
+  assert.ok((await demo.demo.signInAsMember(IDS.sam)).ok);
+  const opened = await demo.openRepository();
+  assert.ok(opened.ok);
+  if (!opened.ok) return;
+  const repo = opened.value;
   const plan = planImport(answered('remove'), events, ctx(uuid()));
   const operations: BatchOperation[] = [
     ...plan.creates.map((draft): BatchOperation => ({ op: 'create', draft })),
@@ -138,9 +142,10 @@ test('SCENARIOS.duplicateImport: importing the same rota twice yields only dupli
   ];
   const applied = await repo.applyBatch({ batchId: uuid(), operations }, { operationId: uuid() });
   assert.ok(applied.ok, 'imported as one batch');
-  const pulled = await repo.pullChanges(null);
-  assert.ok(pulled.ok);
-  const after = toViewEvents(pulled.value.events, demoHouseholdIndex(IDS.sam), NOW, engine);
+  const listed = await repo.listEvents({ window: { start: '2025-01-01T00:00:00Z', end: '2028-01-01T00:00:00Z' } });
+  assert.ok(listed.ok);
+  if (!listed.ok) return;
+  const after = toViewEvents(listed.value, demoHouseholdIndex(IDS.sam), NOW, engine);
   const again = answered('remove');
   const statuses = again.rows.map((r) => rowStatus(r, after, 'sam-work'));
   assert.ok(statuses.every((st) => st === 'duplicate'), statuses.join(','));

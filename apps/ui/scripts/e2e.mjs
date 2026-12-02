@@ -113,6 +113,9 @@ async function compareVisual(name, png) {
   const proposal = await readIf(path.join(proposalsDir, `${name}.png`));
   if (!approved && !proposal) {
     visual.push({ name, status: 'no-baseline' });
+    // New screens: keep the render so a baseline proposal can be reviewed.
+    await mkdir(visualOut, { recursive: true });
+    await writeFile(path.join(visualOut, `${name}.actual.png`), png);
     return;
   }
   const vsApproved = approved ? comparePng(png, approved) : null;
@@ -623,14 +626,26 @@ for (const scheme of ['dark', 'light']) {
     assert((await page.locator('.welcome-title').innerText()) === 'SYNC LIFE', 'title');
     const rows = await page.locator('.welcome-list li').allInnerTexts();
     assert(rows.map((r) => r.trim()).join('|') === 'Work (your own)|Family (shared)|Together Time', rows.join('|'));
-    await page.getByRole('button', { name: 'Sign in or Create Account' }).click();
-    assert(/Phase 3/.test(await page.locator('.welcome-note').innerText()), 'accounts explained');
   });
-  await page.getByRole('button', { name: 'Sign in or Create Account' }).click();
   await shot(page, `${p}-01-welcome`);
-  await page.getByRole('button', { name: 'Get Started' }).click();
+  await check(`[${scheme}] "Sign in or Create Account" opens sign-in: Demo or Household server`, async () => {
+    await page.getByRole('button', { name: 'Sign in or Create Account' }).click();
+    await page.getByRole('heading', { name: 'Sign in or create an account' }).waitFor({ timeout: 5000 });
+    const choice = page.getByRole('group', { name: 'Connect to' });
+    assert((await choice.getByRole('button', { name: 'Demo (on this device)', pressed: true }).count()) === 1, 'demo selected');
+    await choice.getByRole('button', { name: 'Household server' }).click();
+    assert(await page.getByLabel('Server address').isVisible(), 'server address field');
+    await choice.getByRole('button', { name: 'Demo (on this device)' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor({ timeout: 5000 });
+    assert(await page.getByRole('button', { name: 'Continue as Jamie' }).isVisible(), 'demo accounts offered');
+    assert(await noOverflow(page), 'no horizontal overflow');
+  });
+  await shot(page, `${p}-12-sign-in`);
+  await page.getByRole('button', { name: 'Continue as Jamie' }).click();
 
   await check(`[${scheme}] month: top bar, Month | Agenda | Availability, dots and calendar list; no bottom tab bar`, async () => {
+    await page.locator('.m-topbar-title').waitFor({ timeout: 5000 });
     assert((await page.locator('.bottom-nav').count()) === 0, 'no bottom tab bar');
     assert((await page.locator('.m-topbar-title').innerText()) === 'December 2026', 'title');
     const tabs = await page.getByRole('group', { name: 'Calendar view' }).getByRole('button').allInnerTexts();
@@ -739,6 +754,127 @@ for (const scheme of ['dark', 'light']) {
   });
   await shot(page, 'tablet-light-01-month');
   await check('[tablet] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));
+  await context.close();
+}
+
+// ---------------------------------------------------------------- Accounts and pairing (demo connection, real sync stack)
+for (const scheme of ['dark', 'light']) {
+  console.log(`\nAccounts (${scheme})`);
+  const { page, context, errors } = await newPage({ width: 1440, height: 900, scheme });
+  const tag = `[accounts ${scheme}]`;
+  const field = (label) => page.getByLabel(label, { exact: true });
+  await nav(page, 'Settings');
+  await check(`${tag} Settings shows the account, connection and sign-out`, async () => {
+    const group = page.getByRole('region', { name: 'Account and household' });
+    assert(/Jamie/.test(await group.innerText()) && /Household with Sam/.test(await group.innerText()), await group.innerText());
+    assert(/Demo \(on this device\)/.test(await group.innerText()), 'connection shown');
+  });
+  await check(`${tag} sign out returns to sign-in and removes the household from the screen`, async () => {
+    await page.getByRole('region', { name: 'Account and household' }).getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('heading', { name: 'Sign in or create an account' }).waitFor({ timeout: 5000 });
+    assert((await page.locator('.sidebar').count()) === 0, 'calendar hidden');
+    assert(await page.locator('.titlebar').isVisible(), 'window chrome kept');
+  });
+  if (scheme === 'dark') {
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+    await check(`${tag} wrong password is refused accessibly`, async () => {
+      await field('Email').fill('jamie@demo.synclife.invalid');
+      await field('Password').fill('wrong password!');
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      const alert = page.getByRole('alert');
+      await alert.waitFor({ timeout: 5000 });
+      assert(/email or password isn’t right/.test(await alert.innerText()), await alert.innerText());
+    });
+    await page.getByRole('button', { name: 'Create an account' }).click();
+    await check(`${tag} create account validates, then asks to set up a household`, async () => {
+      await page.getByRole('button', { name: 'Create Account' }).click();
+      assert(await page.getByText('Enter your name.').isVisible(), 'name required');
+      await field('Your name').fill('Alex Rivers');
+      await field('Email').fill('alex@example.invalid');
+      await field('Password').fill('short');
+      await page.getByRole('button', { name: 'Create Account' }).click();
+      assert(await page.getByText('Use at least 12 characters.').first().isVisible(), 'password policy');
+      await field('Password').fill('correct horse battery');
+      await page.getByRole('button', { name: 'Create Account' }).click();
+      await page.getByRole('heading', { name: 'Set up your household' }).waitFor({ timeout: 5000 });
+    });
+    await shot(page, 'desktop-dark-18-household');
+    let code = '';
+    await check(`${tag} create household, then an invite code for the partner`, async () => {
+      await page.getByRole('form', { name: 'Create a household' }).getByRole('button', { name: 'Create Household' }).click();
+      await page.getByRole('heading', { name: 'Invite your partner' }).waitFor({ timeout: 5000 });
+      await page.getByRole('button', { name: 'Create Invite Code' }).click();
+      await page.locator('.acct-code').waitFor({ timeout: 5000 });
+      code = (await page.locator('.acct-code').innerText()).trim();
+      assert(code.length >= 16, `code ${code}`);
+      await page.getByRole('button', { name: 'Check if my partner has joined' }).click();
+      assert(await page.getByRole('heading', { name: 'Invite your partner' }).isVisible(), 'still waiting');
+      await page.getByRole('button', { name: 'Sign out' }).click();
+      await page.getByRole('heading', { name: 'Sign in or create an account' }).waitFor({ timeout: 5000 });
+    });
+    await check(`${tag} the partner creates an account and joins with the code; both see the new household`, async () => {
+      await page.getByRole('button', { name: 'Create Account' }).click();
+      await field('Your name').fill('Robin');
+      await field('Email').fill('robin@example.invalid');
+      await field('Password').fill('another long password');
+      await page.getByRole('button', { name: 'Create Account' }).click();
+      await page.getByRole('heading', { name: 'Set up your household' }).waitFor({ timeout: 5000 });
+      const join = page.getByRole('form', { name: 'Join your partner' });
+      await join.getByLabel('Invite code').fill('not-a-real-code');
+      await join.getByRole('button', { name: 'Join Household' }).click();
+      await join.getByRole('alert').waitFor({ timeout: 5000 });
+      assert(/isn’t valid/.test(await join.getByRole('alert').innerText()), 'bad code explained');
+      await join.getByLabel('Invite code').fill(code);
+      await join.getByRole('button', { name: 'Join Household' }).click();
+      await page.locator('.sidebar').waitFor({ timeout: 5000 });
+      await page.waitForSelector('.app[aria-busy="false"]');
+      const names = await page.locator('.cal-toggle-name').allInnerTexts();
+      assert(names.join('|') === 'Alex Work|Robin Work|Family', names.join('|'));
+      assert((await page.locator('.month-grid .pill').count()) === 0, 'a new household starts empty');
+    });
+    await check(`${tag} signing back in as the household creator shows the paired household`, async () => {
+      await nav(page, 'Settings');
+      await page.getByRole('region', { name: 'Account and household' }).getByRole('button', { name: 'Sign out' }).click();
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await field('Email').fill('alex@example.invalid');
+      await field('Password').fill('correct horse battery');
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await page.locator('.sidebar').waitFor({ timeout: 5000 });
+      await nav(page, 'Settings');
+      assert(/Household with Robin/.test(await page.getByRole('region', { name: 'Account and household' }).innerText()), 'paired');
+      assert((await page.getByRole('region', { name: 'Prototype' }).getByRole('group', { name: 'Viewing as' }).count()) === 0, 'demo-only controls hidden outside the demo household');
+      await page.getByRole('region', { name: 'Account and household' }).getByRole('button', { name: 'Sign out' }).click();
+    });
+  }
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+  await page.mouse.move(0, 0);
+  await shot(page, `desktop-${scheme}-17-sign-in`);
+  await check(`${tag} the demo household is one click away again`, async () => {
+    await page.getByRole('button', { name: 'Continue as Sam' }).click();
+    await page.locator('.sidebar').waitFor({ timeout: 5000 });
+    await page.waitForSelector('.app[aria-busy="false"]');
+    const meta = await page.locator('.cal-toggle-meta').allTextContents();
+    assert(/You: Owner/.test(meta[1]) && /You: View only/.test(meta[0]), meta.join(' / '));
+  });
+  await check(`${tag} household server: explained until the server connection is available`, async () => {
+    await nav(page, 'Settings');
+    await page.getByRole('region', { name: 'Account and household' }).getByRole('button', { name: 'Change' }).click();
+    await page.getByRole('group', { name: 'Connect to' }).getByRole('button', { name: 'Household server' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    assert(await page.getByText('Enter your household server’s address.').isVisible(), 'address required');
+    await field('Server address').fill('http://example.com');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('alert').waitFor({ timeout: 5000 });
+    assert(/https/.test(await page.getByRole('alert').innerText()), await page.getByRole('alert').innerText());
+    await field('Server address').fill('https://calendar.example.org');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: 'isn’t available' }).waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: 'Back' }).click();
+    await page.locator('.sidebar').waitFor({ timeout: 5000 });
+  });
+  await check(`${tag} no console or page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
   await context.close();
 }
 

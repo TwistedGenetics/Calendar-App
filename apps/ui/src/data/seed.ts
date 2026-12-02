@@ -9,8 +9,6 @@ import { addLocalDays, localDaysBetween, minutesToTime, resolveWallClock, LENIEN
 import type { UserId } from '../domain/types';
 import { DEMO_ZONE, demoAnchorDate, SAM_COVERAGE_DAYS, shiftDef, WORK_LOCATION } from './demo';
 import { familyPlansFor, shiftCodeFor } from './pattern';
-import type { MockWorld } from '../adapters/mockRepository';
-import { fixtureWorld } from './world';
 
 /** Deterministic seed IDs: RFC 4122 shaped, variant "a" so they never collide with the shared fixtures' variant "8". */
 export const seedId = (n: number): string => `00000000-0000-4000-a000-${n.toString(16).padStart(12, '0')}`;
@@ -95,9 +93,4 @@ export function buildSeedEvents(now: Date): CalendarEvent[] {
     }
   }
   return events;
-}
-
-/** The synthetic world the UI's mock repository serves: fixture household plus the demo schedule. */
-export function createDemoWorld(now: Date): MockWorld {
-  return fixtureWorld(buildSeedEvents(now));
 }

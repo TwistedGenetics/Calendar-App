@@ -30,7 +30,7 @@ import { describeError } from '../model/errors';
 import { planImport, recognitionFingerprint, rowIssues, rowStatus, sampleRecognition, uncertainTime, type Recognition, type RotaRow, type RowStatus } from '../domain/rota';
 import { canImportRota } from '../domain/permissions';
 import type { CalendarId } from '../domain/types';
-import { demoAnchor, MEMBERS, SHIFT_TEMPLATE, shiftDef, WORK_LOCATION } from '../data/demo';
+import { demoAnchor, SHIFT_TEMPLATE, shiftDef, WORK_LOCATION } from '../data/demo';
 import { calVars, OwnerDot } from '../components/ui';
 import { MobileTopBar } from '../components/MobileBar';
 import { SampleRotaImage } from './SampleRotaImage';
@@ -81,7 +81,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
   const destinationId = `${state.currentUser}-work` as CalendarId;
   const destination = state.calendars[destinationId];
   const allowed = canImportRota(destination, state.currentUser);
-  const me = MEMBERS[state.currentUser];
+  const me = state.household.members[state.currentUser];
   const preview = useMemo(() => sampleRecognition(demoAnchor(state.now), state.currentUser, me.name, '', true), [state.now, state.currentUser, me.name]);
 
   // Release any local image when leaving the flow (privacy default: originals are not kept).

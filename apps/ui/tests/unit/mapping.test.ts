@@ -3,10 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CALENDARS, EVENTS, IDS, MEMBERS, OUTSIDER_CALENDAR } from '@synclife/contracts/fixtures';
 import { parseEventDraft, type CalendarEvent } from '@synclife/contracts';
-import { applyPatch } from '../../src/adapters/mockRepository';
 import { buildHouseholdIndex, demoHouseholdIndex } from '../../src/model/household';
 import { describeError } from '../../src/model/errors';
-import { draftFromEditor, inversePatch, patchFromEditor, toViewCalendar, toViewEvent, toViewEvents, type EditorValues } from '../../src/model/mapping';
+import { applyPatch, draftFromEditor, inversePatch, patchFromEditor, toViewCalendar, toViewEvent, toViewEvents, type EditorValues } from '../../src/model/mapping';
 import { engine } from '../../src/services/engine';
 import { DEFAULT_CALENDARS } from '../../src/data/demo';
 

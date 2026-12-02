@@ -31,12 +31,13 @@ import {
 } from '../domain/dates';
 import type { CalEvent, CalendarId } from '../domain/types';
 import { randomUuid } from '../domain/ids';
-import { applyPatch } from '../adapters/mockRepository';
+import { applyPatch } from '../model/mapping';
 import type { SaveOutcome } from '../state/controller';
 import { accessFor, canWriteEvents } from '../domain/permissions';
-import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
+import { CALENDAR_ORDER } from '../data/demo';
 import { eventLabel } from '../model/labels';
 import { calVars, OwnerDot, Switch } from './ui';
+import { RejectedPanel } from './RejectedChanges';
 
 /** Default draft: the user's own work calendar is never assumed; family is the safe shared default. */
 export function newEventDraft(state: State, day: Date, startMinutes?: number): EditorDraft {
@@ -109,6 +110,7 @@ export function EventDialogHost() {
       {state.dialog?.kind === 'conflict' ? (
         <ConflictPanel key={state.dialog.conflict.operationId} conflict={state.dialog.conflict} base={state.dialog.base} onClose={close} />
       ) : null}
+      {state.dialog?.kind === 'rejected' ? <RejectedPanel onClose={close} /> : null}
     </dialog>
   );
 }
@@ -129,7 +131,7 @@ function EventDetails({ event: e, onClose }: { event: CalEvent; onClose: () => v
   const { state, dispatch, commands } = useStore();
   const cal = state.calendars[e.calendarId];
   const access = accessFor(cal, state.currentUser);
-  const owner = cal.ownerId ? MEMBERS[cal.ownerId] : null;
+  const owner = cal.ownerId ? state.household.members[cal.ownerId] : null;
   const minutes = diffMinutes(e.start, e.end);
   // Editing a whole repeating series is not offered in the prototype; single occurrences open read-only.
   const writable = access !== 'viewer' && !e.recurring;
@@ -147,7 +149,7 @@ function EventDetails({ event: e, onClose }: { event: CalEvent; onClose: () => v
         <OwnerDot cal={cal} size="lg" />
         <div style={{ flex: 1, minWidth: 0 }}>
           <h2 className="sheet-title" id="sheet-title">
-            {eventLabel(e, cal, MEMBERS).list}
+            {eventLabel(e, cal, state.household.members).list}
           </h2>
           <div className="muted" style={{ fontSize: '1rem' }}>
             {cal.name}
@@ -164,7 +166,7 @@ function EventDetails({ event: e, onClose }: { event: CalEvent; onClose: () => v
           {writable
             ? access === 'owner'
               ? 'Your calendar: you can edit or delete this event.'
-              : `Shared calendar: you and ${MEMBERS[state.currentUser === 'sam' ? 'jamie' : 'sam'].name} can both edit this event.`
+              : `Shared calendar: you and ${state.household.members[state.currentUser === 'sam' ? 'jamie' : 'sam'].name} can both edit this event.`
             : `View only. ${readOnlyReason}`}
         </div>
         <div className="detail-list">
@@ -198,7 +200,7 @@ function EventDetails({ event: e, onClose }: { event: CalEvent; onClose: () => v
             </Detail>
           ) : null}
           <Detail icon={<LuUser aria-hidden="true" />} label="Added by">
-            {e.authorId ? MEMBERS[e.authorId].name : 'A former member'}
+            {e.authorId ? state.household.members[e.authorId].name : 'A former member'}
             {e.importBatchId ? ' · from a rota import' : ''}
           </Detail>
         </div>
@@ -434,7 +436,7 @@ function ConflictPanel({ conflict, base, onClose }: { conflict: ConflictRecord; 
   const mine = yourVersion(conflict);
   const slot = state.household.userSlots[remote.updatedBy];
   const byPartner = slot && remote.updatedBy !== state.household.actingUserId;
-  const who = byPartner ? MEMBERS[slot].name : 'Another device';
+  const who = byPartner ? state.household.members[slot].name : 'Another device';
   const theirsLabel = byPartner ? `${who}’s version` : 'Saved version';
   const field = {
     Title: (e: CalendarEvent) => (e.deletedAt ? 'Deleted' : e.title),

@@ -1,15 +1,15 @@
-// Test harness: the real reducer and controller against an in-memory mock server,
+// Test harness: the real reducer and controller on the REAL sync stack
+// (@synclife/sync in-process backend + sync client through the demo connection),
 // without React. Deterministic IDs and a frozen clock.
+import { ok } from '@synclife/contracts';
 import { NOW } from './setup';
-import { MockServer } from '../../src/adapters/mockRepository';
-import { createDemoWorld } from '../../src/data/seed';
 import { sequentialUuids } from '../../src/domain/ids';
 import type { UserId } from '../../src/domain/types';
-import { toInstant } from '../../src/domain/zoned';
-import { createController } from '../../src/state/controller';
+import { createController, type ControllerDeps } from '../../src/state/controller';
 import { initialState, reducer, type Action, type State } from '../../src/state/store';
+import { createDemoConnection, type DemoConnection } from '../../src/services/demoConnection';
 
-export async function createHarness(options: { user?: UserId; now?: Date } = {}) {
+export async function createHarness(options: { user?: UserId; now?: Date; createConnection?: ControllerDeps['createConnection'] } = {}) {
   const now = options.now ?? NOW;
   let state: State = initialState(now, '', true);
   const actions: Action[] = [];
@@ -17,16 +17,23 @@ export async function createHarness(options: { user?: UserId; now?: Date } = {})
     actions.push(a);
     state = reducer(state, a);
   };
+  let demo: DemoConnection | null = null;
+  const demoIds = sequentialUuids('d000');
   const controller = createController({
     dispatch,
     getState: () => state,
     now: () => now,
     newId: sequentialUuids('c000'),
     zone: () => 'Europe/London',
-    createServer: (at) => new MockServer(createDemoWorld(at), { now: () => toInstant(now) }),
+    createConnection:
+      options.createConnection ??
+      ((config) => {
+        if (config.mode !== 'demo') return { ok: false, error: { code: 'unknown', message: 'Household servers are not available in this build yet.', reason: 'unsupported' } };
+        demo = createDemoConnection({ now: () => now, newId: demoIds });
+        return ok(demo);
+      }),
   });
-  if (options.user && options.user !== state.currentUser) dispatch({ type: 'setUser', user: options.user });
-  await controller.connect(state.currentUser);
+  await controller.start({ mode: 'demo' }, options.user ?? 'jamie');
   return {
     get state() {
       return state;
@@ -35,7 +42,10 @@ export async function createHarness(options: { user?: UserId; now?: Date } = {})
     actions,
     controller,
     commands: controller.commands,
-    server: () => controller.server(),
+    /** The in-process server of the current demo connection (inspection bypasses authorisation). */
+    backend: () => demo!.backend,
+    demo: () => demo!,
+    idle: () => controller.repo()?.whenIdle() ?? Promise.resolve(),
   };
 }
 

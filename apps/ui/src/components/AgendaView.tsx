@@ -3,7 +3,6 @@ import { LuBedDouble, LuBriefcaseBusiness, LuCalendar, LuCalendarX2, LuCake, LuH
 import { useStore, useVisibleEvents } from '../state/store';
 import { addDays, dateKey, formatFullDate, formatShortDate, formatTimeRange, isSameDay, startOfDay } from '../domain/dates';
 import type { CalEvent } from '../domain/types';
-import { MEMBERS } from '../data/demo';
 import { eventLabel } from '../model/labels';
 import { calVars, eventAriaLabel } from './ui';
 import { eventsForMonthDay } from './MonthView';
@@ -94,7 +93,7 @@ export function AgendaView({ days = 21, from }: { days?: number; from?: Date }) 
 export function AgendaRow({ event: e }: { event: CalEvent }) {
   const { state, dispatch } = useStore();
   const cal = state.calendars[e.calendarId];
-  const label = eventLabel(e, cal, MEMBERS);
+  const label = eventLabel(e, cal, state.household.members);
   return (
     <button
       type="button"
