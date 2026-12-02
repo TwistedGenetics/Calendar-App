@@ -227,10 +227,10 @@ test('an empty OCR document gives an empty batch with a warning, not an error', 
   assert.ok(codes(b).includes('other'));
 });
 
-test('PDFs are a typed "not supported in v0.1" error; non-PDF bytes are rejected', async () => {
+test('PDFs without an injected PDF reader are a typed "not available" error; non-PDF bytes are rejected', async () => {
   const pdf = new TextEncoder().encode('%PDF-1.7\n1 0 obj << >> endobj\n%%EOF');
   const r = await adapter().extract({ kind: 'pdf', name: 'rota.pdf', bytes: pdf }, SAM_TEMPLATE, SAM_CTX);
-  assert.ok(!r.ok && r.error.code === 'invalid' && /not supported in v0\.1/.test(r.error.message));
+  assert.ok(!r.ok && r.error.code === 'invalid' && /not available in this build/.test(r.error.message));
   const notPdf = await adapter().extract({ kind: 'pdf', name: 'rota.pdf', bytes: new Uint8Array([1, 2, 3]) }, SAM_TEMPLATE, SAM_CTX);
   assert.ok(!notPdf.ok && /not a valid PDF/.test(notPdf.error.message));
 });

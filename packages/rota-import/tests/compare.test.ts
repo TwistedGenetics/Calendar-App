@@ -37,8 +37,10 @@ test('compare: additions, duplicates, updates and possible cancellations on the 
   for (const ignored of [partner, meeting, series, outside, deleted]) {
     assert.ok(![...p.duplicates, ...p.updates, ...p.possibleCancellations].some((x) => x.existing.id === ignored.id), ignored.id);
   }
-  // 11 dated entries (9 shifts + 2 leave) - 1 duplicate - 1 update = 9 additions.
-  assert.equal(p.additions.length, 9);
+  // 14 dated entries (9 shifts + 2 leave + 3 rest-day markers) - 1 duplicate - 1 update = 12 additions.
+  assert.equal(p.additions.length, 12);
+  const rest = p.additions.find((x) => x.draftId === draftOn(b, '2026-12-10')[0]!.draftId)!.draft;
+  assert.deepEqual(rest.timing === 'all-day' && [rest.startDate, rest.endDate, rest.kind, rest.shiftCode, rest.title], ['2026-12-10', '2026-12-11', 'rest', 'OFF', 'Rest day']);
   assert.deepEqual(p.unresolvedDraftIds, []);
   assert.equal(p.blocked, false);
 
@@ -94,24 +96,69 @@ test('compare: DST - a printed time inside the spring-forward gap blocks; nights
   };
   const a = adapter();
   const b = await extractDoc(a, buildOcrDocument(spec));
-  assert.ok(b.warnings.some((w) => w.code === 'other' && /clock change/.test(w.message)));
+  assert.ok(b.warnings.some((w) => w.code === 'clock_change' && /clock change/.test(w.message)));
   const p = a.compare(b, []);
   const sat = p.additions.find((x) => x.draftId === draftOn(b, '2026-03-28')[0]!.draftId)!.draft;
   // 21:00 GMT Saturday -> 07:30 BST Sunday (06:30 UTC): matches EVENTS.samNightSpringForward's convention.
   assert.deepEqual(sat.timing === 'timed' && [sat.start, sat.end], ['2026-03-28T21:00:00Z', '2026-03-29T06:30:00Z']);
   assert.deepEqual(p.unresolvedDraftIds, [draftOn(b, '2026-03-29')[0]!.draftId]);
+  assert.deepEqual(p.unresolvedReasons, { [draftOn(b, '2026-03-29')[0]!.draftId]: ['dst_gap'] });
   assert.equal(p.blocked, true);
 });
 
-test('compare: without the batch template nothing is converted (blocked), with it registered it works', async () => {
+test('compare: a v0.2 batch is self-contained; a v0.1 batch without the template is blocked until it is registered', async () => {
   const b = await extractFixture(adapter(), TWO_WEEK);
+  assert.equal(b.zone, 'Europe/London');
+  assert.ok(b.codes!.some((c) => c.code === 'OFF' && c.kind === 'off' && c.label === 'Rest day'));
+  assert.equal(b.coveredDates!.length, 14);
+  assert.equal(createRotaAdapter().compare(b, []).additions.length, 14, 'no template needed');
+
+  const { zone: _z, codes: _c, coveredDates: _d, ...v01 } = b;
   const fresh = createRotaAdapter();
-  const blocked = fresh.compare(b, []);
+  const blocked = fresh.compare(v01 as DraftBatch, []);
   assert.equal(blocked.additions.length, 0);
   assert.equal(blocked.blocked, true);
+  assert.ok(Object.values(blocked.unresolvedReasons!).every((r) => r.join() === 'template_unavailable'));
   fresh.registerTemplate(SAM_TEMPLATE);
-  assert.equal(fresh.compare(b, []).additions.length, 11);
-  assert.equal(createRotaAdapter({ templates: [SAM_TEMPLATE] }).compare(b, []).additions.length, 11);
+  assert.equal(fresh.compare(v01 as DraftBatch, []).additions.length, 14);
+  assert.equal(createRotaAdapter({ templates: [SAM_TEMPLATE] }).compare(v01 as DraftBatch, []).additions.length, 14);
+});
+
+test('compare: rota day markers - identical marker is a duplicate, OFF -> AL is an update, a shift on a new rest day is only a possible cancellation', async () => {
+  const a = adapter();
+  const b = await extractFixture(a, TWO_WEEK);
+  const allDay = (n: number, date: string, kind: 'rest' | 'leave' | 'other', code: string): CalendarEvent => {
+    const e = shift(n, date, '00:00', '01:00', code) as unknown as Record<string, unknown>;
+    delete e.start;
+    delete e.end;
+    return { ...e, timing: 'all-day', startDate: date, endDate: new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10), kind, title: code } as unknown as CalendarEvent;
+  };
+  const sameRest = allDay(50, '2026-12-10', 'rest', 'OFF'); // rota: OFF -> duplicate
+  const legacyRest = allDay(51, '2026-12-13', 'other', 'OFF'); // sprint-1 UI marker shape -> duplicate
+  const restToLeave = allDay(52, '2026-12-16', 'rest', 'OFF'); // rota: AL -> update (marker to marker)
+  const shiftOnRest = shift(53, '2026-12-18', '07:00', '15:00', 'E'); // rota: OFF -> possible cancellation
+  const p = a.compare(b, [sameRest, legacyRest, restToLeave, shiftOnRest]);
+  assert.deepEqual(p.duplicates.map((d) => d.existing.id).sort(), [sameRest.id, legacyRest.id].sort());
+  assert.deepEqual(p.updates.map((u) => [u.existing.id, u.proposed.draft.kind, u.proposed.draft.shiftCode]), [[restToLeave.id, 'leave', 'AL']]);
+  assert.deepEqual(p.possibleCancellations.map((c) => [c.existing.id, c.reason]), [[shiftOnRest.id, 'Your row shows a rest day on this date.']]);
+  assert.ok(p.additions.some((x) => x.draft.timing === 'all-day' && x.draft.startDate === '2026-12-18' && x.draft.kind === 'rest'));
+});
+
+test('compare: coveredDates - a blank cell is trusted, an unreadable column is not', async () => {
+  const spec: TableSpec = {
+    title: ['Rota December 2026'],
+    blocks: [{ weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], header: ['7', '8', '?', '10', '11', '12', '13'], rows: [{ label: 'SAM R.', cells: ['E', '', 'E', 'E', 'E', '', 'E'] }] }],
+  };
+  const a = adapter();
+  const b = await extractDoc(a, buildOcrDocument(spec));
+  assert.ok(!b.coveredDates!.includes('2026-12-09'), 'the unreadable column is not covered');
+  const onBlank = shift(60, '2026-12-08', '07:00', '15:00', 'E');
+  const onUnreadable = shift(61, '2026-12-09', '07:00', '15:00', 'E');
+  const onBlank2 = shift(62, '2026-12-12', '07:00', '15:00', 'E');
+  const p = a.compare(b, [onBlank, onUnreadable, onBlank2]);
+  assert.deepEqual(p.possibleCancellations.map((c) => c.existing.id).sort(), [onBlank.id, onBlank2.id].sort());
+  assert.equal(p.blocked, true, 'the undated draft still blocks');
+  assert.deepEqual(Object.values(p.unresolvedReasons!), [['missing_fields']]);
 });
 
 test('compare is pure: inputs are not mutated', async () => {

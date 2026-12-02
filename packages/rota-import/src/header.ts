@@ -201,13 +201,21 @@ export function parseContext(text: string, preferMDY: boolean): DateContext | nu
   const candidates: { index: number; ctx: DateContext }[] = [];
   const iso = /\b(\d{4})-(\d{2})-(\d{2})\b/g;
   while ((m = iso.exec(t))) candidates.push({ index: m.index, ctx: { anchor: { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) } } });
-  const num = /\b(\d{1,2})[/.](\d{1,2})[/.](\d{4})\b/g;
+  const num = /\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})\b/g;
   while ((m = num.exec(t))) {
     const a = Number(m[1]);
     const b = Number(m[2]);
-    const y = Number(m[3]);
+    const y = m[3]!.length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
     const dmy = a > 12 || (b <= 12 && !preferMDY);
     candidates.push({ index: m.index, ctx: { anchor: dmy ? { d: a, m: b, y } : { d: b, m: a, y } } });
+  }
+  // "w/c 07/12": a day/month without a year only counts after a week-commencing marker.
+  const wc = /\b(?:w\s*\/\s*[cb]|wc|wb|week\s+(?:commencing|beginning|starting)|from)\s*:?\s*(?:mon(?:day)?\s+)?(\d{1,2})[/.\-](\d{1,2})\b(?![/.\-]\d)/gi;
+  while ((m = wc.exec(t))) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    const dmy = a > 12 || (b <= 12 && !preferMDY);
+    candidates.push({ index: m.index, ctx: { anchor: dmy ? { d: a, m: b } : { d: b, m: a } } });
   }
   const dMonth = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?[\\s\\-]+${monthRe}\\.?(?:,?[\\s\\-]+(\\d{4}))?\\b`, 'gi');
   while ((m = dMonth.exec(t))) {
@@ -260,9 +268,9 @@ function monthShift(y: number, m: number, delta: number): { y: number; m: number
   return { y: Math.floor(idx / 12), m: (idx % 12) + 1 };
 }
 
-/** Next date after `from` (1..14 days) whose day-of-month is `day` (and month, when printed). */
-function stepTo(from: LocalDate, day: number, month: number | null, direction: 1 | -1): LocalDate | null {
-  for (let k = 1; k <= 14; k++) {
+/** Next date after `from` (1..maxDays days) whose day-of-month is `day` (and month, when printed). */
+function stepTo(from: LocalDate, day: number, month: number | null, direction: 1 | -1, maxDays = 14): LocalDate | null {
+  for (let k = 1; k <= maxDays; k++) {
     const cand = addDays(from, k * direction);
     const p = parseLocalDate(cand);
     if (p.d === day && (month === null || p.m === month)) return cand;
@@ -275,7 +283,15 @@ interface NormCell {
   day: number | null;
   month: number | null;
   year: number | null;
+  /** Horizontal position in column pitches from the first cell (geometry limits how far dates may jump). */
+  pos?: number;
 }
+
+/**
+ * Most days two header cells may be apart: one day per column pitch, plus two for a
+ * skipped weekend (Mon-Fri grids). Without geometry, two weeks as before.
+ */
+const maxDaysBetween = (a: NormCell, b: NormCell) => (a.pos === undefined || b.pos === undefined ? 14 : Math.min(14, Math.max(1, Math.round(Math.abs(b.pos - a.pos))) + 2));
 
 const monthLabel = (date: LocalDate) => {
   const p = parseLocalDate(date);
@@ -294,7 +310,12 @@ export function resolveHeaderDates(cells: HeaderCell[], context: DateContext | n
 
   // 1. Numeric dates ("03/04"): choose day/month order by sequence consistency.
   let base = 1;
-  const norm: NormCell[] = cells.map((c) => ({ weekday: c.weekday, day: c.day, month: c.month, year: c.year }));
+  const xs = cells.map((c) => (c.words.length ? cellX(c).cx : NaN));
+  const gaps = xs.slice(1).map((x, i) => x - xs[i]!).filter((d) => Number.isFinite(d) && d > 0);
+  const sortedGaps = [...gaps].sort((a, b) => a - b);
+  const pitch = sortedGaps.length ? sortedGaps[sortedGaps.length >> 1]! : 0;
+  const posOf = (i: number) => (pitch > 0 && Number.isFinite(xs[i]!) ? (xs[i]! - xs[0]!) / pitch : undefined);
+  const norm: NormCell[] = cells.map((c, i) => ({ weekday: c.weekday, day: c.day, month: c.month, year: c.year, ...(posOf(i) !== undefined ? { pos: posOf(i)! } : {}) }));
   if (cells.some((c) => c.numeric)) {
     const interpret = (mdy: boolean): NormCell[] =>
       cells.map((c, i) => {
@@ -302,7 +323,8 @@ export function resolveHeaderDates(cells: HeaderCell[], context: DateContext | n
         const { a, b, y } = c.numeric;
         const [d, m] = mdy ? [b, a] : [a, b];
         const ok = m >= 1 && m <= 12 && d >= 1 && d <= 31;
-        return { weekday: c.weekday, day: ok ? d : null, month: ok ? m : null, year: y ?? null };
+        const pos = norm[i]!.pos;
+        return { weekday: c.weekday, day: ok ? d : null, month: ok ? m : null, year: y ?? null, ...(pos !== undefined ? { pos } : {}) };
       });
     const score = (cs: NormCell[]) => {
       let s = 0;
@@ -429,8 +451,13 @@ export function resolveHeaderDates(cells: HeaderCell[], context: DateContext | n
       }
     }
   }
+  if (!start && !norm.some((c) => c.weekday !== null && c.day !== null)) {
+    // Bare day numbers and no month anywhere: any month would be a guess, so the dates stay unknown.
+    warnings.push({ code: 'ambiguous_date', message: 'The rota does not print the month, year or weekdays. Enter the dates to continue.' });
+    return { columns: out, warnings };
+  }
   if (!start) {
-    // Last resort: the nearest month (from 3 months back to 12 ahead) consistent with printed weekdays.
+    // Last resort: the nearest month (from 3 months back to 12 ahead) consistent with the printed weekdays.
     const found: LocalDate[] = [];
     for (let k = -3; k <= 12; k++) {
       const { y, m } = monthShift(todayP.y, todayP.m, k);
@@ -458,25 +485,29 @@ export function resolveHeaderDates(cells: HeaderCell[], context: DateContext | n
   // 4. Walk forwards and backwards from the starting column.
   out[first.i] = { date: start, confidence: conf * base, ...(note ? { note } : {}) };
   let last = start;
+  let lastIdx = first.i;
   for (let i = first.i + 1; i < n; i++) {
     const c = norm[i]!;
     if (c.day === null) continue;
-    const next = stepTo(last, c.day, c.month, 1);
+    const next = stepTo(last, c.day, c.month, 1, maxDaysBetween(norm[lastIdx]!, c));
     if (next) {
       out[i] = { date: next, confidence: conf * base, ...(note ? { note } : {}) };
       last = next;
+      lastIdx = i;
     } else {
       out[i] = { date: null, confidence: 0, note: 'This date does not follow on from the previous column' };
     }
   }
   last = start;
+  lastIdx = first.i;
   for (let i = first.i - 1; i >= 0; i--) {
     const c = norm[i]!;
     if (c.day === null) continue;
-    const prev = stepTo(last, c.day, c.month, -1);
+    const prev = stepTo(last, c.day, c.month, -1, maxDaysBetween(c, norm[lastIdx]!));
     if (prev) {
       out[i] = { date: prev, confidence: conf * base };
       last = prev;
+      lastIdx = i;
     }
   }
 
@@ -506,7 +537,7 @@ function withRollover(out: ResolvedColumnDate[], warnings: RotaWarning[]): RotaW
   return warnings;
 }
 
-function nearestYear(m: number, d: number, today: Ymd): number {
+export function nearestYear(m: number, d: number, today: Ymd): number {
   let best = today.y;
   let bestScore = Infinity;
   for (const y of [today.y - 1, today.y, today.y + 1]) {
@@ -531,32 +562,42 @@ function pickYear(c: NormCell, index: number, all: NormCell[], today: Ymd): numb
   return nearestYear(c.month!, c.day!, today);
 }
 
-/** Dates reached by walking forward from `start` at column `index` (null where the walk breaks). */
+/** Dates reached by walking forward from `start` at column `index` (null where a cell does not follow on). */
 function walkForward(start: LocalDate, index: number, cells: NormCell[]): (LocalDate | null)[] {
   const out: (LocalDate | null)[] = cells.map(() => null);
   out[index] = start;
   let last = start;
+  let lastIdx = index;
   for (let i = index + 1; i < cells.length; i++) {
     const c = cells[i]!;
     if (c.day === null) continue;
-    const next = stepTo(last, c.day, c.month, 1);
+    const next = stepTo(last, c.day, c.month, 1, maxDaysBetween(cells[lastIdx]!, c));
     out[i] = next;
-    if (next) last = next;
+    if (next) {
+      last = next;
+      lastIdx = i;
+    }
   }
   return out;
 }
 
-/** Walks the sequence from `start` at column `index` and checks every printed weekday. */
+/**
+ * Walks the sequence from `start` at column `index`: false when a printed weekday
+ * contradicts a reached date or fewer than 60% of the later dated cells are reached
+ * (a single misread cell is skipped rather than failing the whole header).
+ */
 function weekdaysConsistent(start: LocalDate, index: number, cells: NormCell[]): boolean {
   if (cells[index]!.weekday !== null && weekdayOf(start) !== cells[index]!.weekday) return false;
-  let last = start;
+  const walk = walkForward(start, index, cells);
+  let dated = 0;
+  let reached = 0;
   for (let i = index + 1; i < cells.length; i++) {
-    const c = cells[i]!;
-    if (c.day === null) continue;
-    const next = stepTo(last, c.day, c.month, 1);
-    if (!next) return false;
-    if (c.weekday !== null && weekdayOf(next) !== c.weekday) return false;
-    last = next;
+    if (cells[i]!.day === null) continue;
+    dated++;
+    const d = walk[i];
+    if (!d) continue;
+    reached++;
+    if (cells[i]!.weekday !== null && weekdayOf(d) !== cells[i]!.weekday) return false;
   }
-  return true;
+  return reached >= 0.6 * dated;
 }

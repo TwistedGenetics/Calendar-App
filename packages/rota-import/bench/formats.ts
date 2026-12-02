@@ -119,4 +119,28 @@ function denseFormat(): BenchFormat {
   };
 }
 
-export const BENCH_FORMATS: BenchFormat[] = [gridFormat(), weeklyFormat(), denseFormat()];
+/** D: personal four-week grid (one row per week, 'w/c' labels), the user's name in the title, a key in the footer. */
+function personalFormat(): BenchFormat {
+  const dates = days('2026-12-21', 28);
+  const entries = [...PATTERN, ...PATTERN.slice(0, 7)];
+  return {
+    name: 'D-personal-weeks-key',
+    description: 'Personal four-week grid (21 Dec 2026 - 17 Jan 2027): Mon..Sun columns, one row per week labelled "w/c 21/12/2026", "Rota for Sam Roberts" title, shift key in the footer, inline overrides, no other staff, Georgia 15px.',
+    spec: {
+      title: ['Rota for Sam Roberts', 'Ward 7 (synthetic)'],
+      blocks: [
+        {
+          header: WEEK,
+          headerLabel: 'Week',
+          rows: [0, 1, 2, 3].map((w) => ({ label: `w/c ${dd(dates[w * 7]!)}/${mm(dates[w * 7]!)}/${dates[w * 7]!.slice(0, 4)}`, cells: entries.slice(w * 7, w * 7 + 7).map((e) => cellText(e)) })),
+        },
+      ],
+      footer: ['Key: E Early 07:00-15:00, L Late 13:00-21:00, N Night 21:00-07:30, LD Long day 07:00-19:30, AL Annual leave, SL Study leave, OFF Rest day'],
+    },
+    style: { fontFamily: 'Georgia, DejaVu Serif, serif', fontSize: 15, labelWidth: 170 },
+    truth: truthFor(dates, entries),
+    otherStaff: [],
+  };
+}
+
+export const BENCH_FORMATS: BenchFormat[] = [gridFormat(), weeklyFormat(), denseFormat(), personalFormat()];

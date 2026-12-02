@@ -9,7 +9,7 @@ import { score } from '../bench/metrics';
 import { adapter, extractDoc } from './helpers/setup';
 
 test('each benchmark format extracts perfectly from a perfect OCR document', async () => {
-  assert.equal(BENCH_FORMATS.length, 3);
+  assert.equal(BENCH_FORMATS.length, 4);
   for (const f of BENCH_FORMATS) {
     const b = await extractDoc(adapter(), buildOcrDocument(f.spec));
     const s = score(b, f.truth);

@@ -1,9 +1,11 @@
 // Minimal in-memory RepositoryAdapter for Stream D tests only. It mirrors the
 // observable contract the rota adapter relies on: session, calendars, windowed
 // listing (with tombstones), atomic revision-checked batches, idempotent replays by
-// operationId and owner-only writes to work calendars. It is NOT the sync stream's
-// implementation and makes no claims about it.
-import { err, ok, parseEventDraft } from '@synclife/contracts';
+// operationId and owner-only writes to work calendars, plus the v0.2 rules: `restore`
+// revives a tombstone (same ID), `null` in a patch clears a field, a timing change
+// replaces the old timing fields, and updating a tombstone is a conflict. It is NOT
+// the sync stream's implementation and makes no claims about it.
+import { err, ok, parseCalendarEvent, parseEventDraft, parseEventPatch } from '@synclife/contracts';
 import type {
   BatchResult,
   Calendar,
@@ -12,7 +14,7 @@ import type {
   EventDraft,
   EventPatch,
   EventQuery,
-  RepositoryAdapter,
+  RepositoryAdapterV2,
   Result,
   RevisionedWriteMeta,
   Session,
@@ -23,7 +25,7 @@ import type {
 } from '@synclife/contracts';
 import { CALENDARS, IDS, MEMBERS } from '@synclife/contracts/fixtures';
 
-export interface FakeRepo extends RepositoryAdapter {
+export interface FakeRepo extends RepositoryAdapterV2 {
   events: Map<string, CalendarEvent>;
   batches: WriteBatch[];
   /** Number of applyBatch calls that reached the store (including rejected ones). */
@@ -114,10 +116,28 @@ export function createFakeRepo(options: { userId?: UserId; events?: CalendarEven
           const current = scratch.get(op.id);
           if (!current) return err('not_found', 'No such event');
           if (!canWrite(current.calendarId)) return err('unauthorized', 'Not allowed');
-          if (current.revision !== op.expectedRevision || current.deletedAt) return err('conflict', 'Revision mismatch', { current });
-          const next = (op.op === 'update'
-            ? { ...current, ...op.patch, revision: current.revision + 1, updatedBy: userId, updatedAt: NOW }
-            : { ...current, deletedAt: NOW, revision: current.revision + 1, updatedBy: userId, updatedAt: NOW }) as CalendarEvent;
+          const wantTombstone = op.op === 'restore';
+          if (current.revision !== op.expectedRevision || !!current.deletedAt !== wantTombstone) return err('conflict', 'Revision mismatch', { current });
+          let next: CalendarEvent;
+          if (op.op === 'update') {
+            const patch = parseEventPatch(op.patch);
+            if (!patch.ok) return patch;
+            const merged: Record<string, unknown> = { ...current };
+            if ('timing' in op.patch && op.patch.timing !== current.timing) for (const k of ['start', 'end', 'startDate', 'endDate']) delete merged[k];
+            for (const [k, v] of Object.entries(op.patch)) {
+              if (v === null || v === undefined) delete merged[k];
+              else merged[k] = v;
+            }
+            const parsed = parseCalendarEvent({ ...merged, revision: current.revision + 1, updatedBy: userId, updatedAt: NOW });
+            if (!parsed.ok) return parsed;
+            next = parsed.value;
+          } else if (op.op === 'delete') {
+            next = { ...current, deletedAt: NOW, revision: current.revision + 1, updatedBy: userId, updatedAt: NOW } as CalendarEvent;
+          } else {
+            const revived: Record<string, unknown> = { ...current, revision: current.revision + 1, updatedBy: userId, updatedAt: NOW };
+            delete revived.deletedAt;
+            next = revived as unknown as CalendarEvent;
+          }
           scratch.set(op.id, next);
           results.push(next);
         }
@@ -127,6 +147,19 @@ export function createFakeRepo(options: { userId?: UserId; events?: CalendarEven
       const result = ok({ batchId: batch.batchId, events: structuredClone(results) });
       replays.set(meta.operationId, result);
       return result;
+    },
+    async restoreEvent(id: string, meta: RevisionedWriteMeta) {
+      const r = await repo.applyBatch({ batchId: meta.operationId, operations: [{ op: 'restore', id, expectedRevision: meta.expectedRevision }] }, meta);
+      return r.ok ? ok(r.value.events[0]!) : r;
+    },
+    async updateCalendar() {
+      return err('unknown', 'Not implemented in the fake');
+    },
+    async dismissRejected() {
+      return undefined;
+    },
+    async clear() {
+      events.clear();
     },
     async pullChanges(): Promise<Result<ChangeSet>> {
       return ok({ cursor: '0', events: [...events.values()], calendars });

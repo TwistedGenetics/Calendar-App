@@ -1,18 +1,60 @@
 // OCR boundary. The adapter only depends on this interface; engines are injected.
-// Browser-safe: no Node imports here. The Node-only Tesseract CLI engine for
-// development and benchmarking lives in src/node/ (Phase 4 adds an on-device engine).
+// Browser-safe: no Node imports here. Engines: src/engines (WebAssembly Tesseract,
+// in a Web Worker or in-thread), src/node (Tesseract CLI, benchmark only) and the
+// native recognisers implemented by Stream E against the contract below.
 import { err, ok } from '@synclife/contracts';
 import type { OcrDocument, Result } from '@synclife/contracts';
 
-export interface OcrImage {
-  bytes: Uint8Array;
-  mimeType: string;
+/** Decoded 8-bit pixels: 1 channel (grey) or 4 (RGBA), row-major, no padding. */
+export interface OcrPixels {
+  width: number;
+  height: number;
+  channels: 1 | 4;
+  data: Uint8Array | Uint8ClampedArray;
 }
 
+export interface OcrImage {
+  /** Encoded image (PNG, JPEG, WebP or TIFF). Always present (computed on first access for preprocessed images). */
+  bytes: Uint8Array;
+  mimeType: string;
+  /** The same image as decoded pixels, when available. Engines that accept raw pixels should prefer these. */
+  pixels?: OcrPixels;
+}
+
+export interface OcrRecognizeOptions {
+  signal?: AbortSignal;
+  /**
+   * The image went through `preprocessRota`: levelled, flattened, table rules removed and
+   * scaled so letters are about 32 px high. Tesseract engines then read it as one block (PSM 6).
+   */
+  preprocessed?: boolean;
+}
+
+/**
+ * Text recogniser boundary. Implemented in this package by the WebAssembly Tesseract
+ * engine (browser, PWA, Electron) and the Node Tesseract CLI engine (benchmark), and by
+ * Stream E's native recognisers (Apple Vision on iOS, ML Kit on Android).
+ *
+ * Every implementation must:
+ *  - run on the device only: no network, no upload, no caching or logging of the image or text;
+ *  - return a contract `OcrDocument` whose `width`/`height` are the pixel size of the image it was
+ *    given (`pixels` when present, otherwise the decoded `bytes`, after EXIF orientation), with one
+ *    `OcrWord` per whitespace-separated word, `bbox` in those image pixels (top-left origin, y down,
+ *    x0 <= x1, y0 <= y1), `confidence` 0..1 from the platform (word level if available, otherwise its
+ *    line; 0.7 when the platform reports none), text NFC-normalised, at most 200 characters per word
+ *    and 20,000 words (more is an error);
+ *  - return `invalid` for images it cannot read and `unknown` for engine failures, never throw;
+ *  - stop work and return an error when `options.signal` is aborted.
+ * The adapter validates the result again (`validateOcrDocument`) and never trusts it.
+ */
 export interface OcrEngine {
-  /** Short identifier for reports, e.g. "tesseract-cli 5.3.4". Never includes document content. */
+  /** Short identifier for reports, e.g. "tesseract-wasm 7.0.0 (eng)". Never includes document content. */
   readonly name: string;
-  recognize(image: OcrImage, options?: { signal?: AbortSignal }): Promise<Result<OcrDocument>>;
+  /** True when the engine reads `pixels` directly (the adapter then skips encoding a PNG for it). */
+  readonly acceptsPixels?: boolean;
+  recognize(image: OcrImage, options?: OcrRecognizeOptions): Promise<Result<OcrDocument>>;
+  /** Releases workers or native resources. */
+  dispose?(): Promise<void>;
 }
 
 export const MAX_IMAGE_BYTES = 25 * 1024 * 1024;

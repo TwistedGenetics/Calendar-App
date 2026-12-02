@@ -1,92 +1,152 @@
-// End-to-end synthetic OCR benchmark (Node only, local only):
-//   synthetic HTML table -> PNG (Playwright + Chrome, kept in memory, never written)
-//   -> TesseractCliOcrEngine -> extract() -> per-field precision/recall vs ground truth.
-// Usage (from the repository root):
-//   node --import tsx packages/rota-import/bench/run.ts [--scale 1,2] [--psm 3,4,11] [--json]
-import { chromium, type Browser } from 'playwright';
+// End-to-end synthetic OCR benchmark (Node only, local only, no network):
+//   synthetic rota -> Chrome render (flat screenshot, synthetic photo or PDF), kept in memory
+//   -> [decode + preprocess] -> OCR (Tesseract CLI or vendored WebAssembly) -> extract()
+//   -> per-field precision/recall, exact date/time, wrong values, colleague leakage.
+// Usage (repository root):
+//   node --import tsx packages/rota-import/bench/run.ts [--suite screen,photo,pdf] [--engines cli,wasm]
+//        [--presets mild,moderate,hard] [--formats A,B,C,D] [--json]
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+import type { Browser } from 'playwright';
 import { FIXTURE_NOW, IDS } from '@synclife/contracts/fixtures';
+import type { DraftBatch } from '@synclife/contracts';
 import { renderHtml } from '../fixtures/builder';
+import { PHOTO_PRESETS } from '../fixtures/photo';
 import { SAM_TEMPLATE } from '../fixtures/rotas';
-import { createRotaAdapter } from '../src/index';
-import { TesseractCliOcrEngine } from '../src/node/index';
-import { BENCH_FORMATS } from './formats';
+import { createPdfJsSource, createRotaAdapter, type OcrEngine, type PdfJsLike, type RotaAdapterOptions } from '../src/index';
+import { createNodeImageDecoder, createNodeTesseractWasmEngine, TesseractCliOcrEngine } from '../src/node/index';
+import { BENCH_FORMATS, type BenchFormat } from './formats';
 import { FIELDS, score, type Scores } from './metrics';
+import { launchBrowser, renderPhoto, renderScreen, type Rendered } from './render';
 
 const arg = (name: string, fallback: string) => {
   const i = process.argv.indexOf(`--${name}`);
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1]! : fallback;
 };
-const scales = arg('scale', '1,2').split(',').map(Number);
-const psms = arg('psm', '3,4,11').split(',').map(Number);
+const suites = arg('suite', 'screen,photo,pdf').split(',');
+const engines = arg('engines', 'cli,wasm').split(',');
+const presets = arg('presets', 'mild,moderate,hard').split(',') as (keyof typeof PHOTO_PRESETS)[];
+const formatKeys = arg('formats', 'A,B,C,D').split(',');
 const asJson = process.argv.includes('--json');
-
-async function launch(): Promise<Browser> {
-  try {
-    return await chromium.launch();
-  } catch {
-    return await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
-  }
-}
+const TOOLS = process.env.SYNCLIFE_NPM_TOOLS ?? '/opt/npm-tools/node_modules';
+const formats = BENCH_FORMATS.filter((f) => formatKeys.includes(f.name[0]!));
 
 interface Run {
+  suite: string;
   format: string;
-  scale: number;
-  psm: number;
+  input: string;
+  pipeline: string;
   imageSize: string;
-  ocrMs: number;
-  ocrWords: number;
+  ms: number;
   personFound: boolean;
   otherStaffLeaked: boolean;
   warnings: string[];
-  scores: Scores;
+  passes: string;
+  scores: Scores | null;
+  error?: string;
 }
 
 const pct = (x: number | null) => (x === null ? 'n/a' : `${(x * 100).toFixed(1)}%`);
+const ctx = { calendarId: IDS.samWork, now: FIXTURE_NOW };
+
+async function evaluate(suite: string, format: BenchFormat, input: string, pipeline: string, size: string, options: RotaAdapterOptions, source: { kind: 'image'; bytes: Uint8Array; mimeType: string } | { kind: 'pdf'; bytes: Uint8Array }): Promise<Run> {
+  const adapter = createRotaAdapter(options);
+  const t0 = performance.now();
+  const r = await adapter.extractDetailed(source.kind === 'image' ? { kind: 'image', name: 'bench', mimeType: source.mimeType, bytes: source.bytes } : { kind: 'pdf', name: 'bench.pdf', bytes: source.bytes }, SAM_TEMPLATE, ctx);
+  const ms = Math.round(performance.now() - t0);
+  if (!r.ok) return { suite, format: format.name, input, pipeline, imageSize: size, ms, personFound: false, otherStaffLeaked: false, warnings: [], passes: '', scores: null, error: r.error.message };
+  const b: DraftBatch = r.value.batch;
+  const json = JSON.stringify(r.value);
+  return {
+    suite,
+    format: format.name,
+    input,
+    pipeline,
+    imageSize: size,
+    ms,
+    personFound: b.personRow.value !== null,
+    otherStaffLeaked: format.otherStaff.some((n) => json.includes(n)),
+    warnings: [...new Set(b.warnings.map((w) => w.code))],
+    passes: r.value.passes.map((p) => `${p.pass} ${p.resolved}/${p.entries}`).join('; '),
+    scores: score(b, format.truth),
+  };
+}
+
+async function loadPdfJs(): Promise<PdfJsLike | null> {
+  for (const p of ['pdfjs-dist/legacy/build/pdf.mjs', pathToFileURL(join(TOOLS, 'pdfjs-dist/legacy/build/pdf.mjs')).href]) {
+    try {
+      return (await import(p)) as PdfJsLike;
+    } catch {
+      /* next */
+    }
+  }
+  return null;
+}
 
 async function main() {
-  const browser = await launch();
+  const browser: Browser | null = await launchBrowser();
+  if (!browser) throw new Error('Chrome (Playwright) is required');
+  const hasCli = spawnSync('tesseract', ['--version'], { stdio: 'ignore' }).status === 0;
+  const cli = new TesseractCliOcrEngine();
+  const version = hasCli ? await cli.version() : null;
+  const wasm = createNodeTesseractWasmEngine();
+  const decoder = createNodeImageDecoder();
+  const ocr: [string, OcrEngine][] = [];
+  if (engines.includes('cli') && hasCli) ocr.push(['cli', cli]);
+  if (engines.includes('wasm')) ocr.push(['wasm', wasm]);
   const runs: Run[] = [];
-  const engines = new Map(psms.map((psm) => [psm, new TesseractCliOcrEngine({ psm, threads: 1 })]));
-  const version = await engines.get(psms[0]!)!.version();
   try {
-    for (const format of BENCH_FORMATS) {
-      for (const scale of scales) {
-        // Wide viewport so the table keeps its natural width; the screenshot is cropped to the sheet.
-        const page = await browser.newPage({ deviceScaleFactor: scale, viewport: { width: 3000, height: 1200 } });
-        await page.setContent(renderHtml(format.spec, format.style));
-        const sheet = page.locator('#sheet');
-        const png = await sheet.screenshot({ type: 'png' });
-        const box = (await sheet.boundingBox())!;
-        const dims = [Math.round(box.width), Math.round(box.height)];
-        await page.close();
-        for (const psm of psms) {
-          const engine = engines.get(psm)!;
-          const t0 = performance.now();
-          const ocr = await engine.recognize({ bytes: new Uint8Array(png), mimeType: 'image/png' });
-          const ocrMs = Math.round(performance.now() - t0);
-          if (!ocr.ok) throw new Error(`OCR failed for ${format.name}: ${ocr.error.message}`);
-          // Same pipeline the app uses for image input, with the recognised document injected.
-          const adapter = createRotaAdapter({ ocrEngine: { name: engine.name, recognize: async () => ocr } });
-          const r = await adapter.extract({ kind: 'image', name: `${format.name}.png`, mimeType: 'image/png', bytes: new Uint8Array(png) }, SAM_TEMPLATE, { calendarId: IDS.samWork, now: FIXTURE_NOW });
-          if (!r.ok) throw new Error(`extract failed for ${format.name}: ${r.error.message}`);
-          const json = JSON.stringify(r.value);
-          runs.push({
-            format: format.name,
-            scale,
-            psm,
-            imageSize: `${dims[0]! * scale}x${dims[1]! * scale}`,
-            ocrMs,
-            ocrWords: ocr.value.words.length,
-            personFound: r.value.personRow.value !== null,
-            otherStaffLeaked: format.otherStaff.some((n) => json.includes(n)),
-            warnings: r.value.warnings.map((w) => w.code),
-            scores: score(r.value, format.truth),
-          });
+    for (const format of formats) {
+      if (suites.includes('screen')) {
+        const shot: Rendered = await renderScreen(browser, format.spec, format.style, 1);
+        const size = `${shot.width}x${shot.height}`;
+        for (const [name, engine] of ocr) {
+          runs.push(await evaluate('screen 1x', format, 'PNG screenshot', `${name}, no preprocessing`, size, { ocrEngine: engine }, { kind: 'image', bytes: shot.bytes, mimeType: shot.mimeType }));
+          runs.push(await evaluate('screen 1x', format, 'PNG screenshot', `${name}, preprocessed`, size, { ocrEngine: engine, imageDecoder: decoder }, { kind: 'image', bytes: shot.bytes, mimeType: shot.mimeType }));
+        }
+      }
+      if (suites.includes('photo')) {
+        for (const preset of presets) {
+          const photo = await renderPhoto(browser, format.spec, format.style, PHOTO_PRESETS[preset], 1.5, 80);
+          const size = `${photo.width}x${photo.height}`;
+          for (const [name, engine] of ocr) {
+            if (name === 'cli') runs.push(await evaluate(`photo ${preset}`, format, 'JPEG q80', `${name}, no preprocessing`, size, { ocrEngine: engine }, { kind: 'image', bytes: photo.bytes, mimeType: photo.mimeType }));
+            runs.push(await evaluate(`photo ${preset}`, format, 'JPEG q80', `${name}, preprocessed`, size, { ocrEngine: engine, imageDecoder: decoder }, { kind: 'image', bytes: photo.bytes, mimeType: photo.mimeType }));
+          }
+        }
+      }
+      if (suites.includes('pdf')) {
+        const pdfjs = await loadPdfJs();
+        if (pdfjs) {
+          const page = await browser.newPage();
+          await page.setContent(renderHtml(format.spec, { ...format.style, fontSize: Math.min(11, format.style.fontSize ?? 11) }));
+          const pdf = new Uint8Array(await page.pdf({ format: 'A4', landscape: true, printBackground: true }));
+          await page.close();
+          runs.push(await evaluate('pdf text', format, 'Chrome PDF', 'pdf.js text layer (no OCR)', 'A4', { pdf: createPdfJsSource(pdfjs) }, { kind: 'pdf', bytes: pdf }));
+          const pdfLib = (() => {
+            try {
+              return createRequire(import.meta.url)(join(TOOLS, 'pdf-lib')) as { PDFDocument: { create(): Promise<{ embedPng(b: Uint8Array): Promise<{ width: number; height: number }>; addPage(s: [number, number]): { drawImage(i: unknown, o: Record<string, number>): void }; save(): Promise<Uint8Array> }> } };
+            } catch {
+              return null;
+            }
+          })();
+          if (pdfLib && hasCli) {
+            const shot = await renderScreen(browser, format.spec, format.style, 1);
+            const doc = await pdfLib.PDFDocument.create();
+            const img = await doc.embedPng(shot.bytes);
+            const w = 842;
+            const h = Math.round((img.height / img.width) * (w - 40)) + 40;
+            doc.addPage([w, h]).drawImage(img, { x: 20, y: 20, width: w - 40, height: h - 40 });
+            runs.push(await evaluate('pdf scan', format, 'image-only PDF', 'pdf.js render x3 + preprocessed cli', 'A4-wide', { pdf: createPdfJsSource(pdfjs), ocrEngine: cli }, { kind: 'pdf', bytes: await doc.save() }));
+          }
         }
       }
     }
   } finally {
     await browser.close();
+    await wasm.dispose?.();
   }
 
   if (asJson) {
@@ -94,27 +154,33 @@ async function main() {
     return;
   }
   const out: string[] = [];
-  out.push(`Tesseract ${version ?? 'unknown'}; template ${SAM_TEMPLATE.name}; now ${FIXTURE_NOW}`);
+  out.push(`Tesseract CLI ${version ?? 'not installed'}; WebAssembly tesseract.js-core 7.0.0; template ${SAM_TEMPLATE.name}; now ${FIXTURE_NOW}`);
   out.push('');
-  out.push('| Format | Scale | PSM | Image px | OCR ms | Person row | Entries truth/pred | Exact entries | Exact date+time (shifts) | Importable as-is | Wrong values | Unresolved | Other staff leaked |');
-  out.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+  out.push('| Suite | Format | Pipeline | Image px | ms | Row | Truth/pred | Exact entries | Exact date+time | Wrong values | Unresolved | Colleague leaked |');
+  out.push('|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const r of runs) {
     const s = r.scores;
-    out.push(
-      `| ${r.format} | ${r.scale}x | ${r.psm} | ${r.imageSize} | ${r.ocrMs} | ${r.personFound ? 'found' : 'NOT FOUND'} | ${s.truthEntries}/${s.predictedEntries} | ${s.exactEntries}/${s.truthEntries} (${pct(s.exactEntryRate)}) | ${s.exactDateTime}/${s.shiftsWithTimes} (${pct(s.exactDateTimeRate)}) | ${s.importableAsIs} | ${s.wrongValues} | ${s.unresolvedEntries} | ${r.otherStaffLeaked ? 'YES' : 'no'} |`,
-    );
+    if (!s) {
+      out.push(`| ${r.suite} | ${r.format} | ${r.pipeline} | ${r.imageSize} | ${r.ms} | error: ${r.error} | | | | | | |`);
+      continue;
+    }
+    out.push(`| ${r.suite} | ${r.format} | ${r.pipeline} | ${r.imageSize} | ${r.ms} | ${r.personFound ? 'found' : 'NOT FOUND'} | ${s.truthEntries}/${s.predictedEntries} | ${s.exactEntries}/${s.truthEntries} (${pct(s.exactEntryRate)}) | ${s.exactDateTime}/${s.shiftsWithTimes} | **${s.wrongValues}** | ${s.unresolvedEntries} | ${r.otherStaffLeaked ? 'YES' : 'no'} |`);
   }
   out.push('');
-  out.push(`| Format | Scale | PSM | ${FIELDS.map((f) => `${f} P / R`).join(' | ')} |`);
+  out.push(`| Suite | Format | Pipeline | ${FIELDS.map((f) => `${f} P / R`).join(' | ')} |`);
   out.push(`|---|---|---|${FIELDS.map(() => '---').join('|')}|`);
+  for (const r of runs) if (r.scores) out.push(`| ${r.suite} | ${r.format} | ${r.pipeline} | ${FIELDS.map((f) => `${pct(r.scores!.fields[f].precision)} / ${pct(r.scores!.fields[f].recall)}`).join(' | ')} |`);
+  out.push('');
+  const totals = { runs: runs.length, wrong: 0, wrongPre: 0, leaked: 0 };
   for (const r of runs) {
-    out.push(`| ${r.format} | ${r.scale}x | ${r.psm} | ${FIELDS.map((f) => `${pct(r.scores.fields[f].precision)} / ${pct(r.scores.fields[f].recall)}`).join(' | ')} |`);
+    out.push(`- ${r.suite} ${r.format} [${r.pipeline}]: warnings [${r.warnings.join(', ')}]${r.passes ? `; passes: ${r.passes}` : ''}`);
+    for (const w of r.scores?.wrong ?? []) out.push(`  - wrong ${w.field} on ${w.date ?? '(no date)'}: predicted ${w.predicted}, truth ${w.truth ?? '(none)'}`);
+    totals.wrong += r.scores?.wrongValues ?? 0;
+    if (!r.pipeline.includes('no preprocessing')) totals.wrongPre += r.scores?.wrongValues ?? 0;
+    if (r.otherStaffLeaked) totals.leaked++;
   }
   out.push('');
-  for (const r of runs) {
-    out.push(`- ${r.format} ${r.scale}x psm ${r.psm}: warnings [${[...new Set(r.warnings)].join(', ')}], ${r.ocrWords} OCR words`);
-    for (const w of r.scores.wrong) out.push(`  - wrong ${w.field} on ${w.date ?? '(no date)'}: predicted ${w.predicted}, truth ${w.truth ?? '(none)'}`);
-  }
+  out.push(`Totals: ${totals.runs} runs; wrong values ${totals.wrong} (preprocessed and PDF pipelines: ${totals.wrongPre}); runs leaking a colleague: ${totals.leaked}.`);
   process.stdout.write(`${out.join('\n')}\n`);
 }
 
