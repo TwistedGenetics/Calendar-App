@@ -1,18 +1,13 @@
 // Benchmark/test rendering helpers (Node only): synthetic rota sheets and synthetic
 // "photographs" of them, rendered by Playwright + Chrome into in-memory images.
-import { chromium, type Browser } from 'playwright';
+import type { Browser } from 'playwright';
+import { launchChrome } from './environment';
 import { renderHtml, type HtmlStyle, type TableSpec } from '../fixtures/builder';
 import { renderPhotoHtml, type PhotoStyle } from '../fixtures/photo';
 
+/** Chrome for rendering (see bench/environment.ts for SYNCLIFE_CHROME). */
 export async function launchBrowser(): Promise<Browser | null> {
-  for (const opts of [{}, { executablePath: '/usr/bin/google-chrome' }]) {
-    try {
-      return await chromium.launch(opts);
-    } catch {
-      /* try the next option */
-    }
-  }
-  return null;
+  return launchChrome();
 }
 
 export interface Rendered {

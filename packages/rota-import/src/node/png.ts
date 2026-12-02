@@ -110,8 +110,9 @@ export function createNodeImageDecoder(options: { sharpPath?: string } = {}): Im
   const loadSharp = () => {
     if (sharp !== undefined) return sharp;
     const require = createRequire(import.meta.url);
-    const tools = process.env.SYNCLIFE_NPM_TOOLS ?? '/opt/npm-tools/node_modules';
-    for (const id of [options.sharpPath, process.env.SYNCLIFE_SHARP_PATH, 'sharp', `${tools}/sharp`].filter((x): x is string => !!x)) {
+    // Only explicit locations: an option, SYNCLIFE_SHARP_PATH, node_modules, or SYNCLIFE_NPM_TOOLS.
+    const tools = process.env.SYNCLIFE_NPM_TOOLS;
+    for (const id of [options.sharpPath, process.env.SYNCLIFE_SHARP_PATH, 'sharp', tools ? `${tools}/sharp` : undefined].filter((x): x is string => !!x)) {
       try {
         sharp = require(id);
         return sharp;
