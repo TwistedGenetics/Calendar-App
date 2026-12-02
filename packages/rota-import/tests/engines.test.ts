@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { FIXTURE_NOW, IDS } from '@synclife/contracts/fixtures';
 import {
+  createBrowserOcrEngine,
   createRotaAdapter,
   createTesseractWorkerEngine,
   installTesseractWorker,
@@ -216,4 +217,33 @@ test('worker engine: a hung worker times out, an abort stops it, and both termin
   const aborted = await pending;
   assert.ok(!aborted.ok && /cancelled/.test(aborted.error.message));
   assert.equal(made[1]!.terminated, true, 'a new worker was started and then stopped');
+});
+
+test('createBrowserOcrEngine: nothing is loaded until the first photo; vendored names and same-origin URLs', async (t) => {
+  if (!(await needTools(t, 'wasm'))) return;
+  const fetched: string[] = [];
+  const created: string[] = [];
+  const imported: string[] = [];
+  const engine = createBrowserOcrEngine({
+    assetBase: '/ocr',
+    simd: true,
+    createWorker: (url) => {
+      created.push(url);
+      return simulatedWorker((u) => imported.push(u));
+    },
+    fetchBytes: async (url) => {
+      fetched.push(url);
+      return vendor(url.slice('/ocr/'.length));
+    },
+  });
+  assert.deepEqual([fetched, created], [[], []], 'constructing the engine loads nothing');
+  const r = await engine.recognize({ bytes: new Uint8Array(0), mimeType: 'image/png', pixels: { width: 64, height: 32, channels: 1, data: new Uint8Array(64 * 32).fill(255) } }, { preprocessed: true });
+  assert.ok(r.ok, JSON.stringify(!r.ok && r.error));
+  assert.deepEqual(fetched.sort(), ['/ocr/eng.traineddata', '/ocr/tesseract-core-simd-lstm.wasm']);
+  assert.deepEqual(created, ['/ocr/rota-ocr-worker.js']);
+  assert.deepEqual(imported, ['/ocr/tesseract-core-simd-lstm.js']);
+  await engine.dispose?.();
+  const noWorker = createBrowserOcrEngine({ assetBase: '/ocr/', fetchBytes: async () => new Uint8Array(4) });
+  const r2 = await noWorker.recognize({ bytes: new Uint8Array(0), mimeType: 'image/png' });
+  assert.ok(!r2.ok && r2.error.code === 'unknown', 'no Worker in this runtime: a typed error, not a throw');
 });

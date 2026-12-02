@@ -2,18 +2,16 @@
 // decoder, the image pipeline and the adapter run on the page; OCR runs in the worker.
 // Assets are fetched from the test page's own origin (Playwright serves them from disk).
 import type { RotaTemplate } from '@synclife/contracts';
-import { createCanvasImageDecoder, createRotaAdapter, createTesseractWorkerEngine, vendoredCoreFiles, wasmSimdSupported, type DecodeOptions } from '../../src/index';
+import { createBrowserOcrEngine, createCanvasImageDecoder, createRotaAdapter, vendoredCoreFiles, wasmSimdSupported, type DecodeOptions } from '../../src/index';
 
 const files = vendoredCoreFiles(wasmSimdSupported());
-const load = (name: string) =>
-  fetch(`/ocr/${name}`)
-    .then((r) => r.arrayBuffer())
-    .then((b) => new Uint8Array(b));
-const engine = createTesseractWorkerEngine({
-  createWorker: () => new Worker('/ocr/rota-ocr-worker.js'),
-  coreScriptUrl: `/ocr/${files.script}`,
-  loadWasm: () => load(files.wasm),
-  loadLangData: () => load('eng.traineddata'),
+// The shells' factory: nothing is loaded until the first photo is read.
+const engine = createBrowserOcrEngine({
+  assetBase: '/ocr/',
+  fetchBytes: (url) =>
+    fetch(url)
+      .then((r) => r.arrayBuffer())
+      .then((b) => new Uint8Array(b)),
 });
 const adapter = createRotaAdapter({ ocrEngine: engine, imageDecoder: createCanvasImageDecoder() });
 

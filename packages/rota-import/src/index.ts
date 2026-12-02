@@ -33,6 +33,8 @@ export type { TesseractCoreFactory, TesseractCoreModule, TesseractWasmAssets, Te
 export { createTesseractWorkerEngine } from './engines/tesseract-worker-client';
 export type { TesseractWorkerEngineOptions, WorkerLike } from './engines/tesseract-worker-client';
 export { installTesseractWorker } from './engines/tesseract-worker';
+export { createBrowserOcrEngine, OCR_WORKER_FILE } from './engines/browser-engine';
+export type { BrowserOcrEngineOptions } from './engines/browser-engine';
 export { VENDORED_TESSERACT, vendoredCoreFiles } from './engines/vendor-manifest';
 export { parseTesseractTsv } from './engines/tesseract-tsv';
 export { isLocalScriptUrl } from './engines/worker-protocol';
