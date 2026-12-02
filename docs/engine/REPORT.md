@@ -231,6 +231,8 @@ All commands were run from the worktree root.
 | `npx tsc --noEmit -p tsconfig.json` | 0 errors |
 | `node --import tsx --disable-warning=ExperimentalWarning --test "packages/calendar-engine/tests/**/*.test.ts" "packages/contracts/tests/*.test.ts"` | **183 passed, 0 failed** (engine 158 = 139 + 13 ISS-060 + 5 V3 + 1 ICS; contracts 25, of which 3 are `engine-v03`), 68 s |
 | `node --import tsx --disable-warning=ExperimentalWarning --test "apps/ui/tests/unit/*.test.ts"` | 127 tests: 126 passed, 0 failed, 1 TODO (identical on the integration engine) |
+| `npm run typecheck` (all tsconfigs), at `1cd53e5` | exit 0 |
+| `npm test` (whole repository), at `1cd53e5` | **774 tests: 771 passed, 0 failed**, 1 TODO (ISS-031, UI, waits for Stream C), 2 skipped (rota-import pdf.js tests: optional tools `pdfjs`, `napi-canvas` not installed). 3 min 14 s |
 
 **Property test:**
 - **Size:** 80 seeded rounds in about 0.9 s.
