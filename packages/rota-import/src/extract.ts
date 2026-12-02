@@ -155,11 +155,14 @@ export interface PreprocessPass {
   options: PreprocessOptions;
 }
 
-/** Grey first; if that leaves the rota unread, a binarised, larger rendering. */
-export const DEFAULT_PASSES: PreprocessPass[] = [
-  { label: 'grey', options: { output: 'gray' } },
-  { label: 'binary, larger text', options: { output: 'binary', targetTextHeight: 40 } },
-];
+/** One contrast-normalised grey reading. */
+export const DEFAULT_PASSES: PreprocessPass[] = [{ label: 'grey', options: { output: 'gray' } }];
+
+/**
+ * Optional second reading (binarised, larger text), tried only when the first leaves entries
+ * unresolved. Off by default: in the sprint-2 benchmark it never beat the grey reading.
+ */
+export const BINARY_PASS: PreprocessPass = { label: 'binary, larger text', options: { output: 'binary', targetTextHeight: 40 } };
 
 function addWarning(list: RotaWarning[], w: RotaWarning) {
   const message = w.message.length > 300 ? `${w.message.slice(0, 299)}…` : w.message;

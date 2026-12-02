@@ -11,7 +11,7 @@ export type { DraftChanges } from './revise';
 export { compareBatch, eventIdFor, isDayMarker } from './compare';
 export { approveProposal, undoReceipt, diffPatch, inversePatch } from './approve';
 export type { UndoConflict } from './approve';
-export { extractDraftBatch, extractDetailed, DEFAULT_PASSES, MAX_PDF_BYTES } from './extract';
+export { extractDraftBatch, extractDetailed, DEFAULT_PASSES, BINARY_PASS, MAX_PDF_BYTES } from './extract';
 export type { ExtractDetails, PageInfo, PreprocessPass } from './extract';
 export { DEFAULT_THRESHOLDS } from './cells';
 export type { Thresholds } from './cells';
