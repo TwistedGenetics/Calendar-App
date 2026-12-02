@@ -137,7 +137,7 @@ A stored session that is not persistent belongs to an earlier app run. It is dis
 | `proof_stale` | `unauthorized` | 401 | `iat` outside the window; `current.serverTime` is given | Corrects its clock offset and retries **once** |
 | `proof_replayed` | `unauthorized` | 401 | Same proof ID seen before. A client never repeats a `jti`, so someone else sent this request first. | Ends the local session (fail-safe); shows sign-in |
 | `refresh_rotated` | `conflict` | 409 | Another tab or process just renewed with this token | Re-reads storage and uses the winner's tokens |
-| `membership_revoked` | `unauthorized` | 403 | The family was ended by leave or remove partner | Wipes the cache; shows the "removed" state |
+| `membership_revoked` | `unauthorized` | 403 | The family was ended by leave or remove partner | Wipes the cache and the stored credentials (session, refresh token, device key); shows the "removed" state |
 | `rate_limited` | `unknown` | 429 | Over `refreshPerIp` | Backs off; keeps the session |
 
 `session_expired`, `device_key_mismatch`, `membership_revoked` and `rate_limited` are already in `KnownErrorReason` (v0.3). `proof_stale`, `proof_replayed` and `refresh_rotated` are proposed in `docs/contract-proposals/sync-005-reasons-v03-followup.md`. The client handles them inside the session manager, so the UI never sees them.
@@ -161,6 +161,7 @@ A stored session that is not persistent belongs to an earlier app run. It is dis
 | Any platform with `protection: 'memory'` or no durable key store | Memory only | Memory only | **No**. Sign-in lasts the app run |
 
 - Keys and storage are namespaced per server (ui-008): `synclife.session.v1:<ns>` and `synclife.device-key.v1:<ns>`, where `<ns>` is a 32-hex hash of the normalised server URL.
+- A persistent session is stored under **`persist:synclife.session.v1:<ns>`**. That is the key Stream E's PWA store keeps across a reload, as AES-GCM ciphertext. Every other key, including a session of this app run under the plain key, stays in memory in the PWA. Native stores keep both.
 - The refresh token of a session that is not persistent is never written to storage.
 - The local event cache (IndexedDB `synclife-sync-<ns>`) never holds a token. A test checks this.
 - **Safari note.** Safari limits script-writable storage, including IndexedDB, for a site in a browser tab: it is cleared after 7 days without user interaction. Home-screen web apps are exempt (same WebKit post). In a Safari tab, an unused "stay signed in" session can therefore end after 7 days rather than 14. This fails safe: the user signs in again.
@@ -170,8 +171,8 @@ A stored session that is not persistent belongs to an earlier app run. It is dis
 | Event | Effect |
 | --- | --- |
 | Sign-out | The device's family is revoked (`signed_out`): all its access and refresh tokens. |
-| Leave household | All the leaver's families are revoked (`membership_revoked`). |
-| Remove partner | All the partner's families are revoked (`membership_revoked`). |
+| Leave household | All the leaver's families are revoked (`membership_revoked`). The leaver's device wipes its stored credentials at once. |
+| Remove partner | All the partner's families are revoked (`membership_revoked`). The partner's device wipes its stored credentials at its next request, or as soon as its realtime stream reports the change. |
 | Refresh-token reuse, or a refresh without a valid proof | That family is revoked (`refresh_reuse` / `device_key_mismatch`), including its access tokens. |
 | Expiry | Idle or absolute expiry stops refresh. Housekeeping (`maintenance()`, also run at server start; `sl_maintenance()` on PostgreSQL) removes families expired or revoked more than a day ago, and their refresh tokens cascade. |
 
@@ -200,6 +201,9 @@ A stored session that is not persistent belongs to an earlier app run. It is dis
 6. **Supabase option.** If the owner chooses Supabase Auth instead of this server, Supabase's own refresh rotation and reuse detection apply. The PostgreSQL tables `session_families` and `refresh_tokens` (0003) are then unused. The revocation on leave and remove still works through `household_members.revoked_at` and RLS.
 
 ## 10. Tests (all executed; see the hand-back for counts)
+
+End-to-end matrix of requirements (a)-(f) against the real HTTP server: [SESSION-VERIFICATION.md](SESSION-VERIFICATION.md).
+
 
 **Server** (`backend/tests/server-sessions.test.ts`, over HTTP with SQLite):
 - grant shape and lifetimes;

@@ -77,6 +77,12 @@ Defaults (see [docs/sync/SESSIONS.md](../../docs/sync/SESSIONS.md) section 1 for
 | `--session-absolute-hours` | 24 | 1-168 |
 | `--retention-days` | 30 | 7-365 |
 
+## Running it for the beta
+
+[docs/sync/BETA-SERVER.md](../../docs/sync/BETA-SERVER.md) is the owner's kit for a two-person beta on an always-on home machine. It covers Tailscale HTTPS, the exact commands, launchd and systemd, pairing, daily backups, restore, upgrades and stopping. The scripts and templates are in `backend/beta/`.
+
+After a whole-database restore (with the server stopped), run `main.ts fence --db <restored> [--previous <replaced>]`; the kit's `restore` does this. It moves each household's change sequence past the replaced database's, and expires every earlier cursor (`cursor_expired`), so devices pull everything again rather than skip changes.
+
 ## Database upgrades
 
 The schema version is kept in `PRAGMA user_version`. Version 2 (sprint 4) only adds things: `session_families`, `refresh_tokens`, `sessions.family_id`, `households.purged_seq` and `purged_events`. No row is changed or removed.
