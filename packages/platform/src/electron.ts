@@ -1,9 +1,11 @@
 // PlatformServices for the Electron renderer. Everything privileged happens in
 // the main process; the renderer only sees the narrow bridge that the preload
 // script exposes with contextBridge (window.synclifeDesktop).
-import type { LocalNotification, PlatformServices, SecureStorage } from '@synclife/contracts';
+import type { LocalNotification, PlatformServices } from '@synclife/contracts';
 import { isPlatformErrorCode, PlatformError, type PlatformErrorCode } from './errors';
 import { DEFAULT_MAX_FILE_BYTES, normalizeAccept, resolveAcceptedMimeType, sanitizeFileName } from './file-types';
+import { createMemorySecureStorage } from './memory-storage';
+import type { ProtectedSecureStorage } from './web-secure-storage';
 import { pickedFileFromBytes } from './picked-file';
 import { redactNotification } from './privacy';
 import { assertNotificationId, assertSecureKey, assertSecureValue, validateNotification } from './validation';
@@ -30,6 +32,11 @@ export interface BridgeFile {
  */
 export interface ElectronBridge {
   readonly version: number;
+  /**
+   * v0.3 (ADR-020): 'os' when the main process can encrypt with Electron safeStorage
+   * (macOS Keychain); otherwise 'memory' and the renderer keeps secrets in memory only.
+   */
+  readonly secureProtection?: 'os' | 'memory';
   pickFile(accept: string[]): Promise<BridgeResult<BridgeFile | null>>;
   secureGet(key: string): Promise<BridgeResult<string | null>>;
   secureSet(key: string, value: string): Promise<BridgeResult<null>>;
@@ -96,13 +103,14 @@ export interface ElectronPlatformOptions {
   maxFileBytes?: number;
 }
 
-export function createElectronPlatform(bridge: ElectronBridge, options: ElectronPlatformOptions = {}): PlatformServices {
+export function createElectronPlatform(bridge: ElectronBridge, options: ElectronPlatformOptions = {}): PlatformServices & { secureStorage: ProtectedSecureStorage } {
   if (!bridge || bridge.version !== ELECTRON_BRIDGE_VERSION) {
     throw new PlatformError('unavailable', 'Desktop bridge is missing or incompatible');
   }
   const maxBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
 
-  const secureStorage: SecureStorage = {
+  const bridgeStorage: ProtectedSecureStorage = {
+    protection: 'os',
     async get(key) {
       assertSecureKey(key);
       return unwrap(bridge.secureGet(key), isStringOrNull);
@@ -120,6 +128,9 @@ export function createElectronPlatform(bridge: ElectronBridge, options: Electron
       await unwrap(bridge.secureClear(), isNull);
     },
   };
+  // Without OS encryption the main process refuses to store anything (fail closed):
+  // keep secrets in this window's memory instead, and say so.
+  const secureStorage: ProtectedSecureStorage = bridge.secureProtection === 'os' ? bridgeStorage : createMemorySecureStorage();
 
   return {
     kind: 'electron',

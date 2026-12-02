@@ -29,6 +29,7 @@ function fakeBridge(overrides: Partial<ElectronBridge> = {}) {
   let file: BridgeFile | null = null;
   const bridge: ElectronBridge = {
     version: 1,
+    secureProtection: 'os',
     pickFile: record('pickFile', () => okResult(file)),
     secureGet: record('secureGet', (key: string) => okResult(store.get(key) ?? null)),
     secureSet: record('secureSet', (key: string, value: string) => {
@@ -114,6 +115,20 @@ test('bridge errors become PlatformErrors; thrown errors never leak their messag
     assert.ok(!(error as Error).message.includes(SYNTHETIC_TOKEN));
   }
   await rejectsWithCode(platform.secureStorage.clear(), 'internal');
+});
+
+test("secure storage: 'os' through the bridge when main can encrypt; memory in the renderer otherwise (never IPC)", async () => {
+  const os = fakeBridge();
+  const osStorage = createElectronPlatform(os.bridge).secureStorage;
+  assert.equal(osStorage.protection, 'os');
+  for (const protection of ['memory', undefined, 'hardware']) {
+    const { bridge, calls } = fakeBridge({ secureProtection: protection as never });
+    const storage = createElectronPlatform(bridge).secureStorage;
+    assert.equal(storage.protection, 'memory', String(protection));
+    await storage.set('auth.session', SYNTHETIC_TOKEN);
+    assert.equal(await storage.get('auth.session'), SYNTHETIC_TOKEN);
+    assert.deepEqual(calls.filter((c) => c.method.startsWith('secure')), [], 'nothing crossed IPC');
+  }
 });
 
 test('secure storage round-trips through the bridge and validates in the renderer', async () => {
