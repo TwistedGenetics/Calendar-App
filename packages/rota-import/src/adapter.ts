@@ -1,16 +1,25 @@
 // RotaAdapter implementation (contract v0.1) plus small review helpers for the UI.
-import type { CalendarEvent, DraftBatch, ImportProposal, Result, RotaAdapter, RotaTemplate } from '@synclife/contracts';
+import type { CalendarEvent, CalendarId, DraftBatch, ImportProposal, Instant, Result, RotaAdapter, RotaInput, RotaTemplate } from '@synclife/contracts';
 import { approveProposal, undoReceipt } from './approve';
 import { DEFAULT_THRESHOLDS, type Thresholds } from './cells';
 import { compareBatch } from './compare';
-import { extractDraftBatch } from './extract';
+import { extractDetailed, extractDraftBatch, type ExtractDetails, type PreprocessPass } from './extract';
+import type { ImageDecoder } from './image/index';
+import { suggestFromLegend, type TemplateSuggestion } from './legend';
+import type { PdfSource } from './pdf';
 import { randomUuid } from './ids';
 import type { OcrEngine } from './ocr';
 import { reviseDraft, type DraftChanges } from './revise';
 
 export interface RotaAdapterOptions {
-  /** Engine used for `kind: 'image'` inputs. Without one, images are rejected with a typed `invalid` error. */
+  /** Engine used for `kind: 'image'` inputs (and scanned PDFs). Without one, images are rejected with a typed `invalid` error. */
   ocrEngine?: OcrEngine;
+  /** Decodes images to pixels so photos are preprocessed (straightened, flattened) before OCR. Browser: createCanvasImageDecoder(). */
+  imageDecoder?: ImageDecoder;
+  /** false: send images to the engine as they are. */
+  preprocess?: false | { passes?: PreprocessPass[] };
+  /** PDF reader (text layer; rendering for scans). Without one, PDFs are rejected with a typed `invalid` error. */
+  pdf?: PdfSource;
   /** Batch ID source (default: random UUID v4). Inject a deterministic one in tests. */
   newId?: () => string;
   /** Templates compare() can use for batches it did not extract itself (zone and code labels). */
@@ -18,7 +27,14 @@ export interface RotaAdapterOptions {
   thresholds?: Thresholds;
 }
 
+export interface RotaImportDetails extends ExtractDetails {
+  /** Suggestions for the user's template from the rota's key (confirm before applying). */
+  suggestions: TemplateSuggestion[];
+}
+
 export interface RotaImportAdapter extends RotaAdapter {
+  /** extract() plus the page the evidence refers to, the rota's key and template suggestions. */
+  extractDetailed(input: RotaInput, template: RotaTemplate, ctx: { calendarId: CalendarId; now: Instant }): Promise<Result<RotaImportDetails>>;
   /** Makes a template known to compare() (extract() registers its template automatically). */
   registerTemplate(template: RotaTemplate): void;
   /** Applies the user's answers/corrections to one draft and re-validates the batch. */
@@ -31,11 +47,26 @@ export function createRotaAdapter(options: RotaAdapterOptions = {}): RotaImportA
   const newId = options.newId ?? randomUuid;
   const thresholds = options.thresholds ?? DEFAULT_THRESHOLDS;
 
+  const extractOptions = () => ({
+    newId,
+    thresholds,
+    ...(options.ocrEngine ? { ocrEngine: options.ocrEngine } : {}),
+    ...(options.imageDecoder ? { imageDecoder: options.imageDecoder } : {}),
+    ...(options.preprocess !== undefined ? { preprocess: options.preprocess } : {}),
+    ...(options.pdf ? { pdf: options.pdf } : {}),
+  });
+
   return {
     async extract(input, template, ctx) {
-      const result = await extractDraftBatch(input, template, ctx, { newId, thresholds, ...(options.ocrEngine ? { ocrEngine: options.ocrEngine } : {}) });
+      const result = await extractDraftBatch(input, template, ctx, extractOptions());
       if (result.ok) templates.set(template.id, template);
       return result;
+    },
+    async extractDetailed(input, template, ctx) {
+      const result = await extractDetailed(input, template, ctx, extractOptions());
+      if (!result.ok) return result;
+      templates.set(template.id, template);
+      return { ok: true, value: { ...result.value, suggestions: suggestFromLegend(template, result.value.legend) } };
     },
     compare(batch: DraftBatch, existing: CalendarEvent[]): ImportProposal {
       return compareBatch(batch, existing, templates.get(batch.templateId));
