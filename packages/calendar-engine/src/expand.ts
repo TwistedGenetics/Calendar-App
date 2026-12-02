@@ -1,10 +1,13 @@
 // expandEvents: events (single or recurring) -> occurrences intersecting a window.
-import type { AllDayEvent, CalendarEvent, Occurrence, TimeWindow } from '@synclife/contracts';
+import type { AllDayEvent, CalendarEvent, EventId, ExpandOptions, ExpansionResult, Occurrence, TimeWindow } from '@synclife/contracts';
 import { MS_DAY, dayOfWall, formatInstant, formatLocalDate, parseInstant, parseLocalDate, timeOfWall, wallAtDay } from './civil';
 import { ruleDays, toRuleSpec } from './recurrence';
 import { isKnownZone, toWall, wallToInstantCompatible } from './tz';
 
-/** Per series, per call: occurrences beyond this are not emitted (guard for huge windows). */
+/**
+ * Per series, per call: occurrences beyond this are not emitted (guard for huge
+ * windows). It is also the ceiling for `ExpandOptions.maxPerSeries`.
+ */
 export const MAX_OCCURRENCES_PER_SERIES = 20_000;
 
 interface Span {
@@ -78,13 +81,34 @@ function allDaySpan(zone: string, day: number, days: number): Span {
  *   use validateEvent at write time. An unusable recurrence degrades to the
  *   single first instance.
  * - Output is sorted by start, end, eventId.
+ * - At most MAX_OCCURRENCES_PER_SERIES occurrences per series; use
+ *   expandEventsDetailed to learn which series were cut short.
  * Throws RangeError when the window instants are malformed.
  */
 export function expandEvents(events: CalendarEvent[], window: TimeWindow): Occurrence[] {
+  return expandEventsDetailed(events, window).occurrences;
+}
+
+/**
+ * expandEvents with a per-series cap and truncation report (contract v0.2, engine-001).
+ * - `options.maxPerSeries` (integer >= 1) caps the occurrences emitted per series in
+ *   this call; it defaults to, and is never allowed above, MAX_OCCURRENCES_PER_SERIES.
+ * - `truncated` lists (in input order, once each) the series that had at least one
+ *   more occurrence intersecting the window than the cap allowed. A series with
+ *   exactly `maxPerSeries` occurrences in the window is not truncated.
+ * - Single events and moved occurrences (`recurrenceOf`) are never capped.
+ * Throws RangeError when the window is malformed or `maxPerSeries` is not a positive integer.
+ */
+export function expandEventsDetailed(events: CalendarEvent[], window: TimeWindow, options?: ExpandOptions): ExpansionResult {
   const ws = parseInstant(window?.start);
   const we = parseInstant(window?.end);
   if (ws === null || we === null) throw new RangeError('expandEvents: window.start and window.end must be ISO 8601 UTC instants');
-  if (we <= ws) return [];
+  const requested = options?.maxPerSeries;
+  if (requested !== undefined && (!Number.isInteger(requested) || requested < 1)) {
+    throw new RangeError('expandEventsDetailed: maxPerSeries must be a whole number >= 1');
+  }
+  const cap = Math.min(requested ?? MAX_OCCURRENCES_PER_SERIES, MAX_OCCURRENCES_PER_SERIES);
+  if (we <= ws) return { occurrences: [], truncated: [] };
 
   const deletedIds = new Set<string>();
   const overrides = new Map<string, Set<number>>();
@@ -103,6 +127,7 @@ export function expandEvents(events: CalendarEvent[], window: TimeWindow): Occur
   }
 
   const out: Keyed[] = [];
+  const truncated = new Set<EventId>();
   for (const e of events) {
     if (isDeleted(e) || !isKnownZone(e.zone)) continue;
     const base = baseInstance(e);
@@ -117,10 +142,10 @@ export function expandEvents(events: CalendarEvent[], window: TimeWindow): Occur
       if (intersects(base.span, ws, we)) out.push(keyed(occurrence(e, base.span, base.day, undefined), base.span));
       continue;
     }
-    expandSeries(e, base, spec, overrides.get(e.id), ws, we, out);
+    if (expandSeries(e, base, spec, overrides.get(e.id), ws, we, cap, out)) truncated.add(e.id);
   }
 
-  return out.sort(compareKeyed).map((k) => k.o);
+  return { occurrences: out.sort(compareKeyed).map((k) => k.o), truncated: [...truncated] };
 }
 
 function expandSeries(
@@ -130,8 +155,9 @@ function expandSeries(
   moved: Set<number> | undefined,
   ws: number,
   we: number,
+  cap: number,
   out: Keyed[],
-): void {
+): boolean {
   const zone = e.zone;
   const excluded = new Set<number>();
   const exceptions: unknown = e.recurrence?.exceptions;
@@ -176,9 +202,11 @@ function expandSeries(
     const span = instance(day);
     if (span.start >= we) break;
     if (!intersects(span, ws, we)) continue;
+    if (emitted >= cap) return true;
     out.push(keyed(occurrence(e, span, day, e.id), span));
-    if (++emitted >= MAX_OCCURRENCES_PER_SERIES) break;
+    emitted++;
   }
+  return false;
 }
 
 interface Keyed {
