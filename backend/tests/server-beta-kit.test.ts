@@ -45,12 +45,12 @@ function settings(extra = ''): string {
 }
 
 const run = (args: string[], env: Record<string, string> = {}) =>
-  spawnSync('bash', [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, HOME: dir, ...env, SYNCLIFE_ENV: env.SYNCLIFE_ENV ?? settings() } });
+  spawnSync('bash', [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), ...env, SYNCLIFE_ENV: env.SYNCLIFE_ENV ?? settings() } });
 const healthOf = async (url: string) => ((await (await fetch(`${url}/v1/health`)).json()) as { value: { status: string } }).value.status;
 
 function serve(): Promise<{ child: ChildProcess; url: string; listening: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
-    const child = spawn('bash', [SCRIPT, 'serve'], { cwd: dir, env: { ...process.env, HOME: dir, SYNCLIFE_ENV: settings() }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('bash', [SCRIPT, 'serve'], { cwd: dir, env: { ...process.env, HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), SYNCLIFE_ENV: settings() }, stdio: ['ignore', 'pipe', 'pipe'] });
     children.push(child);
     let out = '';
     let err = '';
@@ -77,12 +77,12 @@ const stop = (child: ChildProcess) =>
 describe('beta household-server kit (backend/beta)', () => {
   test('the script is valid bash; without a settings file or database path it refuses with status 2', () => {
     assert.equal(spawnSync('bash', ['-n', SCRIPT]).status, 0);
-    const missing = spawnSync('bash', [SCRIPT, 'check'], { encoding: 'utf8', env: { ...process.env, HOME: dir, SYNCLIFE_ENV: path.join(dir, 'nope.env') } });
+    const missing = spawnSync('bash', [SCRIPT, 'check'], { encoding: 'utf8', env: { ...process.env, HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), SYNCLIFE_ENV: path.join(dir, 'nope.env') } });
     assert.equal(missing.status, 2);
     assert.match(missing.stderr, /settings file not found/);
     const empty = path.join(dir, 'empty.env');
     writeFileSync(empty, 'SYNCLIFE_MODE=production\n');
-    const noDb = spawnSync('bash', [SCRIPT, 'check'], { encoding: 'utf8', env: { ...process.env, HOME: dir, SYNCLIFE_ENV: empty } });
+    const noDb = spawnSync('bash', [SCRIPT, 'check'], { encoding: 'utf8', env: { ...process.env, HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config'), SYNCLIFE_ENV: empty } });
     assert.equal(noDb.status, 2);
     assert.match(noDb.stderr, /SYNCLIFE_DB is not set/);
   });
