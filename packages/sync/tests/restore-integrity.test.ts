@@ -219,19 +219,22 @@ describe('SL-DATA-001 cache path', () => {
 });
 
 describe('SL-DATA-001 offline undo through the durable queue', () => {
-  test('offline, restoreEvent is refused (contract rule 2) and changes nothing; back online it is exact', async () => {
+  test('offline, restoreEvent is applied optimistically with every field, queued, and replayed exactly (v0.3, sync-004)', async () => {
     const { backend } = setup();
     const jamie = clientFor(backend, IDS.jamie);
     await jamie.client.start();
     const series = expectOk(await jamie.client.createEvent(fullSeries(), op()));
     expectOk(await jamie.client.deleteEvent(series.id, rev(1)));
     jamie.transport.setOnline(false);
-    expectErr(await jamie.client.restoreEvent(series.id, rev(2)), 'offline');
-    assert.equal(jamie.client.getSyncState().pendingOperations, 0);
-    assert.deepEqual(content((await listed(jamie.client)).get(series.id)), content(series), 'the tombstone in the cache is still complete');
+    const optimistic = expectOk(await jamie.client.restoreEvent(series.id, rev(2)));
+    assert.deepEqual(content(optimistic), content(series), 'the optimistic event is complete');
+    assert.equal(optimistic.deletedAt, undefined);
+    assert.equal(jamie.client.getSyncState().pendingOperations, 1);
+    assert.ok(backend.inspect.event(series.id)?.deletedAt, 'nothing reached the server yet');
     jamie.transport.setOnline(true);
     await jamie.client.whenIdle();
-    assert.deepEqual(content(expectOk(await jamie.client.restoreEvent(series.id, rev(2)))), content(series));
+    assert.equal(jamie.client.getSyncState().pendingOperations, 0);
+    assert.deepEqual(content(backend.inspect.event(series.id)), content(series));
   });
 
   for (const fault of ['drop-request', 'drop-response'] as const) {
@@ -288,7 +291,7 @@ describe('SL-DATA-001 offline undo through the durable queue', () => {
 });
 
 describe('SL-DATA-001 revision conflicts: nothing is overwritten or lost', () => {
-  test('the partner restored and edited after the delete: my undo is a conflict, and their version is kept and shown', async () => {
+  test('the partner restored and edited after the delete: my undo is a recorded restore conflict; their version is kept and shown', async () => {
     const { backend } = setup();
     const jamie = clientFor(backend, IDS.jamie);
     const sam = clientFor(backend, IDS.sam);
@@ -302,15 +305,19 @@ describe('SL-DATA-001 revision conflicts: nothing is overwritten or lost', () =>
     const edited = expectOk(await sam.client.updateEvent(day.id, { notes: 'Sam: they arrive on Thursday instead (synthetic)' }, rev(3)));
 
     // Jamie's cache still holds the tombstone (rev 2): the undo reaches the server and conflicts there.
-    const e = expectErr(await jamie.client.restoreEvent(day.id, rev(2)), 'conflict');
+    const meta = rev(2);
+    const e = expectErr(await jamie.client.restoreEvent(day.id, meta), 'conflict');
     assert.equal(e.reason, 'not_deleted');
     assert.deepEqual(backend.inspect.event(day.id), edited, 'the partner’s edit is untouched');
     assert.deepEqual((await listed(jamie.client)).get(day.id), edited, 'and is in my cache at once, without waiting for a pull');
+    const [record] = jamie.client.getSyncState().conflicts;
+    assert.deepEqual([record?.operationId, record?.local, record?.remote], [meta.operationId, { kind: 'restore' }, edited]);
+    assert.equal(record?.base?.deletedAt !== undefined, true, 'base: the tombstone the restore started from');
     assert.equal(jamie.client.getSyncState().pendingOperations, 0);
     assert.deepEqual({ ...content(edited), notes: day.notes }, content(day), 'every other field is the original');
   });
 
-  test('a queued restore whose replay conflicts is reported as rejected; the partner’s version stays and nothing is lost', async () => {
+  test('a queued restore whose replay conflicts is a recorded restore conflict; the partner’s version stays and nothing is lost', async () => {
     const { backend } = setup();
     const jamie = clientFor(backend, IDS.jamie);
     const sam = clientFor(backend, IDS.sam);
@@ -320,7 +327,8 @@ describe('SL-DATA-001 revision conflicts: nothing is overwritten or lost', () =>
     expectOk(await sam.client.sync());
     expectOk(await jamie.client.deleteEvent(series.id, rev(1)));
     jamie.transport.injectFaults('drop-request');
-    expectOk(await jamie.client.restoreEvent(series.id, rev(2)));
+    const meta = rev(2);
+    expectOk(await jamie.client.restoreEvent(series.id, meta));
     jamie.transport.setOnline(false);
     assert.equal(jamie.client.getSyncState().pendingOperations, 1);
 
@@ -333,9 +341,9 @@ describe('SL-DATA-001 revision conflicts: nothing is overwritten or lost', () =>
     await jamie.client.whenIdle();
     const state = jamie.client.getSyncState();
     assert.equal(state.pendingOperations, 0);
-    assert.deepEqual(state.rejected?.map((r) => [r.kind, r.eventIds, r.error.code]), [['restore', [series.id], 'conflict']]);
+    assert.equal(state.rejected?.length ?? 0, 0);
+    assert.deepEqual(state.conflicts.map((c) => [c.operationId, c.local, c.remote.revision]), [[meta.operationId, { kind: 'restore' }, 4]]);
     assert.deepEqual(backend.inspect.event(series.id), theirs);
-    expectOk(await jamie.client.sync());
     assert.deepEqual((await listed(jamie.client)).get(series.id), theirs);
   });
 
