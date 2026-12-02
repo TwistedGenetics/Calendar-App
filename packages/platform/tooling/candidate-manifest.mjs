@@ -7,11 +7,17 @@
 //     Records the installer's file name, size and SHA-256 (the installer itself is NOT copied).
 //   node candidate-manifest.mjs merge --dir <parts dir> --out <manifest.json> --md <summary.md>
 //        [--commit <sha>] [--ref <ref>] [--uploaded <true|false>] [--jobs "<job> <result>, ..."]
-//     Merges the parts and writes a Markdown summary (sizes, checksums, checks, minutes).
-//     Exits 1 when a part is missing, any check failed or any job did not succeed.
+//        [--server <origin or empty>] [--advisory "<note>"]
+//     Merges the parts and writes a Markdown summary (sizes, checksums, checks, minutes,
+//     household server). Exits 1 when a part is missing, any check failed or any job did
+//     not succeed. Advisory notes are listed but never fail the merge.
+//   node candidate-manifest.mjs settings --upload <true|false> --diagnostics <true|false>
+//        [--server <origin or empty>] [--output <GitHub output file>]
+//     Checks the run's settings before anything is built (see checkCandidateSettings).
+//     Exits 1 with a message for the owner when they cannot give a usable candidate.
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -63,6 +69,48 @@ export function parseJobs(text) {
   return jobs;
 }
 
+/** Same rule as every shell's build: a bare https origin, optionally with a port. */
+export function normaliseServerOrigin(value) {
+  const text = String(value ?? '').trim();
+  if (text === '') return null;
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    url = null;
+  }
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash || text.includes('*') || text.replace(/\/$/, '') !== url.origin) {
+    throw new Error(`SYNCLIFE_SERVER_ORIGIN must be a bare https origin such as https://sync.example.org (no path, no trailing text); got ${JSON.stringify(text.slice(0, 80))}.`);
+  }
+  return url.origin;
+}
+
+/**
+ * The run's settings, checked before anything is built. Installers meant for everyday use
+ * (upload_installers without diagnostics) need the household server: without it every
+ * shell's connect-src allows only the app itself, so the apps show the demo and cannot
+ * sign in anywhere. Device-test builds (diagnostics) may be demo-only.
+ */
+export function checkCandidateSettings({ upload = false, diagnostics = false, server = '' } = {}) {
+  const errors = [];
+  let serverOrigin = null;
+  try {
+    serverOrigin = normaliseServerOrigin(server);
+  } catch (error) {
+    errors.push(error.message);
+  }
+  if (upload && !diagnostics && serverOrigin === null && errors.length === 0) {
+    errors.push(
+      'Installers for everyday use need the household server, or the apps can only show the demo. ' +
+        'Set the repository variable SYNCLIFE_SERVER_ORIGIN (Settings > Secrets and variables > Actions > Variables) to its https origin, ' +
+        'or tick diagnostics for a device-test build with demo data only.',
+    );
+  }
+  const purpose = upload ? (diagnostics ? 'device-test installers (diagnostics on)' : 'installers for everyday use') : 'verification only (no installers uploaded)';
+  const notes = [`Purpose: ${purpose}.`, serverOrigin ? `Household server (connect-src in every shell): ${serverOrigin}.` : 'Household server: none. The apps show the demo and cannot sign in to a server.'];
+  return { ok: errors.length === 0, errors, notes, serverOrigin };
+}
+
 export function mergeParts(parts, meta = {}) {
   const byPlatform = Object.fromEntries(parts.map((p) => [p.platform, p]));
   const missing = PLATFORMS.filter((p) => !byPlatform[p]);
@@ -79,6 +127,8 @@ export function mergeParts(parts, meta = {}) {
     failed,
     jobs,
     jobsNotSucceeded,
+    serverOrigin: meta.serverOrigin ?? null,
+    advisory: meta.advisory ?? [],
     platforms: PLATFORMS.filter((p) => byPlatform[p]).map((p) => byPlatform[p]),
     minutes: {
       total: Math.round(parts.reduce((s, p) => s + p.minutes, 0) * 10) / 10,
@@ -97,10 +147,13 @@ export function summaryMarkdown(m) {
     '| --- | --- | ---: | --- | --- | --- | ---: |',
     ...m.platforms.map((p) => `| ${p.platform} | \`${p.installer.file}\` | ${p.installer.bytes} | \`${p.installer.sha256}\` | ${p.checks.filter((c) => c.ok).length}/${p.checks.length} | ${p.runner} | ${p.minutes} |`),
     '',
+    m.serverOrigin ? `Household server (in every shell's connect-src): \`${m.serverOrigin}\`.` : 'Household server: **none**. The apps show the demo and cannot sign in to a server.',
+    '',
     `Build minutes (measured inside the jobs, excluding the checks job): ${m.minutes.total}, of which macOS ${m.minutes.macos}. Standard GitHub-hosted runners are free for public repositories.`,
   ];
   if (m.missing.length) lines.push('', `Missing: ${m.missing.join(', ')}`);
   if (m.jobsNotSucceeded?.length) lines.push('', `Jobs that did not succeed: ${m.jobsNotSucceeded.join(', ')}`);
+  for (const note of m.advisory ?? []) lines.push('', `Advisory (does not fail the candidate): ${note}`);
   for (const p of m.platforms) {
     lines.push('', `## ${p.platform}`, '');
     for (const c of p.checks) lines.push(`- ${c.ok ? 'ok' : '**FAIL**'}: ${c.name}${c.detail ? ` (${c.detail})` : ''}`);
@@ -136,13 +189,27 @@ async function main() {
   } else if (command === 'merge') {
     const parts = [];
     for (const name of (await readdir(a.dir)).filter((f) => f.endsWith('.json')).sort()) parts.push(JSON.parse(await readFile(path.join(a.dir, name), 'utf8')));
-    const manifest = mergeParts(parts, { commit: a.commit, ref: a.ref, uploaded: a.uploaded === 'true', jobs: parseJobs(a.jobs) });
+    const manifest = mergeParts(parts, {
+      commit: a.commit,
+      ref: a.ref,
+      uploaded: a.uploaded === 'true',
+      jobs: parseJobs(a.jobs),
+      serverOrigin: normaliseServerOrigin(a.server),
+      advisory: a.advisory ? [a.advisory.slice(0, 300)] : [],
+    });
     await writeFile(a.out, `${JSON.stringify(manifest, null, 2)}\n`);
     await writeFile(a.md, summaryMarkdown(manifest));
     process.stdout.write(summaryMarkdown(manifest));
     process.exit(manifest.ok ? 0 : 1);
+  } else if (command === 'settings') {
+    const r = checkCandidateSettings({ upload: a.upload === 'true', diagnostics: a.diagnostics === 'true', server: a.server ?? '' });
+    // The normalised origin for the build jobs (GitHub step output file).
+    if (a.output && r.ok) await appendFile(a.output, `server_origin=${r.serverOrigin ?? ''}\n`);
+    for (const note of r.notes) process.stdout.write(`${note}\n`);
+    for (const e of r.errors) process.stdout.write(`::error title=Candidate settings::${e}\n`);
+    process.exit(r.ok ? 0 : 1);
   } else {
-    throw new Error('usage: candidate-manifest.mjs part|merge ...');
+    throw new Error('usage: candidate-manifest.mjs part|merge|settings ...');
   }
 }
 
