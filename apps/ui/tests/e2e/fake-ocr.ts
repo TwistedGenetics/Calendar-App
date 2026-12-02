@@ -22,8 +22,35 @@ const control = {
   preprocessed: false,
   release: null as null | (() => void),
   liveUrls: () => live.size,
+  /** ISS-050: workers the page started (URLs), photos sent to them to prepare, workers terminated. */
+  workers: [] as string[],
+  prepares: 0,
+  terminated: 0,
+  /** Hold photos sent for preparation (the worker never answers), so Cancel can be tested mid-way. */
+  holdPrepare: false,
 };
 (window as unknown as { __synclifeE2E: { ocr: typeof control } }).__synclifeE2E = { ocr: control };
+
+// Watches the real rota-ocr-worker.js the app starts to prepare photos (it runs unchanged).
+const RealWorker = window.Worker;
+class WatchedWorker extends RealWorker {
+  constructor(url: string | URL, options?: WorkerOptions) {
+    super(url, options);
+    control.workers.push(new URL(String(url), location.href).href);
+  }
+  override postMessage(message: unknown, transfer?: Transferable[] | StructuredSerializeOptions): void {
+    if ((message as { type?: string } | null)?.type === 'prepare') {
+      control.prepares++;
+      if (control.holdPrepare) return;
+    }
+    super.postMessage(message, transfer as Transferable[]);
+  }
+  override terminate(): void {
+    control.terminated++;
+    super.terminate();
+  }
+}
+window.Worker = WatchedWorker;
 
 const create = URL.createObjectURL.bind(URL);
 const revoke = URL.revokeObjectURL.bind(URL);

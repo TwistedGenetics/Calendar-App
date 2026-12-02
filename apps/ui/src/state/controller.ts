@@ -29,8 +29,8 @@ import type {
 } from '@synclife/contracts';
 import { randomUuid } from '../domain/ids';
 import { markerOperations, type ImportCounts, type MarkerPlan } from '../domain/rota';
-import type { ImageDecoder, RotaImportAdapter } from '@synclife/rota-import';
-import { createUiRotaAdapter, platformImageDecoder } from '../services/rota';
+import type { ImageDecoder, ImagePreparer, RotaImportAdapter } from '@synclife/rota-import';
+import { createUiRotaAdapter, platformImageDecoder, platformImagePreparer } from '../services/rota';
 import { createRotaReader, type RotaReader } from '../services/rotaReader';
 import type { CalendarId, UserId } from '../domain/types';
 import { deviceZone, toInstant } from '../domain/zoned';
@@ -116,8 +116,10 @@ export interface ControllerDeps {
   platform?: PlatformServices;
   /** Builds the connection for a configuration (tests inject a deterministic demo). */
   createConnection?: (config: ConnectionConfig) => Result<AppConnection>;
-  /** Decodes photos for preprocessing; default: the platform's (none in Node). */
+  /** Decodes photos for preprocessing on the page (the fallback); default: the platform's (none in Node). */
   imageDecoder?: ImageDecoder | null;
+  /** Prepares photos off the page's thread (ISS-050); default: the shell's OCR worker when it ships one. */
+  imagePreparer?: ImagePreparer | null;
 }
 
 export interface Controller {
@@ -232,7 +234,8 @@ export function createController(deps: ControllerDeps): Controller {
   let unsubs: Unsubscribe[] = [];
   const imageDecoder = deps.imageDecoder === undefined ? platformImageDecoder() : deps.imageDecoder;
   const { adapter: rota, engine: ocrEngine } = createUiRotaAdapter(deps.platform, imageDecoder);
-  const reader = createRotaReader(ocrEngine, rota, { imageDecoder });
+  const imagePreparer = deps.imagePreparer === undefined ? platformImagePreparer() : deps.imagePreparer;
+  const reader = createRotaReader(ocrEngine, rota, { imageDecoder, imagePreparer });
   let generation = 0;
 
   const detach = () => {
