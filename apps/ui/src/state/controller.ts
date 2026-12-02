@@ -282,6 +282,8 @@ export function createController(deps: ControllerDeps): Controller {
         const session = opened.ok ? await opened.value.getSession() : null;
         if (session?.ok) return accountFromSession(session.value);
       }
+      // Removed from the household: Sign in says so (sessionEnded.removed); it is not an error to report.
+      if (reasonOf(r.error) === 'membership_revoked') return null;
       const text = problemText(conn, r.error);
       if (text && conn.diagnose?.(r.error) !== 'device-offline') dispatch({ type: 'toast', message: `Couldn’t check your account. ${text}`, tone: 'error' });
       else if (!text && r.error.code !== 'offline') dispatch({ type: 'toast', message: `Couldn’t check your account. ${messageOf(r.error)}`, tone: 'error' });
@@ -307,7 +309,8 @@ export function createController(deps: ControllerDeps): Controller {
     // The session ended under this account (expired or revoked; not a sign-out): say so on
     // sign-in. The sync client keeps this account's queued changes for its next sign-in.
     if (!account && before.account.info && before.account.status !== 'signed-out') {
-      dispatch({ type: 'sessionEnded', ended: { name: before.account.info.displayName, pending: before.sync.pendingOperations } });
+      const removed = before.sync.authProblem === 'membership_revoked';
+      dispatch({ type: 'sessionEnded', ended: { name: before.account.info.displayName, pending: before.sync.pendingOperations, ...(removed ? { removed } : {}) } });
     }
     dispatch({ type: 'account', status, info: account, demoHousehold: !!conn.demo?.isDemoHousehold(account?.householdId) });
     if (status !== 'ready') {
@@ -329,6 +332,10 @@ export function createController(deps: ControllerDeps): Controller {
         dispatch({ type: 'syncState', sync });
         dispatch({ type: 'connectionProblem', problem: syncProblem(sync.status) });
         if (sync.status !== 'offline') void retryPendingUndos();
+        // No longer in the household (left on another device, or removed by the partner): the server
+        // has ended this device's sessions (@synclife/sync wipes them). Re-read the account at once,
+        // which ends on Sign in with a note, instead of leaving the old calendar on screen.
+        if (sync.authProblem === 'membership_revoked' && current === repo && gen === generation) void connect();
       }),
     );
     const window = { start: toInstant(now().getTime() - 3 * YEAR_MS), end: toInstant(now().getTime() + 3 * YEAR_MS) };

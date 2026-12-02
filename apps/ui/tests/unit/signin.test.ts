@@ -216,7 +216,6 @@ async function realHousehold() {
   const sam = setup();
   assert.ok((await sam.auth.signUp({ email: 'sam@example.test', password: PASSWORD, displayName: 'Sam' })).ok);
   assert.ok((await sam.pairing.acceptInvite({ code: invite.value.code, workCalendar: { name: 'Sam Work', color: '#A16CE5' } })).ok);
-  jamie.close();
   sam.close();
   const phone = { secure: createMemorySecureStorage({ protection: 'os' }), keys: createMemoryDeviceKeyStore({ persistent: true }), cache: createMemoryKeyValueStore() };
   const device = { offline: false, starts: 0 };
@@ -235,8 +234,12 @@ async function realHousehold() {
       server: (config) => createServerConnection((config as { serverUrl: string }).serverUrl, phone.secure, clock.now),
       startWith: SERVER,
     });
-  const stored = () => parseStoredSession(phone.secure.snapshot()[SESSION_KEY] ?? null);
-  return { backend, clock, phone, device, launch, stored };
+  // A kept session is under persist:<session key> (so the PWA store keeps it; @synclife/sync 8c47e75), else the plain key.
+  const stored = () => {
+    const all = phone.secure.snapshot();
+    return parseStoredSession(all[`persist:${SESSION_KEY}`] ?? all[SESSION_KEY] ?? null);
+  };
+  return { backend, clock, phone, device, launch, stored, jamie };
 }
 
 test('ADR-020 end to end: sign in with "Stay signed in", restart, and the session resumes (renewed after the access token expired)', async () => {
@@ -294,6 +297,42 @@ test('ADR-020 end to end: a restart while offline keeps the saved sign-in and op
     assert.equal(await w.phone.keys.load(DEVICE_KEY_ID), null, 'the device key is deleted');
     const after = await w.launch();
     assert.equal(after.state.account.status, 'signed-out', 'the next start asks to sign in');
+  } finally {
+    setRemoteConnectionFactory(null);
+    setDeviceKeyStoreFactory(null);
+  }
+});
+
+/** Waits (bounded) for the UI to reach a state; the message says what it saw. */
+async function until(what: string, ok: () => boolean, seen: () => unknown, ms = 3000) {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > end) assert.fail(`${what}: still ${JSON.stringify(seen())}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+test('membership_revoked: removed from the household, this device goes to Sign in at once with the "removed" note, not an error or the old calendar', async () => {
+  const w = await realHousehold();
+  try {
+    const sam = await w.launch();
+    assert.ok((await sam.commands.signIn('sam@example.test', PASSWORD, true)).ok);
+    assert.equal(sam.state.account.status, 'ready');
+    // Jamie removes Sam on another device; Sam's device hears of the change and learns it from its next request.
+    assert.ok((await w.jamie.pairing.removePartner()).ok);
+    await until('the UI after removal', () => sam.state.account.status !== 'ready', () => [sam.state.account.status, sam.state.sync.authProblem]);
+    if (w.stored() === null) {
+      // @synclife/sync from 8c47e75 (feature/sync 313848c): a membership_revoked answer wipes this
+      // device's credentials at once, so the UI is signed out and says why.
+      assert.equal(sam.state.account.status, 'signed-out');
+      assert.deepEqual(sam.state.sessionEnded, { name: 'Sam', pending: 0, removed: true });
+      assert.equal(sam.state.authScreen, 'sign-in');
+    } else {
+      // Earlier clients keep the session: still signed in, without a household.
+      assert.equal(sam.state.account.status, 'needs-household');
+    }
+    assert.notEqual(sam.state.toast?.tone, 'error', 'no error toast');
+    assert.equal(sam.state.events.length, 0, 'the household’s calendar is no longer shown');
   } finally {
     setRemoteConnectionFactory(null);
     setDeviceKeyStoreFactory(null);

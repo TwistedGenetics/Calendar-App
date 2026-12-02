@@ -22,6 +22,7 @@ Copy-only states without a screenshot (existing elements, not on any approved sc
 - An offline restore toast ("Restored "X" on this device. It syncs when you're back online.").
 - OCR messages "too small to read" and "isn't an image this device can read".
 - Rota review: "Your calendar already counts this leave as replacing your shifts that day." (leave already confirmed in the editor), and the summary sentence "1 leave day will replace your shifts."
+- Sign in after this member was removed from the household (C's membership_revoked wipe), in the `desktop-*-22-session-ended` banner: "Sam, you're no longer in this household: you left it on another device, or your partner removed you. This device's copy of its calendars was removed. Sign in to create or join a household."
 - Rota import done card: "…you can undo it in one step until 10:30 on Thursday 31 December." (from rota-import's `undoAvailableUntil()`).
 
 To promote: copy the PNGs into `docs/design/approved/`, add their `MANIFEST.json` entries (full SHA-256 above), record the revision (source and reason, ADR-017 as amended), then delete them here.

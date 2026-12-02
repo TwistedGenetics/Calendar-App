@@ -196,6 +196,15 @@ function SessionEnded() {
   const { state } = useStore();
   const ended = state.sessionEnded;
   if (!ended) return null;
+  if (ended.removed) {
+    // The household's data is no longer this member's to sync; nothing is promised about waiting changes.
+    return (
+      <div className="perm-banner ro acct-alert" role="status">
+        <LuCircleAlert aria-hidden="true" />
+        {ended.name}, you’re no longer in this household: you left it on another device, or your partner removed you. This device’s copy of its calendars was removed. Sign in to create or join a household.
+      </div>
+    );
+  }
   const waiting = ended.pending ? ` ${ended.pending} change${ended.pending === 1 ? '' : 's'} waiting on this device ${ended.pending === 1 ? 'is' : 'are'} kept and will sync after you sign in.` : '';
   return (
     <div className="perm-banner ro acct-alert" role="status">
