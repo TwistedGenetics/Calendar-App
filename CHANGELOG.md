@@ -2,6 +2,25 @@
 
 All notable changes to SYNC LIFE. Versions before 1.0 are prototypes and are not released.
 
+## [Unreleased] - sprint 3 integration (2026-12-02)
+
+Owner instruction of 2 Dec 03:03 and ChatGPT review 01 (`fb58de2`). Nothing merged to `main`, deployed, published or purchased.
+
+### Fixed
+- **CI** (red since `79b6cd8`): the renderer is pinned to the baseline's (Chrome for Testing 158.0.8127.88, `fonts-inter` 4.0, greyscale unhinted text; ADR-018). Five independent required jobs. OCR tools are mandatory, with no silent skips. Committed lockfile and `npm ci`. Nothing was rebaselined.
+- **Data integrity** (SL-DATA-001): undoing an import restores every field exactly. Tombstones are cached whole, and the restore paths are tested end to end across rota-import and sync.
+- **Server security** (SL-SEC-001..004): deployment modes fail closed and production is HTTPS-only; trusted-proxy handling of `X-Forwarded-For`; scrypt work is bounded and stored hashes are validated; SSE has backpressure, coalescing, caps and leak-free cleanup.
+- **UI, security:** a second household server could receive the first server's session token. Sessions and caches are now namespaced per server (ISS-052).
+- **UI behaviour:** connection switching is transactional (ISS-030); unreachable-server messages are specific (ISS-032).
+
+### Added
+- **On-device rota OCR in the PWA and desktop builds** (ADR-014, conditionally approved): `'wasm-unsafe-eval'` only in OCR builds, assets loaded on first use, real OCR verified in both built shells. The UI shows progress, cancel, a timeout and typed failures. Photos are preprocessed. Native Vision/ML Kit registration is prepared behind dependency approval.
+- **Engine:** a timed absence frees time only with confirmed coverage and an explicit absence kind (ISS-043); seeded property test.
+- **Rota import:** budgets for untrusted images; a lazily loaded browser engine factory; a CI mode that requires the OCR tools.
+- **Installable builds prepared:** SideStore/free-signing and Android sideloading guides, PWA hosting comparison, ad-hoc signed macOS DMG config. Household server hosting comparison (`docs/sync/HOSTING.md`).
+- **Contract v0.3 consolidation plan** (draft), and proposals engine-004, sync-004 and ui-008.
+- **Approved baseline:** two new Rota Import reading states (60 screens).
+
 ## [Unreleased] - sprint 2 integration (2026-12-02)
 
 Owner formal design approval (2 Dec 00:36): the latest Day/Night desktop and mobile mockups are the visual baseline (`docs/design/approved/`). Integration head `6debaab` and later doc commits; nothing merged to `main`, deployed or released.
