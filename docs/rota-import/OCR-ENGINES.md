@@ -40,6 +40,12 @@ Rules for every implementation:
 
 The adapter sends native engines the **preprocessed** page when the host also injects an `ImageDecoder` (recommended), so Vision and ML Kit see a straightened, evenly lit page and the evidence boxes match the page returned by `extractDetailed().page`. For a raw-photo engine call, omit the decoder.
 
+## Untrusted images: budgets (sprint 3)
+
+`createRotaAdapter({ limits })` takes `Partial<ImageLimits>` (defaults in `DEFAULT_IMAGE_LIMITS`): 50 megapixels and 20,000 px per side by header, 16 megapixels decoded, 15 s to decode, 30 s to decode and prepare. Every image path, including raw bytes sent to an engine, checks the header first (PNG, JPEG, WebP, TIFF); an image whose size cannot be read never reaches an engine. The canvas decoder decodes with EXIF orientation, requires the header size, then has the browser scale photos above the budget before any pixel is read into JavaScript, and abandons a decode that overruns its time (the late bitmap is closed). Preprocessing stops at its deadline. Refusals are `invalid` errors with `reason`: `image_too_large`, `image_too_small`, `image_unreadable` or `image_timeout`.
+
+**For the UI (A) and shells (E):** pass `imageDecoder: 'auto'` (or `createCanvasImageDecoder()`). Without a decoder, photos go to the engine unprocessed and the budgets stop at the header check; in the benchmark raw photos gave 11/231 exact entries against 210/231 preprocessed. Preprocessing runs on the calling thread (about 0.5-2 s for a phone photo here).
+
 ## WebAssembly Tesseract (browser, PWA, Electron renderer)
 
 Vendored in `packages/rota-import/vendor/tesseract` (see its README for versions, licences and SHA-256s). Build the worker and copy the verified files into the app's own static folder:
@@ -47,6 +53,19 @@ Vendored in `packages/rota-import/vendor/tesseract` (see its README for versions
 ```sh
 node --import tsx packages/rota-import/scripts/bundle-worker.ts apps/web/public/ocr   # or the desktop/mobile web folder
 ```
+
+Shells (ISS-028) use the lazy factory; nothing (worker, WebAssembly, language data) loads until the first photo:
+
+```ts
+const { createBrowserOcrEngine } = await import('@synclife/rota-import/browser'); // or from '@synclife/rota-import'
+const ocrEngine = createBrowserOcrEngine({
+  assetBase: '/ocr/',                                                     // same origin; app://ocr/ on desktop
+  fetchBytes: (url) => fetch(url).then((r) => r.arrayBuffer()).then((b) => new Uint8Array(b)), // host code
+});
+const rota = createRotaAdapter({ ocrEngine, imageDecoder: 'auto' });
+```
+
+The lower-level equivalent (unchanged since sprint 2):
 
 ```ts
 import { createCanvasImageDecoder, createRotaAdapter, createTesseractWorkerEngine, vendoredCoreFiles, wasmSimdSupported } from '@synclife/rota-import';
@@ -74,3 +93,23 @@ Inject pdf.js: `createRotaAdapter({ pdf: createPdfJsSource(pdfjsLib), ocrEngine,
 ## Node (development and benchmark only)
 
 `@synclife/rota-import/node`: `TesseractCliOcrEngine` (PSM 4 for raw images, 6 for preprocessed), `createNodeTesseractWasmEngine`, `createNodeImageDecoder` (PNG built in; JPEG/WebP through sharp when installed), `decodePng`.
+
+## Tests and CI (ISS-037)
+
+Tools come only from the environment (`packages/rota-import/bench/environment.ts`); there are no machine paths in source.
+
+| Variable | Meaning |
+| --- | --- |
+| `SYNCLIFE_REQUIRE_OCR_TOOLS=1` | Tests that need the Tesseract CLI, Chrome or the vendored WebAssembly engine **fail** (`OCR-TOOLS-MISSING`) instead of skipping. |
+| `SYNCLIFE_CHROME` | Chrome executable. Default `/usr/bin/google-chrome`, then Playwright's Chromium. When set, only that path is tried. |
+| `SYNCLIFE_TESSERACT` | Tesseract binary. Default `tesseract` on `PATH`. |
+| `SYNCLIFE_NPM_TOOLS` | Extra `node_modules` for optional, not-yet-approved tools: `pdfjs-dist`, `pdf-lib`, `sharp`, `@napi-rs/canvas`. Tests needing them skip with `OCR-TOOLS-SKIP: missing ...`. |
+
+CI job (after `npm ci`, `apt-get install -y tesseract-ocr` and Chrome for Testing at `/usr/bin/google-chrome`):
+
+```sh
+SYNCLIFE_REQUIRE_OCR_TOOLS=1 SYNCLIFE_CHROME=/usr/bin/google-chrome \
+  node --import tsx packages/rota-import/scripts/test.ts
+```
+
+It runs every rota-import test file, exits 1 on any failure, and ends with one line such as `ROTA-IMPORT-TESTS: 113 passed, 0 failed, 2 skipped in 18 files; required-mode=on; tools tesseract=5.3.4 chrome=158.0.8127.88 wasm=yes pdfjs=no ...; skipped: 1x OCR-TOOLS-SKIP: missing pdfjs (optional tool, not a dependency yet) | ...`. The usual `node --import tsx --test "packages/rota-import/tests/**/*.test.ts"` honours the same variables; `tests/ocr-tools.test.ts` prints an `OCR-TOOLS:` diagnostic and fails in required mode when a mandatory tool is missing.

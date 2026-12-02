@@ -84,6 +84,8 @@ async function main() {
   if (engines.includes('cli') && hasCli) ocr.push(['cli', cli]);
   if (engines.includes('wasm')) ocr.push(['wasm', wasm]);
   const runs: Run[] = [];
+  const notes: string[] = [];
+  if (!hasCli && engines.includes('cli')) notes.push('Tesseract CLI not found (SYNCLIFE_TESSERACT): CLI runs skipped.');
   try {
     for (const format of formats) {
       if (suites.includes('screen')) {
@@ -106,6 +108,7 @@ async function main() {
       }
       if (suites.includes('pdf')) {
         const pdfjs = await optionalImport<PdfJsLike>('pdfjs-dist/legacy/build/pdf.mjs');
+        if (!pdfjs && !notes.some((n) => n.startsWith('pdf.js'))) notes.push('pdf.js not found (node_modules or SYNCLIFE_NPM_TOOLS): PDF runs skipped.');
         if (pdfjs) {
           const page = await browser.newPage();
           await page.setContent(renderHtml(format.spec, { ...format.style, fontSize: Math.min(11, format.style.fontSize ?? 11) }));
@@ -113,6 +116,7 @@ async function main() {
           await page.close();
           runs.push(await evaluate('pdf text', format, 'Chrome PDF', 'pdf.js text layer (no OCR)', 'A4', { pdf: createPdfJsSource(pdfjs) }, { kind: 'pdf', bytes: pdf }));
           const pdfLib = optionalRequire<{ PDFDocument: { create(): Promise<{ embedPng(b: Uint8Array): Promise<{ width: number; height: number }>; addPage(s: [number, number]): { drawImage(i: unknown, o: Record<string, number>): void }; save(): Promise<Uint8Array> }> } }>('pdf-lib');
+          if (!pdfLib && !notes.some((n) => n.startsWith('pdf-lib'))) notes.push('pdf-lib not found: scanned-PDF runs skipped.');
           if (pdfLib && hasCli) {
             const shot = await renderScreen(browser, format.spec, format.style, 1);
             const doc = await pdfLib.PDFDocument.create();
@@ -162,6 +166,7 @@ async function main() {
   }
   out.push('');
   out.push(`Totals: ${totals.runs} runs; wrong values ${totals.wrong} (preprocessed and PDF pipelines: ${totals.wrongPre}); runs leaking a colleague: ${totals.leaked}.`);
+  for (const n of notes) out.push(`Note: ${n}`);
   process.stdout.write(`${out.join('\n')}\n`);
 }
 
