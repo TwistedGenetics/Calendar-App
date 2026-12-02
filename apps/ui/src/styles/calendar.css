@@ -88,7 +88,8 @@
   flex-direction: column;
   border: 1px solid var(--grid-line);
   border-radius: 12px;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: var(--canvas);
 }
 .month-head {
@@ -109,8 +110,9 @@
   border-left: 1px solid var(--grid-line);
 }
 .month-row {
-  flex: 1;
-  min-height: 6.5rem;
+  /* Rows share the height but never clip their events: the grid scrolls instead. */
+  flex: 1 0 auto;
+  min-height: 8.75rem;
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
 }
@@ -490,4 +492,20 @@ button.day-num:hover {
   height: 2rem;
   color: var(--subtle);
   margin-bottom: 0.4rem;
+}
+
+/* Narrower windows (no right rail): slightly smaller block text so times fit. */
+@media (max-width: 1179px) {
+  .pill,
+  .pill-sub,
+  .pill.tt-block,
+  .pill.tt-block .pill-sub {
+    font-size: 0.8125rem;
+  }
+  .pill {
+    padding-inline: 0.35rem;
+  }
+  .day-cell {
+    padding-inline: 0.22rem;
+  }
 }

@@ -40,7 +40,8 @@ export function MonthView() {
   const events = useVisibleEvents();
   const weeks = useMemo(() => monthGrid(state.cursor), [state.cursor]);
   const gridRef = useRef<HTMLDivElement>(null);
-  const maxBlocks = weeks.length > 5 ? 2 : 3;
+  // Up to three items per day (events plus the suggested Together Time); more collapse into "+N more".
+  const maxBlocks = 3;
   const today = startOfDay(state.now);
   const suggestion = useSuggestion();
   const tt = suggestion.window;
@@ -94,7 +95,7 @@ export function MonthView() {
               const dayEvents = inMonth ? eventsForMonthDay(events, day) : [];
               const ttHere = inMonth && tt && isSameDay(tt.start, day) ? tt : null;
               const room = maxBlocks - (ttHere ? 1 : 0);
-              const shown = dayEvents.slice(0, dayEvents.length > room ? room - 1 : room);
+              const shown = dayEvents.slice(0, dayEvents.length > room ? Math.max(room - 1, 1) : room);
               const hidden = dayEvents.length - shown.length;
               const selected = isSameDay(day, state.cursor);
               const isToday = isSameDay(day, today);
