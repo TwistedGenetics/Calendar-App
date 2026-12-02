@@ -1,0 +1,11 @@
+# SYNC LIFE daily housekeeping (template; no secrets): backup, pruning, log
+# rotation and, with Tailscale, certificate renewal. Started by synclife-daily.timer.
+[Unit]
+Description=SYNC LIFE daily backup and maintenance
+
+[Service]
+Type=oneshot
+Environment=SYNCLIFE_ENV=__ENV__
+ExecStart=/bin/bash __SCRIPT__ daily
+StandardOutput=append:__LOGDIR__/daily.log
+StandardError=append:__LOGDIR__/daily.log

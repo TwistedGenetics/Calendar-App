@@ -541,3 +541,48 @@ export function openSqliteStore(dbPath: string, options: OpenOptions = {}): Sqli
   };
   return store;
 }
+
+/** How far to move a household's change sequence when the replaced database cannot be read. */
+const RESTORE_FENCE_JUMP = 1_000_000;
+
+/**
+ * After a whole-database restore (the server stopped, an older copy put back): devices still
+ * hold cursors issued by the replaced database, which may be ahead of the restored one. A
+ * cursor that later becomes valid again would skip changes and keep events the restore
+ * removed. So every household's sequence moves past anything the replaced database issued,
+ * and `purged_seq` moves with it: every earlier cursor is then `cursor_expired` (ADR-021), and
+ * each device pulls everything again and drops what the server no longer has.
+ */
+export function fenceRestoredDatabase(dbPath: string, replacedPath?: string): { households: number; fencedAt: Record<string, number> } {
+  const previous = new Map<string, number>();
+  if (replacedPath && existsSync(replacedPath)) {
+    try {
+      const old = new DatabaseSync(replacedPath, { readOnly: true });
+      for (const r of old.prepare('SELECT id, seq FROM households').all() as Row[]) previous.set(str(r.id), Number(r.seq));
+      old.close();
+    } catch {
+      // Unreadable: fall back to a jump that no realistic gap reaches.
+    }
+  }
+  const store = openSqliteStore(dbPath);
+  try {
+    const fencedAt: Record<string, number> = {};
+    store.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const r of store.db.prepare('SELECT id, seq FROM households').all() as Row[]) {
+        const id = str(r.id);
+        const seq = Number(r.seq);
+        const next = Math.max(seq, previous.get(id) ?? seq + RESTORE_FENCE_JUMP) + 1;
+        store.db.prepare('UPDATE households SET seq = ?, purged_seq = ? WHERE id = ?').run(next, next, id);
+        fencedAt[id] = next;
+      }
+      store.db.exec('COMMIT');
+    } catch (e) {
+      store.db.exec('ROLLBACK');
+      throw e;
+    }
+    return { households: Object.keys(fencedAt).length, fencedAt };
+  } finally {
+    store.close();
+  }
+}

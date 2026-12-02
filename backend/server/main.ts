@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util';
 import type { SessionPolicy } from '@synclife/sync';
 import { DeploymentError } from './deployment';
 import { checkPolicies, startSyncServer } from './app';
-import { openSqliteStore } from './sqlite-store';
+import { fenceRestoredDatabase, openSqliteStore } from './sqlite-store';
 
 const USAGE = `Usage:
   main.ts [serve] --db <file> [--port 8787] [--host 127.0.0.1] [--allow-origin <origin> ...] [--mode local|production] ...
@@ -30,7 +30,9 @@ const USAGE = `Usage:
       --session-absolute-hours <1-168>    Without "stay signed in": absolute limit (default 24).
       --retention-days <7-365>            Deleted events stay restorable this long, then are purged (default 30).
 
-  main.ts backup --db <file> --out <new file>`;
+  main.ts backup --db <file> --out <new file>
+  main.ts fence --db <restored file> [--previous <replaced file>]
+                           After putting a backup back (server stopped): every device pulls everything again.`;
 
 const RENAMED: Record<string, string> = {
   '--trust-proxy': '--trust-proxy was replaced by --trusted-proxy <proxy address> (only that address may set X-Forwarded-For) with --mode production.',
@@ -90,6 +92,7 @@ async function main(): Promise<void> {
         'trusted-proxy': { type: 'string', multiple: true, default: [] },
         'allow-origin': { type: 'string', multiple: true, default: [] },
         out: { type: 'string' },
+        previous: { type: 'string' },
         help: { type: 'boolean', default: false },
         ...Object.fromEntries(Object.keys(POLICY_FLAGS).map((k) => [k, { type: 'string' as const }])),
       },
@@ -102,9 +105,15 @@ async function main(): Promise<void> {
   }
   const { values, positionals } = parsed;
   const command = positionals[0] ?? 'serve';
-  if (values.help || !values.db || !['serve', 'backup'].includes(command) || positionals.length > 1) {
+  if (values.help || !values.db || !['serve', 'backup', 'fence'].includes(command) || positionals.length > 1) {
     console.error(USAGE);
     process.exitCode = values.help ? 0 : 2;
+    return;
+  }
+
+  if (command === 'fence') {
+    const r = fenceRestoredDatabase(values.db, values.previous);
+    console.log(JSON.stringify({ event: 'restore_fenced', households: r.households }));
     return;
   }
 

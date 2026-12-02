@@ -32,7 +32,7 @@ import { createSyncClient } from './sync-client';
 import type { SyncClient } from './sync-client';
 import { createInProcessTransport } from './transport';
 import type { InProcessTransport, SyncTransport } from './transport';
-import { createIndexedDbDeviceKeyStore, createMemoryDeviceKeyStore, createSessionManager, parseStoredSession, resumeWith, toGrant } from './session-manager';
+import { PERSIST_PREFIX, createIndexedDbDeviceKeyStore, createMemoryDeviceKeyStore, createSessionManager, parseStoredSession, resumeWith, toGrant } from './session-manager';
 import type { DeviceKeyStore, SessionManager } from './session-manager';
 
 /** SecureStorage key of the session (token, user ID, expiry). For a household server it is namespaced: see serverNamespace. */
@@ -265,6 +265,8 @@ function createConnection(parts: ConnectionParts): Connection {
       if (!r.ok) return r;
       stream?.stop();
       await repository.clear();
+      // ADR-020: leaving ends every session of the leaver on the server; wipe this device's credentials too.
+      await sessions.forget();
       return ok(null);
     },
     async removePartner() {
@@ -445,8 +447,10 @@ async function migrateLegacySession(secureStorage: SecureStorage, rawBaseUrl: st
  */
 async function discardStaleSession(secureStorage: SecureStorage, sessionKey: string): Promise<void> {
   try {
-    const s = parseStoredSession(await secureStorage.get(sessionKey));
-    if (s && !s.persistent) await secureStorage.delete(sessionKey);
+    for (const key of [sessionKey, `${PERSIST_PREFIX}${sessionKey}`]) {
+      const s = parseStoredSession(await secureStorage.get(key));
+      if (s && !s.persistent) await secureStorage.delete(key);
+    }
   } catch {
     // unreadable storage: nothing to discard
   }

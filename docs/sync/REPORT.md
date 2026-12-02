@@ -144,3 +144,16 @@ Written by the Stream C agent. Branch `feature/sync` from integration `26a345d`,
 - the series rule in the memory and SQLite stores.
 
 **Protocol and decisions:** see [SESSIONS.md](SESSIONS.md) (lifetimes are an owner decision) and the server README (retention, upgrades, flags).
+
+## Sprint 4, priority 5 and the beta kit (2 Dec 2026, after the hand-back)
+
+- **Verification:** [SESSION-VERIFICATION.md](SESSION-VERIFICATION.md) maps requirements (a)-(f) to tests. There are 13 new end-to-end tests in `backend/tests/server-session-verification.test.ts`; each was mutation-checked against its guard (M1-M14, P1-P3).
+- **Fixes made while verifying:**
+  - F1: persistent sessions are stored under the `persist:` key that Stream E's PWA store keeps.
+  - F2: leaving the household, or a `membership_revoked` answer, wipes the stored credentials at once.
+  - F3: `resumeSession` uses the injected clock.
+- **Beta kit:** [BETA-SERVER.md](BETA-SERVER.md) and `backend/beta/`.
+  - `synclife-server.sh`, with launchd and systemd templates.
+  - Checked backups.
+  - A restore that refuses while the server runs, and then fences old cursors (`main.ts fence`).
+  - Tests in `backend/tests/server-beta-kit.test.ts`; each guard was mutation-checked (K1-K8).

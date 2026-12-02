@@ -1,0 +1,10 @@
+# Runs synclife-daily.service every day at 03:17, or at the next boot if it was missed.
+[Unit]
+Description=SYNC LIFE daily backup and maintenance
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

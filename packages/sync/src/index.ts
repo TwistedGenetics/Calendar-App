@@ -76,7 +76,7 @@ export { createEventStream } from './client/event-stream';
 export type { EventStream, EventStreamOptions } from './client/event-stream';
 export { DEVICE_KEY_ID, SESSION_KEY, cacheDatabaseName, createLocalConnection, createMemorySecureStorage, createRemoteConnection, namespacedKey, serverNamespace } from './client/connection';
 export type { Connection, LocalConnectionOptions, RemoteConnectionOptions } from './client/connection';
-export { createIndexedDbDeviceKeyStore, createMemoryDeviceKeyStore, parseStoredSession } from './client/session-manager';
+export { PERSIST_PREFIX, createIndexedDbDeviceKeyStore, createMemoryDeviceKeyStore, parseStoredSession } from './client/session-manager';
 export type { DeviceKeyStore, StoredSession } from './client/session-manager';
 export { DEFAULT_SESSION_POLICY, checkSessionPolicy, createRefreshProof, jwkThumbprint, parsePublicJwk, verifyRefreshProof } from './core/sessions';
 export type { PublicJwk, RefreshProofClaims, SessionPolicy } from './core/sessions';

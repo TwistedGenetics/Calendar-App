@@ -4,7 +4,7 @@
 // skew, offline start-up, expiry, sign-out and removal. Synthetic data only.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_SESSION_POLICY, DEVICE_KEY_ID, SESSION_KEY, createLocalConnection, createMemoryBackend, createMemoryDeviceKeyStore, createMemoryKeyValueStore, createMemorySecureStorage, createPbkdf2Hasher, parseStoredSession } from '@synclife/sync';
+import { DEFAULT_SESSION_POLICY, DEVICE_KEY_ID, PERSIST_PREFIX, SESSION_KEY, createLocalConnection, createMemoryBackend, createMemoryDeviceKeyStore, createMemoryKeyValueStore, createMemorySecureStorage, createPbkdf2Hasher, parseStoredSession } from '@synclife/sync';
 import type { DeviceKeyStore, MemoryBackend } from '@synclife/sync';
 import { DAY, MINUTE, ManualClock } from './helpers';
 
@@ -29,7 +29,9 @@ function open(backend: MemoryBackend, d: DeviceStorage, now: () => Date) {
   return createLocalConnection(backend, { secureStorage: d.secure, deviceKeys: d.keys, store: createMemoryKeyValueStore(), now });
 }
 
-const stored = (d: DeviceStorage) => parseStoredSession(d.secure.snapshot()[SESSION_KEY] ?? null);
+/** A persistent session lives under the platform's persist: key (Stream E's PWA rule); one of this app run under the plain key. */
+const PERSIST_KEY = `${PERSIST_PREFIX}${SESSION_KEY}`;
+const stored = (d: DeviceStorage) => parseStoredSession(d.secure.snapshot()[PERSIST_KEY] ?? d.secure.snapshot()[SESSION_KEY] ?? null);
 
 describe('persistent sign-in: client', () => {
   test('"stay signed in" survives a restart; resumeSession renews an expired access token silently', async () => {
@@ -156,7 +158,7 @@ describe('persistent sign-in: client', () => {
     assert.ok((await c.auth.currentAccount()).ok, 'renewed with the offset');
     // Forget the offset: the first proof is stale, the server's time corrects it.
     const s = stored(device)!;
-    await device.secure.set(SESSION_KEY, JSON.stringify({ ...s, clockOffsetMs: 0 }));
+    await device.secure.set(PERSIST_KEY, JSON.stringify({ ...s, clockOffsetMs: 0 }));
     clock.advance(ACCESS + MINUTE);
     const r = await c.auth.currentAccount();
     assert.ok(r.ok && r.value, JSON.stringify(r));
@@ -193,7 +195,7 @@ describe('persistent sign-in: client', () => {
     const again = open(backend, device, now);
     const r = await again.auth.resumeSession!();
     assert.ok(r.ok && r.value === null);
-    assert.equal(device.secure.snapshot()[SESSION_KEY], undefined);
+    assert.deepEqual([device.secure.snapshot()[SESSION_KEY], device.secure.snapshot()[PERSIST_KEY]], [undefined, undefined]);
     assert.equal(await device.keys.load(DEVICE_KEY_ID), null);
     again.close();
   });

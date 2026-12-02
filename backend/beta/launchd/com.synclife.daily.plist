@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SYNC LIFE daily housekeeping (template; no secrets): a database backup, pruning
+     of old backups, log rotation and, with Tailscale, certificate renewal.
+     Runs at 03:17 local time; if the Mac was asleep then, launchd runs it on wake. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>__LABEL__.daily</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__SCRIPT__</string>
+    <string>daily</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SYNCLIFE_ENV</key>
+    <string>__ENV__</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/Tailscale.app/Contents/MacOS</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>17</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>__LOGDIR__/daily.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOGDIR__/daily.log</string>
+</dict>
+</plist>
