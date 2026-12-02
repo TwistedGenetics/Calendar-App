@@ -1,0 +1,74 @@
+# Cross-browser compatibility (ISS-061, review 02 priority 9). Read-only; no secrets; free runners
+# (the repository is public). Functional checks only: visual regression stays on the pinned
+# Chromium renderer (ADR-018), because WebKit and Safari render text differently by design.
+#   webkit  Playwright WebKit on Ubuntu (the WebKit engine, not Safari itself)
+#   safari  real Safari on macOS through safaridriver (WebDriver over HTTP, no dependency)
+name: Browsers
+
+on:
+  push:
+    branches: [integration, 'feature/**', 'ci/**']
+  pull_request:
+    branches: [integration, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browsers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '22'
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+jobs:
+  webkit:
+    name: WebKit (Playwright, Ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps webkit
+      - id: build
+        run: npm run build
+      - name: WebKit loads the app with no console errors
+        run: node scripts/ci/webkit-probe.mjs
+      - name: Functional end-to-end checks in WebKit (when the suite supports it)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          if grep -q -- "--browser" apps/ui/scripts/e2e.mjs; then node apps/ui/scripts/e2e.mjs --browser webkit; else echo "e2e.mjs has no --browser option yet (Stream A, sprint 4)"; fi
+
+  safari:
+    name: Safari (macOS, safaridriver)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm ci --no-audit --no-fund
+      - id: build
+        run: npm run build
+      - name: Safari and safaridriver versions
+        run: |
+          sw_vers
+          defaults read /Applications/Safari.app/Contents/Info.plist CFBundleShortVersionString
+          safaridriver --version
+      - name: Enable safaridriver and start it
+        run: |
+          sudo safaridriver --enable
+          safaridriver -p 4444 > "$RUNNER_TEMP/safaridriver.log" 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:4444/status > /dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:4444/status
+      - name: Real Safari loads the app
+        run: node scripts/ci/safari-probe.mjs --driver http://127.0.0.1:4444
+      - name: Safari smoke suite (when present)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          if [ -f apps/ui/scripts/safari-smoke.mjs ]; then node apps/ui/scripts/safari-smoke.mjs --driver http://127.0.0.1:4444; else echo "apps/ui/scripts/safari-smoke.mjs not present yet (Stream A, sprint 4)"; fi
