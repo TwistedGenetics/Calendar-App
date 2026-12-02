@@ -5,7 +5,8 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { CalendarEvent, ChangeSet, EventDraft } from '@synclife/contracts';
-import { SESSION_KEY, createMemoryKeyValueStore, createMemorySecureStorage, createRemoteConnection } from '@synclife/sync';
+import { SESSION_KEY, createMemoryDeviceKeyStore, createMemoryKeyValueStore, createMemorySecureStorage, createRemoteConnection, namespacedKey, serverNamespace } from '@synclife/sync';
+import type { DeviceKeyStore } from '@synclife/sync';
 import type { Connection, MemoryKeyValueStore } from '@synclife/sync';
 import { MINUTE, api, errOf, startTestServer, uuid, waitFor } from './server-helpers';
 import type { TestServer } from './server-helpers';
@@ -39,17 +40,21 @@ function switchableFetch() {
 interface Device {
   connection: Connection;
   secure: ReturnType<typeof createMemorySecureStorage>;
+  /** Survives a simulated app restart (like IndexedDB), with OS-protected secure storage: "stay signed in" works. */
+  keys: DeviceKeyStore;
   store: MemoryKeyValueStore;
   net: ReturnType<typeof switchableFetch>;
 }
 
-function device(t: TestServer, reuse?: { secure: Device['secure']; store: MemoryKeyValueStore }): Device {
-  const secure = reuse?.secure ?? createMemorySecureStorage();
+function device(t: TestServer, reuse?: { secure: Device['secure']; store: MemoryKeyValueStore; keys: DeviceKeyStore }): Device {
+  const secure = reuse?.secure ?? createMemorySecureStorage({ protection: 'os' });
+  const keys = reuse?.keys ?? createMemoryDeviceKeyStore({ persistent: true });
   const store = reuse?.store ?? createMemoryKeyValueStore();
   const net = switchableFetch();
   const connection = createRemoteConnection({
     baseUrl: t.url,
     secureStorage: secure,
+    deviceKeys: keys,
     fetch: net.fetch,
     store,
     now: () => new Date(t.clock.now()),
@@ -57,7 +62,7 @@ function device(t: TestServer, reuse?: { secure: Device['secure']; store: Memory
     streamRetryMs: { min: 30, max: 200 },
     probeMs: { min: 30, max: 200 },
   });
-  return { connection, secure, store, net };
+  return { connection, secure, keys, store, net };
 }
 
 function familyDraft(calendarId: string, title: string): EventDraft {
@@ -91,7 +96,7 @@ describe('createRemoteConnection against the real server', () => {
     devices.push(jamie, sam);
     const short = await jamie.connection.auth.signUp({ email: 'jamie@example.test', password: 'too short', displayName: 'Jamie' });
     assert.ok(!short.ok && short.error.code === 'invalid');
-    const js = await jamie.connection.auth.signUp({ email: 'jamie@example.test', password: PASSWORD, displayName: 'Jamie' });
+    const js = await jamie.connection.auth.signUp({ email: 'jamie@example.test', password: PASSWORD, displayName: 'Jamie', persist: true });
     assert.ok(js.ok);
     const account = await jamie.connection.auth.currentAccount();
     assert.ok(account.ok && account.value && account.value.householdId === null);
@@ -100,7 +105,7 @@ describe('createRemoteConnection against the real server', () => {
     const invite = await jamie.connection.pairing.createInvite({ ttlMinutes: 60 });
     assert.ok(invite.ok);
 
-    assert.ok((await sam.connection.auth.signUp({ email: 'sam@example.test', password: PASSWORD, displayName: 'Sam' })).ok);
+    assert.ok((await sam.connection.auth.signUp({ email: 'sam@example.test', password: PASSWORD, displayName: 'Sam', persist: true })).ok);
     const joined = await sam.connection.pairing.acceptInvite({ code: invite.value.code, workCalendar: { name: 'Sam Work', color: '#A16CE5' } });
     assert.ok(joined.ok, JSON.stringify(!joined.ok && joined.error));
 
@@ -187,7 +192,7 @@ describe('createRemoteConnection against the real server', () => {
 
   test('a restart resumes from SecureStorage and the cache; reads work offline', async () => {
     jamie.connection.close();
-    const again = device(t, { secure: jamie.secure, store: jamie.store });
+    const again = device(t, { secure: jamie.secure, store: jamie.store, keys: jamie.keys });
     devices.push(again);
     again.net.set(false);
     const offline = await again.connection.repository.listEvents({ window: WINDOW });
@@ -211,7 +216,7 @@ describe('createRemoteConnection against the real server', () => {
     const token = parseToken(jamie)!;
     const r = await jamie.connection.auth.signOut();
     assert.ok(r.ok);
-    assert.equal(await jamie.secure.get(SESSION_KEY), null);
+    assert.equal(await jamie.secure.get(sessionKey()), null);
     assert.equal(Object.keys(jamie.store.snapshot()).filter((k) => k.startsWith('synclife.sync.v1:')).length, 0);
     errOf(await api(t.url, 'GET', '/v1/account', { token }), 401);
     const acct = await jamie.connection.auth.currentAccount();
@@ -229,8 +234,13 @@ describe('createRemoteConnection against the real server', () => {
     assert.ok(good.ok);
   });
 
+  /** ui-008: the session lives under this server's namespace. */
+  function sessionKey(): string {
+    return namespacedKey(SESSION_KEY, serverNamespace(t.url));
+  }
+
   function parseToken(d: Device): string | null {
-    const raw = d.secure.snapshot()[SESSION_KEY];
+    const raw = d.secure.snapshot()[sessionKey()];
     return raw ? (JSON.parse(raw) as { token: string }).token : null;
   }
 });

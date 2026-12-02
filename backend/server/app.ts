@@ -4,8 +4,8 @@
 import { createHash } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Instant } from '@synclife/contracts';
-import { createSyncCore } from '@synclife/sync';
-import type { BackendSeed, SyncCore } from '@synclife/sync';
+import { DEFAULT_DELETED_EVENT_RETENTION_DAYS, DEFAULT_SESSION_POLICY, DELETED_EVENT_RETENTION_BOUNDS, checkSessionPolicy, createSyncCore } from '@synclife/sync';
+import type { BackendSeed, SessionPolicy, SyncCore } from '@synclife/sync';
 import { DeploymentError, resolveDeployment } from './deployment';
 import type { Deployment, DeploymentOptions } from './deployment';
 import { createRequestHandler } from './handler';
@@ -27,7 +27,12 @@ export interface ServerConfig extends Omit<DeploymentOptions, 'allowedOrigins'> 
   scrypt?: ScryptParams;
   /** Concurrent password hashes and how many may wait (SL-SEC-003). Default 2 and 16. */
   passwordHashing?: { maxConcurrent?: number; maxQueue?: number };
+  /** Access-token lifetime override (tests and demos; not bounded). Production uses `sessions`. */
   sessionTtlMinutes?: number;
+  /** ADR-020 session policy (lifetimes are an owner decision; out-of-bounds values are refused). */
+  sessions?: Partial<SessionPolicy>;
+  /** ADR-021 deleted-event retention in days (default 30; 7-365). */
+  deletedEventRetentionDays?: number;
   pageSize?: number;
   rateLimits?: Partial<RateLimits>;
   /** Server clock (tests). */
@@ -63,8 +68,20 @@ export function checkDeployment(config: ServerConfig): Deployment {
   return d.value;
 }
 
+/** ADR-020 session policy and ADR-021 retention: checked before anything is opened (fail closed, like the deployment). */
+export function checkPolicies(config: Pick<ServerConfig, 'sessions' | 'deletedEventRetentionDays'>): { sessions: SessionPolicy; deletedEventRetentionDays: number } {
+  const sessions: SessionPolicy = { ...DEFAULT_SESSION_POLICY, ...config.sessions };
+  const problems = checkSessionPolicy(sessions).map((p) => `Session policy: ${p}.`);
+  const days = config.deletedEventRetentionDays ?? DEFAULT_DELETED_EVENT_RETENTION_DAYS;
+  const [min, max] = DELETED_EVENT_RETENTION_BOUNDS;
+  if (!Number.isInteger(days) || days < min || days > max) problems.push(`Deleted-event retention must be a whole number of days from ${min} to ${max} (got ${days}).`);
+  if (problems.length > 0) throw new DeploymentError(problems);
+  return { sessions, deletedEventRetentionDays: days };
+}
+
 export function createSyncServerApp(config: ServerConfig, deployment: Deployment = checkDeployment(config)): SyncServerApp {
   const log = config.log ?? (() => undefined);
+  checkPolicies(config);
   const store = openSqliteStore(config.dbPath);
   const clock = config.clock ?? (() => new Date().toISOString());
   const empty = Number((store.db.prepare('SELECT count(*) AS n FROM users').get() as { n: number }).n) === 0;
@@ -79,6 +96,8 @@ export function createSyncServerApp(config: ServerConfig, deployment: Deployment
     sha256,
     passwordHasher,
     ...(config.sessionTtlMinutes !== undefined ? { sessionTtlMinutes: config.sessionTtlMinutes } : {}),
+    ...(config.sessions ? { sessions: config.sessions } : {}),
+    ...(config.deletedEventRetentionDays !== undefined ? { deletedEventRetentionDays: config.deletedEventRetentionDays } : {}),
     ...(config.pageSize !== undefined ? { pageSize: config.pageSize } : {}),
     ...(config.seed && empty ? { seed: config.seed } : {}),
   });
@@ -133,13 +152,16 @@ export async function startSyncServer(config: ServerConfig): Promise<RunningServ
     app.close();
     throw e;
   }
-  const maintenance = setInterval(() => {
+  const housekeeping = () => {
     try {
       app.core.maintenance();
     } catch {
       // housekeeping must never take the server down
     }
-  }, 60 * 60_000);
+  };
+  // At start too, so retention (ADR-021) and expired sessions are enforced right after a restart.
+  housekeeping();
+  const maintenance = setInterval(housekeeping, 60 * 60_000);
   maintenance.unref();
   const port = (server.address() as AddressInfo).port;
   const shownHost = host.includes(':') ? `[${host}]` : host;

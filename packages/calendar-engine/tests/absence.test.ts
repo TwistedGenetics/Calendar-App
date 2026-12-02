@@ -58,7 +58,8 @@ test('ISS-043 frees: AL 13:00-17:00 over work 08:00-17:00 leaves 08:00-13:00 at 
   assert.deepEqual(win(d), ['13:30-22:30']);
   assert.equal(d.totalFreeMinutes, 540);
   assert.deepEqual(busy(d), [`${work.id}@2026-12-02T07:30:00Z/2026-12-02T13:30:00Z`], 'the absence itself is not busy');
-  assert.deepEqual(d.windows[0]!.startReason, { code: 'event-ends', eventId: work.id, calendarId: IDS.jamieWork, userId: IDS.jamie, travelMinutes: 30, restMinutes: 0 });
+  // v0.3 (ISS-049): the boundary is the leave, not the office's stored 17:00 end.
+  assert.deepEqual(d.windows[0]!.startReason, { code: 'event-ends', eventId: work.id, calendarId: IDS.jamieWork, userId: IDS.jamie, travelMinutes: 30, restMinutes: 0, eventTime: '2026-12-02T13:00:00Z', absenceEventId: al.id });
   // The same day modelled as work 08:00-13:00 plus AL 13:00-17:00 gives the same answer.
   const shortWork = jamieWork('2026-12-02T08:00:00Z', '2026-12-02T13:00:00Z');
   assert.deepEqual(win(one([shortWork, al], '2026-12-02')), ['13:30-22:30']);
@@ -69,7 +70,7 @@ test('ISS-043 overlap at the start: AL 08:00-12:00 over work 08:00-17:00 -> free
   const al = leave(IDS.jamieWork, '2026-12-02T08:00:00Z', '2026-12-02T12:00:00Z');
   const d = one([work, al], '2026-12-02');
   assert.deepEqual(win(d), ['08:00-11:30', '17:30-22:30']);
-  assert.deepEqual(d.windows[0]!.endReason, { code: 'event-starts', eventId: work.id, calendarId: IDS.jamieWork, userId: IDS.jamie, travelMinutes: 30 });
+  assert.deepEqual(d.windows[0]!.endReason, { code: 'event-starts', eventId: work.id, calendarId: IDS.jamieWork, userId: IDS.jamie, travelMinutes: 30, eventTime: '2026-12-02T12:00:00Z', absenceEventId: al.id });
   assert.deepEqual(busy(d), [`${work.id}@2026-12-02T11:30:00Z/2026-12-02T17:30:00Z`]);
 });
 
@@ -95,7 +96,7 @@ test('ISS-043 overlap at the end and the travel exemption: remote work 08:00-17:
   const al = leave(IDS.jamieWork, '2026-12-02T13:00:00Z', '2026-12-02T17:00:00Z');
   const d = one([remote, al], '2026-12-02');
   assert.deepEqual(win(d), ['13:00-22:30']);
-  assert.deepEqual(d.windows[0]!.startReason, { code: 'event-ends', eventId: remote.id, calendarId: IDS.jamieWork, userId: IDS.jamie, travelMinutes: 0, restMinutes: 0 });
+  assert.deepEqual(d.windows[0]!.startReason, { code: 'event-ends', eventId: remote.id, calendarId: IDS.jamieWork, userId: IDS.jamie, travelMinutes: 0, restMinutes: 0, eventTime: '2026-12-02T13:00:00Z', absenceEventId: al.id });
 });
 
 test('ISS-043 absence longer than the shift removes the shift and all of its buffers', () => {
@@ -268,6 +269,7 @@ test('ISS-043 an absence across the coverage cut-off is trusted only up to it; t
     calendarId: IDS.samWork,
     userId: IDS.sam,
     kind: 'leave',
+    allDay: false,
     start: '2026-12-13T21:00:00Z',
     end: '2026-12-14T09:00:00Z',
     status: 'partly-applied',
@@ -317,11 +319,12 @@ test('ISS-043 rest: an absence covering a whole night shift removes that shift\'
 
 test('ISS-043 rest follows the night work that remains (end, start and middle of a night shift on leave)', () => {
   const N = EVENTS.samNight; // Mon 7 21:00 -> Tue 8 07:30, Ward 7
-  const reason = (rest: number) => ({ code: 'event-ends', eventId: N.id, calendarId: IDS.samWork, userId: IDS.sam, travelMinutes: 30, restMinutes: rest });
+  const reason = (rest: number, extra = {}) => ({ code: 'event-ends', eventId: N.id, calendarId: IDS.samWork, userId: IDS.sam, travelMinutes: 30, restMinutes: rest, ...extra });
   // Leave for the end of the night: work 21:00-03:00 still crosses midnight -> rest after 03:00.
-  const end = avail([N, leave(IDS.samWork, '2026-12-08T03:00:00Z', '2026-12-08T07:30:00Z')], '2026-12-07', '2026-12-09');
+  const endLeave = leave(IDS.samWork, '2026-12-08T03:00:00Z', '2026-12-08T07:30:00Z');
+  const end = avail([N, endLeave], '2026-12-07', '2026-12-09');
   assert.deepEqual(end.map((d) => win(d)), [['08:00-20:30'], ['09:30-22:30']]);
-  assert.deepEqual(end[1]!.windows[0]!.startReason, reason(360));
+  assert.deepEqual(end[1]!.windows[0]!.startReason, reason(360, { eventTime: '2026-12-08T03:00:00Z', absenceEventId: endLeave.id }));
   // Leave for the start of the night: work 01:00-07:30 ends on a later day than the shift began -> rest.
   const start = avail([N, leave(IDS.samWork, '2026-12-07T21:00:00Z', '2026-12-08T01:00:00Z')], '2026-12-07', '2026-12-09');
   assert.deepEqual(start.map((d) => win(d)), [BASE, ['14:00-22:30']]);

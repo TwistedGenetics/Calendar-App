@@ -485,3 +485,26 @@ test('import: UTC recurring series keep UTC wall-clock times; ids are preserved 
   assert.equal(derived.drafts[0]!.id, importIcs(text, { calendarId: IDS.family, ids: 'derive' }).drafts[0]!.id);
   assert.notEqual(derived.drafts[0]!.id, importIcs(text, { calendarId: IDS.jamieWork, ids: 'derive' }).drafts[0]!.id);
 });
+
+test('ISS-060 ICS: leaveCoversWork round-trips (TRUE, FALSE, absent); never inferred; bad values ignored with a warning', () => {
+  const confirmed = allDay('2026-12-15', '2026-12-17', { calendarId: IDS.samWork, kind: 'leave', title: 'Annual leave', shiftCode: 'AL', leaveCoversWork: true });
+  const declined = allDay('2026-12-18', '2026-12-19', { calendarId: IDS.samWork, kind: 'leave', title: 'Annual leave', shiftCode: 'AL', leaveCoversWork: false });
+  const plain = allDay('2026-12-21', '2026-12-22', { calendarId: IDS.samWork, kind: 'leave', title: 'Annual leave', shiftCode: 'AL' });
+  const events = [confirmed, declined, plain];
+  const { exp, imp } = roundTrip(SAM, events);
+  assert.match(exp.text, /X-SYNCLIFE-LEAVE-COVERS-WORK:TRUE\r\n/);
+  assert.match(exp.text, /X-SYNCLIFE-LEAVE-COVERS-WORK:FALSE\r\n/);
+  assert.equal(exp.text.match(/X-SYNCLIFE-LEAVE-COVERS-WORK/g)?.length, 2);
+  assert.deepEqual(imp.issues, []);
+  assert.deepEqual(byId(imp.drafts), byId(events.map(project)));
+  for (const d of imp.drafts) assert.ok(parseEventDraft(d).ok, `contract v0.3 schema: ${d.id}`);
+  // Without extensions (what other apps see) nothing is written, and nothing is inferred on import.
+  const bare = roundTrip(SAM, events, { extensions: false });
+  assert.ok(!bare.exp.text.includes('LEAVE-COVERS-WORK'));
+  assert.ok(bare.imp.drafts.every((d) => !('leaveCoversWork' in d)));
+  // A malformed value is ignored with a warning (never treated as a confirmation).
+  const bad = exp.text.replace('X-SYNCLIFE-LEAVE-COVERS-WORK:TRUE', 'X-SYNCLIFE-LEAVE-COVERS-WORK:yes please');
+  const r = importIcs(bad, { calendarId: IDS.samWork, zone: 'Europe/London' });
+  assert.deepEqual(r.issues.map((i) => [i.severity, i.code]), [['warning', 'ignored_value']]);
+  assert.equal(r.drafts.find((d) => d.id === confirmed.id)!.leaveCoversWork, undefined);
+});

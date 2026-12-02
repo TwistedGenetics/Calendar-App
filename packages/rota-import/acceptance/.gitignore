@@ -1,0 +1,6 @@
+# ISS-062: real rota photos, PDFs, their ground truth and any reports never enter git.
+# Everything in this folder is ignored except the harness source files and this file.
+# Put the owner's documents in acceptance/private/ (see docs/rota-import/ACCEPTANCE.md).
+/*
+!/.gitignore
+!/*.ts

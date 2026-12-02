@@ -11,11 +11,13 @@
 //    optimistic event and the operation replays on reconnect.
 //  * Conflicts (revision mismatch) become ConflictRecords and are never resolved
 //    silently. Other permanent failures become RejectedOperations.
-//  * Contract v0.2 rules (repository.ts): online writes return the server's
-//    result; offline single writes are optimistic and queued; applyBatch,
-//    pullChanges, resolveConflict, updateCalendar and restoreEvent need the server
-//    and return `offline`; an update of a tombstone is a conflict (restore is
-//    explicit); `null` clears optional fields; rejected optimistic creates are
+//  * Contract rules (repository.ts): online writes return the server's result;
+//    offline single writes, restoreEvent included (v0.3, sync-004), are
+//    optimistic and queued; applyBatch, pullChanges, resolveConflict and
+//    updateCalendar need the server and return `offline`; an update of a
+//    tombstone is a conflict (restore is explicit); a restore that meets a newer
+//    revision is a ConflictRecord with `local: { kind: 'restore' }` and never
+//    overwrites; `null` clears optional fields; rejected optimistic creates are
 //    retracted with a tombstone.
 //  * Ordering is the queue sequence and the server's change cursor; client and
 //    server clocks are never used for ordering.
@@ -149,7 +151,8 @@ type QueuedOp = QueuedBase &
     | { kind: 'batch'; batch: WireBatch }
   );
 
-type LocalIntent = { kind: 'update'; patch: WirePatch } | { kind: 'delete' } | { kind: 'create'; draft: EventDraft };
+type LocalIntent = { kind: 'update'; patch: WirePatch } | { kind: 'delete' } | { kind: 'create'; draft: EventDraft } | { kind: 'restore' };
+
 
 interface StoredConflict {
   operationId: OperationId;
@@ -209,12 +212,12 @@ function eventIdsOf(op: QueuedOp): EventId[] {
   }
 }
 
-/** The user's intent behind a single-event operation (a restore with a patch is "keep my edit"). Null: not representable. */
+/** The user's intent behind a single-event operation (a restore with a patch is "keep my edit"). Null: a batch. */
 function intentOf(op: QueuedOp): LocalIntent | null {
   if (op.kind === 'create') return { kind: 'create', draft: op.draft };
   if (op.kind === 'update') return { kind: 'update', patch: op.patch };
   if (op.kind === 'delete') return { kind: 'delete' };
-  if (op.kind === 'restore' && op.patch) return { kind: 'update', patch: op.patch };
+  if (op.kind === 'restore') return op.patch ? { kind: 'update', patch: op.patch } : { kind: 'restore' };
   return null;
 }
 
@@ -228,9 +231,12 @@ function mergePatch(base: WirePatch, next: WirePatch): WirePatch {
 function foldIntent(intent: LocalIntent, op: QueuedOp): LocalIntent {
   if (op.kind === 'delete') return { kind: 'delete' };
   if (op.kind === 'restore' && op.patch) return foldIntent(intent, { ...op, kind: 'update', patch: op.patch });
+  // Deleted, then brought back: the net intent is "keep it".
+  if (op.kind === 'restore') return intent.kind === 'delete' ? { kind: 'restore' } : intent;
   if (op.kind !== 'update') return intent;
   if (intent.kind === 'update') return { kind: 'update', patch: mergePatch(intent.patch, op.patch) };
-  if (intent.kind === 'delete') return { kind: 'update', patch: op.patch };
+  // A tombstone brought back and then edited: resolving "local" restores and applies the edit.
+  if (intent.kind === 'delete' || intent.kind === 'restore') return { kind: 'update', patch: op.patch };
   const draft: Record<string, unknown> = { ...intent.draft };
   if ('timing' in op.patch) for (const k of TIMING_KEYS) delete draft[k];
   for (const [k, v] of Object.entries(op.patch)) {
@@ -271,7 +277,13 @@ function parseSession(value: unknown): Session | null {
     members.push({ userId: m.userId, householdId: value.householdId, displayName: m.displayName, initials: m.initials });
   }
   if (!members.some((m) => m.userId === value.userId)) return null;
-  return { userId: value.userId, householdId: value.householdId, members: [members[0]!, members[1]!] };
+  const session: Session = { userId: value.userId, householdId: value.householdId, members: [members[0]!, members[1]!] };
+  // v0.3 (ADR-021): how long deleted events stay restorable.
+  const r = value.retention;
+  if (isPlainObject(r) && typeof r.deletedEventDays === 'number' && Number.isInteger(r.deletedEventDays) && r.deletedEventDays >= 1 && r.deletedEventDays <= 3650) {
+    session.retention = { deletedEventDays: r.deletedEventDays };
+  }
+  return session;
 }
 
 function parseQueuedOp(value: unknown): QueuedOp | null {
@@ -314,6 +326,7 @@ function parseQueuedOp(value: unknown): QueuedOp | null {
 function parseIntent(value: unknown): LocalIntent | null {
   if (!isPlainObject(value)) return null;
   if (value.kind === 'delete') return { kind: 'delete' };
+  if (value.kind === 'restore') return { kind: 'restore' };
   if (value.kind === 'update') {
     const p = checkPatchShape(value.patch);
     return p.ok ? { kind: 'update', patch: p.value } : null;
@@ -701,18 +714,27 @@ class SyncClientImpl implements SyncClient {
     if (!i.ok) return i;
     const m = parseRevisionedMeta(meta);
     if (!m.ok) return m;
-    await this.ensureLoaded();
-    if (!this.transport.isOnline()) return this.offline();
+    // v0.3 (sync-004): like other single writes, a restore is checked locally, applied
+    // optimistically and queued durably under its operation ID; offline it returns the
+    // optimistic event (every field: tombstones are cached whole, SL-DATA-001).
     const ready = await this.ready();
     if (!ready.ok) return ready;
-    const dup = this.duplicate(m.value.operationId, { kind: 'restore', id: i.value, expectedRevision: m.value.expectedRevision });
+    const request = { kind: 'restore', id: i.value, expectedRevision: m.value.expectedRevision };
+    const dup = this.duplicate(m.value.operationId, request);
     if (dup) return (await dup) as Result<CalendarEvent>;
     const current = this.view(i.value);
     if (!current) return err('not_found', 'Event not found');
     const perm = this.checkWrite(current.calendarId);
     if (!perm.ok) return perm;
+    const intent: LocalIntent = { kind: 'restore' };
+    if (this.restoreExpired(current)) {
+      return err('not_found', `This event was deleted more than ${this.session?.retention?.deletedEventDays} days ago and can no longer be restored`, { reason: 'restore_expired' });
+    }
+    // Already live here (restored before, or by someone else): nothing to resolve, so not recorded.
     if (!current.deletedAt) return err('conflict', 'This event is not deleted', { current: clone(current), reason: 'not_deleted' });
-    if (current.revision !== m.value.expectedRevision) return err('conflict', 'This event has changed since you opened it', { current: clone(current), reason: 'revision_mismatch' });
+    if (current.revision !== m.value.expectedRevision) return this.localConflict(m.value.operationId, intent, current, 'This event has changed since you opened it');
+    const local = materializeRestore(current, this.ctx());
+    if (!local.ok) return local;
     return this.submit({ ...this.base(m.value.operationId), kind: 'restore', id: i.value, expectedRevision: m.value.expectedRevision }) as Promise<Result<CalendarEvent>>;
   }
 
@@ -787,6 +809,7 @@ class SyncClientImpl implements SyncClient {
 
     let patch: WirePatch | null = null;
     let deleteIt = false;
+    let restoreIt = false;
     if ('merged' in resolution && Object.keys(resolution).length === 1) {
       const p = checkPatchShape(resolution.merged);
       if (!p.ok) return p;
@@ -803,6 +826,15 @@ class SyncClientImpl implements SyncClient {
         deleteIt = true;
       } else if (local.kind === 'update') {
         patch = local.patch;
+      } else if (local.kind === 'restore') {
+        if (!remote.deletedAt) {
+          // Someone already brought it back (and may have edited it): the intent is met; nothing is overwritten.
+          await removeRecord();
+          this.emitChanges([conflict.eventId]);
+          this.emitState();
+          return ok(clone(this.view(conflict.eventId) ?? remote));
+        }
+        restoreIt = true; // re-attempt the restore at the current revision
       } else {
         if (local.draft.calendarId !== remote.calendarId) return invalid('The conflicting event is in a different calendar; choose remote or merge');
         patch = draftToPatch(local.draft, remote);
@@ -819,6 +851,10 @@ class SyncClientImpl implements SyncClient {
     let op: QueuedOp;
     if (deleteIt) {
       op = { ...base, kind: 'delete', id: conflict.eventId, expectedRevision: remote.revision };
+    } else if (restoreIt) {
+      const revived = materializeRestore(remote, this.ctx());
+      if (!revived.ok) return revived;
+      op = { ...base, kind: 'restore', id: conflict.eventId, expectedRevision: remote.revision };
     } else if (remote.deletedAt) {
       // "Keep my edit" after the partner deleted: restore, then apply the edit, atomically (v0.2: restore is explicit).
       const revived = materializeRestore(remote, this.ctx());
@@ -1006,9 +1042,8 @@ class SyncClientImpl implements SyncClient {
   private recordConflict(op: QueuedOp, e: ContractError): void {
     const intent = intentOf(op);
     if (op.kind === 'batch' || !intent) {
-      // Batches are re-planned by the caller; a plain restore has no ConflictRecord form (see sync-003).
-      // The server's current version (for example the partner's edit after the delete) is
-      // authoritative: cache it now, so nothing waits for the next pull to show it.
+      // Batches are re-planned by the caller. The server's current version is authoritative:
+      // cache it now, so nothing waits for the next pull to show it.
       const current = this.validateEvent(e.current);
       if (current && eventIdsOf(op).includes(current.id)) this.applyServerEvent(current);
       this.rejectOp(op, e);
@@ -1027,12 +1062,13 @@ class SyncClientImpl implements SyncClient {
     for (const f of followers) local = foldIntent(local, f);
     this.queue = this.queue.filter((q) => q !== op && !followers.includes(q));
     const record: StoredConflict = { operationId: op.operationId, eventId, local, remote: current, detectedAt: this.clock() };
-    if (base && base.revision < current.revision && !base.deletedAt) record.base = clone(base);
+    // A restore's base is the tombstone it started from; other intents start from a live version.
+    if (base && base.revision < current.revision && (!base.deletedAt || local.kind === 'restore')) record.base = clone(base);
     this.conflicts.push(record);
     void this.write('queue', this.queue);
     void this.write('conflicts', this.conflicts);
     this.rebuildOverlay();
-    const outcome: Result<unknown> = err('conflict', e.message, { current: clone(current) });
+    const outcome: Result<unknown> = err('conflict', e.message, { current: clone(current), ...(e.reason ? { reason: e.reason } : {}) });
     for (const o of [op, ...followers]) {
       this.remember(o, outcome);
       if (this.awaiting.has(o.operationId)) this.outcomes.set(o.operationId, outcome);
@@ -1200,7 +1236,13 @@ class SyncClientImpl implements SyncClient {
 
   private toRecord(c: StoredConflict): ConflictRecord {
     const local: ConflictRecord['local'] =
-      c.local.kind === 'update' ? { kind: 'update', patch: decodePatch(c.local.patch) } : c.local.kind === 'create' ? { kind: 'create', draft: clone(c.local.draft) } : { kind: 'delete' };
+      c.local.kind === 'update'
+        ? { kind: 'update', patch: decodePatch(c.local.patch) }
+        : c.local.kind === 'create'
+          ? { kind: 'create', draft: clone(c.local.draft) }
+          : c.local.kind === 'restore'
+            ? { kind: 'restore' }
+            : { kind: 'delete' };
     const record: ConflictRecord = { operationId: c.operationId, eventId: c.eventId, local, remote: clone(c.remote), detectedAt: c.detectedAt };
     if (c.base) record.base = clone(c.base);
     return record;
@@ -1296,13 +1338,66 @@ class SyncClientImpl implements SyncClient {
     const s = await this.refreshSession();
     if (!s.ok) return s;
     await this.flush();
+    // A pull from the beginning (first sync, unreadable cache, or a cursor older than the
+    // server's retention window: 'cursor_expired') is the whole truth: whatever the cache
+    // holds that it does not mention was purged, and must never come back (ADR-021).
+    let full = this.meta.cursor === null;
+    const seen = new Set<EventId>();
+    const note = (r: Result<ChangeSet>) => {
+      if (r.ok) for (const e of r.value.events) seen.add(e.id);
+    };
     let p = await this.pullChanges(this.meta.cursor);
-    if (!p.ok && isInvalidCursor(p.error)) p = await this.pullChanges(null);
+    if (!p.ok && isInvalidCursor(p.error)) {
+      full = true;
+      p = await this.pullChanges(null);
+    }
+    note(p);
     // v0.2 paging: keep pulling from the stored cursor until the server has nothing more.
-    for (let pages = 1; p.ok && p.value.hasMore && pages < MAX_PAGES; pages++) p = await this.pullChanges(this.meta.cursor);
+    for (let pages = 1; p.ok && p.value.hasMore && pages < MAX_PAGES; pages++) {
+      p = await this.pullChanges(this.meta.cursor);
+      note(p);
+    }
     if (!p.ok) return p;
+    if (full) this.dropUnmentioned(seen);
+    this.purgeExpiredTombstones();
     await this.io; // the cache is durable before sync() reports success
     return ok(this.getSyncState());
+  }
+
+  /** After a full pull: cached events the server no longer has were purged. Removed (live ones are retracted with a tombstone for subscribers). */
+  private dropUnmentioned(seen: Set<EventId>): void {
+    const retracted: CalendarEvent[] = [];
+    for (const [id, e] of [...this.server]) {
+      if (seen.has(id)) continue;
+      this.server.delete(id);
+      void this.store.delete(`${this.prefix}event:${id}`);
+      if (!e.deletedAt) retracted.push({ ...e, deletedAt: this.clock() });
+    }
+    if (retracted.length === 0) return;
+    this.rebuildOverlay();
+    this.emitChanges(retracted.map((e) => e.id), false, retracted);
+  }
+
+  /** ADR-021: this device also drops tombstones older than the household's retention period. */
+  private purgeExpiredTombstones(): void {
+    const days = this.session?.retention?.deletedEventDays;
+    if (!days) return;
+    const before = Date.parse(this.clock()) - days * 86_400_000;
+    let changed = false;
+    for (const [id, e] of [...this.server]) {
+      if (!e.deletedAt || Date.parse(e.deletedAt) >= before) continue;
+      if (this.queue.some((q) => eventIdsOf(q).includes(id))) continue; // still referenced by a queued write
+      this.server.delete(id);
+      void this.store.delete(`${this.prefix}event:${id}`);
+      changed = true;
+    }
+    if (changed) this.rebuildOverlay();
+  }
+
+  /** ADR-021: a tombstone older than the retention period cannot be restored (the server may already have purged it). */
+  private restoreExpired(e: CalendarEvent): boolean {
+    const days = this.session?.retention?.deletedEventDays;
+    return !!(days && e.deletedAt && Date.parse(e.deletedAt) < Date.parse(this.clock()) - days * 86_400_000);
   }
 
   private async refreshSession(): Promise<Result<Session>> {

@@ -57,7 +57,7 @@ export type {
 export { createSyncCore } from './core/core';
 export { createMemoryStore } from './core/memory-store';
 export type { MemoryStore } from './core/memory-store';
-export type { CalendarRecord, EventRecord, HouseholdRow, InviteRow, MemberRow, OperationLogRow, SessionRow, SyncStore, UserRow } from './core/store';
+export type { CalendarRecord, EventRecord, HouseholdRow, InviteRow, MemberRow, OperationLogRow, PurgedEventRow, RefreshTokenRow, SessionFamilyRow, SessionRow, SyncStore, UserRow } from './core/store';
 export { constantTimeEqual, createPbkdf2Hasher, newInviteCode, newSessionToken, normalizeInviteCode, sha256Hex } from './core/crypto';
 export type { PasswordHasher } from './core/crypto';
 
@@ -74,8 +74,13 @@ export { createHttpTransport, normaliseBaseUrl } from './client/http-transport';
 export type { HttpTransport, HttpTransportOptions } from './client/http-transport';
 export { createEventStream } from './client/event-stream';
 export type { EventStream, EventStreamOptions } from './client/event-stream';
-export { SESSION_KEY, createLocalConnection, createMemorySecureStorage, createRemoteConnection } from './client/connection';
+export { DEVICE_KEY_ID, SESSION_KEY, cacheDatabaseName, createLocalConnection, createMemorySecureStorage, createRemoteConnection, namespacedKey, serverNamespace } from './client/connection';
 export type { Connection, LocalConnectionOptions, RemoteConnectionOptions } from './client/connection';
+export { createIndexedDbDeviceKeyStore, createMemoryDeviceKeyStore, parseStoredSession } from './client/session-manager';
+export type { DeviceKeyStore, StoredSession } from './client/session-manager';
+export { DEFAULT_SESSION_POLICY, checkSessionPolicy, createRefreshProof, jwkThumbprint, parsePublicJwk, verifyRefreshProof } from './core/sessions';
+export type { PublicJwk, RefreshProofClaims, SessionPolicy } from './core/sessions';
+export { DEFAULT_DELETED_EVENT_RETENTION_DAYS, DELETED_EVENT_RETENTION_BOUNDS, REFRESH_PATH } from './core/core';
 export type { KeyValueStore, MemoryKeyValueStore } from './client/kv';
 
 export { CLEARABLE_KEYS, PATCHABLE_KEYS, decodePatch, encodePatch } from './validation';

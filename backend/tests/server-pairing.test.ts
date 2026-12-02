@@ -93,7 +93,7 @@ describe('pairing over HTTP', () => {
 describe('invite rate limits', () => {
   let t: TestServer;
   before(async () => {
-    t = await startTestServer({ seed: false, trustedProxies: ['127.0.0.1'], rateLimits: { invitePerIp: { max: 4, windowMs: 15 * MINUTE }, invitePerAccount: { max: 3, windowMs: 15 * MINUTE } } });
+    t = await startTestServer({ seed: false, trustedProxies: ['127.0.0.1'], sessionTtlMinutes: 24 * 60, rateLimits: { invitePerIp: { max: 4, windowMs: 15 * MINUTE }, invitePerAccount: { max: 3, windowMs: 15 * MINUTE } } });
   });
   after(async () => {
     await t.stop();

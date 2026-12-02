@@ -4,7 +4,7 @@
 import { err } from '@synclife/contracts';
 import type { OcrDocument, Result } from '@synclife/contracts';
 import type { OcrEngine, OcrImage, OcrRecognizeOptions } from '../ocr';
-import { validateOcrDocument } from '../ocr';
+import { ocrError, ocrReasonOf, validateOcrDocument } from '../ocr';
 import { PSM_SINGLE_BLOCK, PSM_SINGLE_COLUMN } from './tesseract-wasm';
 import { VENDORED_TESSERACT } from './vendor-manifest';
 import type { FromWorker, ToWorker } from './worker-protocol';
@@ -47,7 +47,7 @@ export function createTesseractWorkerEngine(options: TesseractWorkerEngineOption
     worker?.terminate();
     worker = null;
     ready = null;
-    for (const resolve of pending.values()) resolve(err('unknown', 'Text recognition stopped.'));
+    for (const resolve of pending.values()) resolve(ocrError('engine_failed', 'Text recognition stopped.'));
     pending.clear();
   };
 
@@ -58,20 +58,20 @@ export function createTesseractWorkerEngine(options: TesseractWorkerEngineOption
       try {
         [wasm, langData] = await Promise.all([options.loadWasm(), options.loadLangData()]);
       } catch {
-        return err('unknown', 'Text recognition could not start.');
+        return ocrError('engine_unavailable', 'Text recognition could not start.');
       }
       let w: WorkerLike;
       try {
         w = options.createWorker();
       } catch {
-        return err('unknown', 'Text recognition could not start.');
+        return ocrError('engine_unavailable', 'Text recognition could not start.');
       }
       worker = w;
       return new Promise<Result<WorkerLike>>((resolve) => {
         w.addEventListener('message', (e) => {
           const m = e.data;
           if (m.type === 'ready') resolve({ ok: true, value: w });
-          else if (m.type === 'init-error') resolve(err(m.error.code, m.error.message));
+          else if (m.type === 'init-error') resolve(err(m.error.code, m.error.message, { reason: ocrReasonOf(m.error, 'engine_unavailable') }));
           else if (m.type === 'result') {
             const done = pending.get(m.id);
             pending.delete(m.id);
@@ -79,7 +79,7 @@ export function createTesseractWorkerEngine(options: TesseractWorkerEngineOption
           }
         });
         w.addEventListener('error', () => {
-          resolve(err('unknown', 'Text recognition could not start.'));
+          resolve(ocrError('engine_unavailable', 'Text recognition could not start.'));
           reset();
         });
         const wasmBuf = copyBuffer(wasm);
@@ -92,7 +92,7 @@ export function createTesseractWorkerEngine(options: TesseractWorkerEngineOption
     name: `tesseract-wasm-worker ${VENDORED_TESSERACT.version}`,
     acceptsPixels: true,
     async recognize(image: OcrImage, opts: OcrRecognizeOptions = {}) {
-      if (opts.signal?.aborted) return err('unknown', 'Text recognition was cancelled.');
+      if (opts.signal?.aborted) return ocrError('cancelled', 'Text recognition was cancelled.');
       const started = await start();
       if (!started.ok) {
         reset();
@@ -104,7 +104,7 @@ export function createTesseractWorkerEngine(options: TesseractWorkerEngineOption
       const result = await new Promise<Result<OcrDocument>>((resolve) => {
         const timer = setTimeout(() => {
           pending.delete(id);
-          resolve(err('unknown', 'Text recognition took too long.'));
+          resolve(ocrError('timeout', 'Text recognition took too long.'));
           reset();
         }, options.timeoutMs ?? 120_000);
         const finish = (r: Result<OcrDocument>) => {
@@ -117,7 +117,7 @@ export function createTesseractWorkerEngine(options: TesseractWorkerEngineOption
           () => {
             if (!pending.has(id)) return; // already finished
             pending.delete(id);
-            finish(err('unknown', 'Text recognition was cancelled.'));
+            finish(ocrError('cancelled', 'Text recognition was cancelled.'));
             reset(); // a running WebAssembly call can only be stopped with the worker
           },
           { once: true },

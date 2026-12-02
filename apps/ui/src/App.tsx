@@ -99,7 +99,15 @@ function DesktopShell({ showRail, frame }: { showRail: boolean; frame: Frame }) 
   const rail = showRail && state.route === 'calendar';
   return (
     <div className="app" data-layout="desktop" aria-busy={state.loading}>
-      <a className="sr-only" href="#main">
+      {/* Hidden until it has keyboard focus (WCAG 2.4.1); moves focus without touching the hash route. */}
+      <a
+        className="sr-only skip-link"
+        href="#main"
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById('main')?.focus();
+        }}
+      >
         Skip to main content
       </a>
       {frame ? <TitleBar frame={frame} /> : null}

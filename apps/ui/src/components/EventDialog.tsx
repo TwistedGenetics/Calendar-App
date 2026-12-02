@@ -31,12 +31,12 @@ import {
 } from '../domain/dates';
 import type { CalEvent, CalendarId } from '../domain/types';
 import { randomUuid } from '../domain/ids';
-import { applyPatch } from '../model/mapping';
+import { applyPatch, type WorkKind } from '../model/mapping';
 import type { SaveOutcome } from '../state/controller';
 import { accessFor, canWriteEvents } from '../domain/permissions';
 import { CALENDAR_ORDER } from '../data/demo';
 import { eventLabel } from '../model/labels';
-import { calVars, OwnerDot, Switch } from './ui';
+import { calVars, OwnerDot, Segmented, Switch } from './ui';
 import { RejectedPanel } from './RejectedChanges';
 
 /** Default draft: the user's own work calendar is never assumed; family is the safe shared default. */
@@ -67,6 +67,8 @@ function draftFromEvent(e: CalEvent, base: CalendarEvent | undefined): EditorDra
     endMinutes: e.end.getHours() * 60 + e.end.getMinutes(),
     location: e.location ?? '',
     notes: e.notes ?? '',
+    ...(base && (base.kind === 'work' || base.kind === 'leave') ? { kind: base.kind } : {}),
+    ...(base?.leaveCoversWork ? { leaveCoversWork: true } : {}),
   };
 }
 
@@ -254,7 +256,11 @@ function EventEditor({ draft, onClose }: { draft: EditorDraft; onClose: () => vo
   const [end, setEnd] = useState(minutesToHHMM(draft.endMinutes % 1440));
   const [location, setLocation] = useState(draft.location);
   const [notes, setNotes] = useState(draft.notes);
+  const [kind, setKind] = useState<WorkKind>(draft.kind ?? 'work');
+  const [covers, setCovers] = useState(!!draft.leaveCoversWork);
   const [submitted, setSubmitted] = useState(false);
+  // Work or leave on a work calendar (ISS-049); an imported shift or a rest day keeps its own kind.
+  const kindEditable = calendarId !== 'family' && (!draft.id || draft.kind !== undefined);
 
   const startMin = parseHHMM(start);
   const endMin = parseHHMM(end);
@@ -290,6 +296,7 @@ function EventEditor({ draft, onClose }: { draft: EditorDraft; onClose: () => vo
         end: minutesToHHMM(endMin ?? 0),
         location,
         notes,
+        ...(kindEditable ? { kind, leaveCoversWork: covers } : {}),
       },
       draftId,
     );
@@ -336,10 +343,35 @@ function EventEditor({ draft, onClose }: { draft: EditorDraft; onClose: () => vo
           </select>
           {show('calendar') ? <span className="error-text">{show('calendar')}</span> : null}
         </label>
+        {kindEditable ? (
+          <div className="field">
+            <span>Type</span>
+            <Segmented<WorkKind>
+              label="Type"
+              value={kind}
+              onChange={setKind}
+              options={[
+                { value: 'work', label: 'Work' },
+                { value: 'leave', label: 'Leave' },
+              ]}
+            />
+          </div>
+        ) : null}
         <div className="inline-check">
           <Switch checked={allDay} onChange={setAllDay} label="All day" id="allday-switch" />
           <label htmlFor="allday-switch">All day</label>
         </div>
+        {kindEditable && kind === 'leave' && allDay ? (
+          <div className="field">
+            <div className="inline-check">
+              <Switch checked={covers} onChange={setCovers} label="This leave replaces my shifts on these days" id="covers-switch" describedBy="covers-hint" />
+              <label htmlFor="covers-switch">This leave replaces my shifts on these days</label>
+            </div>
+            <p className="hint" id="covers-hint">
+              Switch this on only if you won’t work any shift on these days. Together Time then counts them as free; otherwise your shifts there stay busy.
+            </p>
+          </div>
+        ) : null}
         <div className="form-grid">
           <label className="field span-2">
             <span>Date (DD/MM/YYYY)</span>
@@ -476,7 +508,9 @@ function ConflictPanel({ conflict, base, onClose }: { conflict: ConflictRecord; 
       <div className="sheet-body">
         <div className="perm-banner ro" role="note">
           <LuCircleAlert aria-hidden="true" />
-          {who} changed “{remote.title}” while you were editing it (now revision {remote.revision}). Nothing is overwritten until you choose.
+          {conflict.local.kind === 'restore'
+            ? `You restored “${remote.title}” on this device, but ${byPartner ? who : 'another device'} ${remote.deletedAt ? 'deleted it again' : 'changed it'} in the meantime (now revision ${remote.revision}). Nothing is overwritten until you choose.`
+            : `${who} changed “${remote.title}” while you were editing it (now revision ${remote.revision}). Nothing is overwritten until you choose.`}
         </div>
         <table className="conflict-table">
           <caption className="sr-only">Differences between the two versions</caption>
@@ -503,7 +537,11 @@ function ConflictPanel({ conflict, base, onClose }: { conflict: ConflictRecord; 
             ))}
           </tbody>
         </table>
-        <p className="hint">Keep mine applies your change on top of {byPartner ? `${who}’s` : 'the saved'} version. Keep theirs discards your change.</p>
+        <p className="hint">
+          {conflict.local.kind === 'restore'
+            ? `Keep mine brings it back as ${byPartner ? `${who}’s` : 'the saved'} version shows it. Keep ${byPartner ? `${who}’s` : 'saved'} leaves it ${remote.deletedAt ? 'deleted' : 'as it is now'}.`
+            : `Keep mine applies your change on top of ${byPartner ? `${who}’s` : 'the saved'} version. Keep theirs discards your change.`}
+        </p>
       </div>
       <div className="sheet-foot">
         <button type="button" className="btn" onClick={onClose} disabled={busy !== null}>

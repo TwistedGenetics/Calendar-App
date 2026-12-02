@@ -123,12 +123,30 @@ function MenuSheet({ onClose }: { onClose: () => void }) {
   const { state, dispatch } = useStore();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // A modal sheet (WCAG 2.4.3): focus moves in, Tab stays inside, and closing gives focus back to the opener.
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     ref.current?.querySelector<HTMLButtonElement>('button')?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
+      if (e.key !== 'Tab' || !ref.current) return;
+      const items = [...ref.current.querySelectorAll<HTMLElement>('button:not(:disabled), a[href]')];
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!first || !last) return;
+      const inside = ref.current.contains(document.activeElement);
+      if (e.shiftKey && (document.activeElement === first || !inside)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !inside)) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     addEventListener('keydown', onKey);
-    return () => removeEventListener('keydown', onKey);
+    return () => {
+      removeEventListener('keydown', onKey);
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
   }, [onClose]);
   return (
     <div className="m-menu-scrim" onClick={(e) => e.target === e.currentTarget && onClose()}>

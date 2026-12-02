@@ -2,71 +2,13 @@
 // EventDrafts for one destination calendar; nothing is saved here. Unknown
 // components and properties are ignored and nothing is invented: anything the
 // contract cannot represent is reported as an issue instead of being guessed.
-import { DEFAULT_ZONE, type CalendarId, type EventDraft, type EventKind, type IanaZone, type LocalDate, type Recurrence, type Weekday } from '@synclife/contracts';
+import { DEFAULT_ZONE, type EventDraft, type EventKind, type IcsImportOptions, type IcsImportResult, type IcsIssue, type IcsIssueCode, type LocalDate, type Recurrence, type Weekday } from '@synclife/contracts';
 import { MS_DAY, MS_MINUTE, WEEKDAY_CODES, daysInMonth, dayOfWall, epochDayToYmd, formatInstant, formatLocalDate, timeOfWall, wallAtDay, ymdToEpochDay } from '../civil';
 import { UUID_RE, stableUuid } from '../ids';
 import { ALL_KINDS } from '../kinds';
 import { LIMITS } from '../validate';
 import { isKnownZone, resolveWall, toWall, wallToInstantCompatible } from '../tz';
 import { parseContentLine, unescapeText, unfold, type ContentLine } from './text';
-
-export type IcsIssueCode =
-  | 'not_icalendar'
-  | 'too_large'
-  | 'too_many_events'
-  | 'malformed_line'
-  | 'missing_uid'
-  | 'duplicate_uid'
-  | 'missing_start'
-  | 'missing_title'
-  | 'invalid_value'
-  | 'unknown_timezone'
-  | 'timezone_mapped'
-  | 'zero_duration'
-  | 'invalid_end'
-  | 'unsupported_recurrence'
-  | 'cancelled'
-  | 'orphan_override'
-  | 'dst_adjusted'
-  | 'truncated'
-  | 'ignored_value';
-
-export interface IcsIssue {
-  /** `error`: the event (or file) was not imported. `warning`: imported, but read the message. */
-  severity: 'error' | 'warning';
-  code: IcsIssueCode;
-  /** 1-based line where the component or property starts (0 for the whole file). */
-  line: number;
-  uid?: string;
-  message: string;
-}
-
-export interface IcsImportOptions {
-  /** Destination calendar for every draft. */
-  calendarId: CalendarId;
-  /** Zone for floating times, all-day events and single UTC events (default DEFAULT_ZONE). */
-  zone?: IanaZone;
-  /**
-   * 'preserve' (default): a UID that is a UUID (and X-SYNCLIFE-EVENT-ID on moved
-   * occurrences) becomes the event id, so re-importing an export keeps identities.
-   * 'derive': ids are always derived from calendarId + UID (+ the original date).
-   * Derived ids are stable: the same file always proposes the same ids.
-   */
-  ids?: 'preserve' | 'derive';
-  /** Title for events without SUMMARY. Without it such events are skipped (titles are never invented). */
-  untitled?: string;
-  /** Kind when X-SYNCLIFE-KIND is absent or unknown (default 'other'). */
-  defaultKind?: EventKind;
-  /** Stop after this many VEVENTs (default 10,000). */
-  maxEvents?: number;
-}
-
-export interface IcsImportResult {
-  drafts: EventDraft[];
-  issues: IcsIssue[];
-  /** X-WR-CALNAME, when present. */
-  calendarName?: string;
-}
 
 /** Largest accepted input, in UTF-16 code units (about 10 MB of ASCII). */
 export const MAX_ICS_LENGTH = 10_000_000;
@@ -366,6 +308,13 @@ export function importIcs(text: string, options: IcsImportOptions): IcsImportRes
       const length = timing.timing === 'timed' ? (Date.parse(timing.end) - Date.parse(timing.start)) / MS_MINUTE : Number.POSITIVE_INFINITY;
       if (/^\d+$/.test(brk.value.trim()) && v <= LIMITS.breakMinutes && v < length) draft.breakMinutes = v;
       else issues.push({ severity: 'warning', code: 'ignored_value', line: brk.line, uid, message: 'The break length was not usable and was ignored.' });
+    }
+    // v0.3 (ISS-060): only our own export writes this; it is never inferred from anything else.
+    const covers = prop(c, 'X-SYNCLIFE-LEAVE-COVERS-WORK');
+    if (covers) {
+      const v = covers.value.trim().toUpperCase();
+      if (v === 'TRUE' || v === 'FALSE') draft.leaveCoversWork = v === 'TRUE';
+      else issues.push({ severity: 'warning', code: 'ignored_value', line: covers.line, uid, message: 'The leave confirmation was not TRUE or FALSE and was ignored.' });
     }
     return { draft, start, planned };
   };

@@ -8,23 +8,20 @@ import { fingerprintBytes, fingerprintOcr } from './fingerprint';
 import { uuidFromSeed } from './ids';
 import { analyseLayout, rowIsCoherent, type Block, type TableRow } from './layout';
 import {
+  applySteps,
+  cancelled,
   checkImageHeader,
-  checkSize,
   createCanvasImageDecoder,
-  defaultClock,
+  createInThreadPreparer,
   encodePng,
-  expired,
-  imageError,
-  preprocessRota,
   resolveLimits,
   type Clock,
-  type Deadline,
   type GrayImage,
   type ImageDecoder,
   type ImageLimits,
+  type ImagePreparer,
   type PreprocessOptions,
   type PreprocessReport,
-  type RgbaImage,
 } from './image/index';
 
 /** The browser canvas decoder when this runtime can decode images itself. */
@@ -33,7 +30,7 @@ export function autoImageDecoder(): ImageDecoder | undefined {
   return typeof g.createImageBitmap === 'function' && (g.OffscreenCanvas !== undefined || g.document !== undefined) ? createCanvasImageDecoder() : undefined;
 }
 import { findLegend, type LegendEntry } from './legend';
-import { isPdf, validateImage, validateOcrDocument, type OcrEngine, type OcrImage } from './ocr';
+import { engineDecodes, isPdf, ocrError, recogniseWith, validateEngineDecodedImage, validateImage, validateOcrDocument, type OcrEngine, type OcrImage } from './ocr';
 import { pdfAttempts, type PdfSource } from './pdf';
 import { findPersonRow } from './person';
 import { prefersMonthFirst, validateTemplate } from './template';
@@ -51,6 +48,13 @@ export interface ExtractOptions {
   limits?: Partial<ImageLimits>;
   /** Clock for the time budgets (tests). */
   clock?: Clock;
+  /**
+   * Prepares photos (decode + preprocess). Default: on the calling thread with `imageDecoder`.
+   * Browsers: createBrowserImagePreparer() runs it in a worker (ISS-050).
+   */
+  imagePreparer?: ImagePreparer;
+  /** Cancels reading (reason `cancelled`). */
+  signal?: AbortSignal;
   /** false: send images to the engine as they are. Default: the passes in DEFAULT_PASSES. */
   preprocess?: false | { passes?: PreprocessPass[] };
   /** Reads PDFs (text layer, or rendered pages for OCR). */
@@ -76,8 +80,11 @@ const HOW_NOTE = {
   near: 'Close match to a name in your template. Check it is your row.',
 } as const;
 
+/** Which image the word boxes refer to (contract v0.3 `DraftBatch.page.kind`). */
+export type PageKind = NonNullable<DraftBatch['page']>['kind'];
+
 /** One way of reading the source: a recognised (or supplied) document, plus the page it was read from. */
-type Attempt = () => Promise<Result<{ doc: OcrDocument; page: PageInfo | null }>>;
+type Attempt = () => Promise<Result<{ doc: OcrDocument; page: PageInfo | null; kind: PageKind }>>;
 
 export interface PageInfo {
   /** Size of the image the word boxes (and every evidence box) refer to. */
@@ -93,18 +100,8 @@ export interface PageInfo {
 }
 
 
-async function recognise(engine: OcrEngine, image: OcrImage, preprocessed: boolean): Promise<Result<OcrDocument>> {
-  let recognised: Result<OcrDocument>;
-  try {
-    recognised = await engine.recognize(image, { preprocessed });
-  } catch {
-    return err('unknown', 'Text recognition failed.');
-  }
-  if (!recognised.ok) return err(recognised.error.code === 'invalid' ? 'invalid' : 'unknown', 'Text recognition failed.');
-  const doc = validateOcrDocument(recognised.value);
-  if (!doc.ok) return err('unknown', 'Text recognition returned an unusable result.', doc.error.issues ? { issues: doc.error.issues } : {});
-  return doc;
-}
+const recognise = (engine: OcrEngine, image: OcrImage, preprocessed: boolean, signal?: AbortSignal): Promise<Result<OcrDocument>> =>
+  recogniseWith(engine, image, { preprocessed, ...(signal ? { signal } : {}) });
 
 /** Image handed to the engine: preprocessed grey pixels, with the PNG encoded only if the engine asks for bytes. */
 function preprocessedImage(image: GrayImage): OcrImage {
@@ -116,7 +113,7 @@ function preprocessedImage(image: GrayImage): OcrImage {
 
 async function prepareSource(input: RotaInput, opts: ExtractOptions): Promise<Result<{ fingerprint: string; attempts: Attempt[] }>> {
   if (typeof input !== 'object' || input === null || typeof (input as { kind?: unknown }).kind !== 'string') {
-    return err('invalid', 'Unsupported rota input.');
+    return ocrError('unsupported_type', 'Unsupported rota input.');
   }
   switch (input.kind) {
     case 'pdf': {
@@ -126,56 +123,60 @@ async function prepareSource(input: RotaInput, opts: ExtractOptions): Promise<Re
       return pdfAttempts(input.bytes, opts.pdf, opts);
     }
     case 'image': {
-      if (!(input.bytes instanceof Uint8Array)) return err('invalid', 'The image is empty.');
-      const checked = validateImage(input.bytes, String(input.mimeType ?? ''));
-      if (!checked.ok) return checked;
+      if (!(input.bytes instanceof Uint8Array)) return ocrError('unreadable_image', 'The image is empty.');
       const engine = opts.ocrEngine;
-      if (!engine) return err('invalid', 'Reading rota images is not available in this build yet.');
-      const fingerprint = fingerprintBytes('image', input.bytes);
       const bytes = input.bytes;
+      // v0.3 `acceptsMimeTypes`: a type only the engine can decode (HEIC on iOS) goes to it as it is.
+      if (engineDecodes(engine, String(input.mimeType ?? ''))) {
+        const own = validateEngineDecodedImage(bytes, String(input.mimeType));
+        if (!own.ok) return own;
+        return ok({
+          fingerprint: fingerprintBytes('image', bytes),
+          attempts: [
+            async () => {
+              const doc = await recognise(engine!, { bytes, mimeType: own.value }, false, opts.signal);
+              return doc.ok ? ok({ doc: doc.value, page: null, kind: 'source' as const }) : doc;
+            },
+          ],
+        });
+      }
+      const checked = validateImage(bytes, String(input.mimeType ?? ''));
+      if (!checked.ok) return checked;
+      if (!engine) return ocrError('engine_unavailable', 'Reading rota images is not available in this build yet.');
+      const fingerprint = fingerprintBytes('image', input.bytes);
       const limits = resolveLimits(opts.limits);
       // Every path checks the header first: an engine that decodes the bytes itself (the
       // WebAssembly worker, a native recogniser) never sees a decompression bomb either.
       const header = checkImageHeader(bytes, checked.value, limits);
       if (!header.ok) return header;
       const decoder = opts.imageDecoder === 'auto' ? autoImageDecoder() : opts.imageDecoder;
-      if (!decoder || opts.preprocess === false) {
+      const preparer = opts.imagePreparer ?? (decoder ? createInThreadPreparer(decoder, opts.clock ? { clock: opts.clock } : {}) : undefined);
+      if (!preparer || opts.preprocess === false) {
         return ok({
           fingerprint,
           attempts: [
             async () => {
-              const doc = await recognise(engine, { bytes, mimeType: checked.value }, false);
-              return doc.ok ? ok({ doc: doc.value, page: null }) : doc;
+              const doc = await recognise(engine, { bytes, mimeType: checked.value }, false, opts.signal);
+              return doc.ok ? ok({ doc: doc.value, page: null, kind: 'source' as const }) : doc;
             },
           ],
         });
       }
-      const clock = opts.clock ?? defaultClock;
-      const deadline: Deadline = { at: clock() + limits.prepareTimeoutMs, now: clock };
-      let decoded: Result<RgbaImage>;
-      try {
-        decoded = await decoder.decode(bytes, checked.value, { maxPixels: limits.maxDecodedPixels, timeoutMs: limits.decodeTimeoutMs, limits });
-      } catch {
-        return imageError('image_unreadable', 'The image could not be read.');
-      }
-      if (!decoded.ok) return decoded.error.reason ? decoded : imageError('image_unreadable', 'The image could not be read.');
-      const fits = checkSize(decoded.value.width, decoded.value.height, limits);
-      if (!fits.ok) return fits;
-      if (expired(deadline)) return imageError('image_timeout', 'Preparing the image took too long.');
-      const rgba = decoded.value;
       const passes = opts.preprocess?.passes ?? DEFAULT_PASSES;
       return ok({
         fingerprint,
         attempts: passes.map((pass) => async () => {
-          const pre = preprocessRota(rgba, { maxWorkingPixels: limits.maxDecodedPixels, ...pass.options, deadline });
+          const pre = await preparer.prepare({ bytes, mimeType: checked.value, preprocess: { maxWorkingPixels: limits.maxDecodedPixels, ...pass.options }, limits, ...(opts.signal ? { signal: opts.signal } : {}) });
           if (!pre.ok) return pre;
-          const doc = await recognise(engine, preprocessedImage(pre.value.image), true);
+          const doc = await recognise(engine, preprocessedImage(pre.value.image), true, opts.signal);
           if (!doc.ok) return doc;
           const image = pre.value.image;
+          const transforms = pre.value.transforms;
           let png: Uint8Array | null = null;
           return ok({
             doc: doc.value,
-            page: { width: image.width, height: image.height, png: () => (png ??= encodePng(image)), toSource: pre.value.toSource, report: pre.value.report, pass: `photo: ${pass.label}` },
+            kind: 'normalised' as const,
+            page: { width: image.width, height: image.height, png: () => (png ??= encodePng(image)), toSource: (p: { x: number; y: number }) => applySteps(transforms, p), report: pre.value.report, pass: `photo: ${pass.label}` },
           });
         }),
       });
@@ -183,10 +184,10 @@ async function prepareSource(input: RotaInput, opts: ExtractOptions): Promise<Re
     case 'ocr': {
       const doc = validateOcrDocument(input.document);
       if (!doc.ok) return doc;
-      return ok({ fingerprint: fingerprintOcr(doc.value), attempts: [async () => ok({ doc: doc.value, page: null })] });
+      return ok({ fingerprint: fingerprintOcr(doc.value), attempts: [async () => ok({ doc: doc.value, page: null, kind: 'source' as const })] });
     }
     default:
-      return err('invalid', 'Unsupported rota input.');
+      return ocrError('unsupported_type', 'Unsupported rota input.');
   }
 }
 
@@ -204,6 +205,8 @@ export const DEFAULT_PASSES: PreprocessPass[] = [{ label: 'grey', options: { out
  */
 export const BINARY_PASS: PreprocessPass = { label: 'binary, larger text', options: { output: 'binary', targetTextHeight: 40 } };
 
+const pageSize = (n: number) => Math.min(50_000, Math.max(1, Math.ceil(n)));
+
 function addWarning(list: RotaWarning[], w: RotaWarning) {
   const message = w.message.length > 300 ? `${w.message.slice(0, 299)}…` : w.message;
   if (list.length < MAX_WARNINGS && !list.some((x) => x.code === w.code && x.message === message)) list.push({ code: w.code, message });
@@ -220,7 +223,11 @@ export function codeSnapshot(template: RotaTemplate, shifts: DraftShift[]): NonN
   return [...template.codes]
     .sort((a, b) => rank(a) - rank(b))
     .slice(0, 50)
-    .map((c) => ({ code: c.code.trim(), label: c.label.trim().slice(0, 40), kind: c.kind }));
+    .map((c) => {
+      // v0.3: with the code's aliases (the owner's own data, validated with the template).
+      const aliases = (c.aliases ?? []).map((a) => a.trim()).filter(Boolean);
+      return { code: c.code.trim(), label: c.label.trim().slice(0, 40), kind: c.kind, ...(aliases.length ? { aliases } : {}) };
+    });
 }
 
 export interface ExtractDetails {
@@ -253,12 +260,14 @@ export async function extractDetailed(input: RotaInput, template: RotaTemplate, 
   let lastError: Result<never> | null = null;
   const passes: ExtractDetails['passes'] = [];
   for (const attempt of source.value.attempts) {
+    if (opts.signal?.aborted) return cancelled();
     const read = await attempt();
+    if (!read.ok && read.error.reason === 'cancelled') return read;
     if (!read.ok) {
       lastError = read;
       continue;
     }
-    const built = buildBatch(read.value.doc, source.value.fingerprint, template, ctx, opts, batchId);
+    const built = buildBatch(read.value.doc, read.value.kind, source.value.fingerprint, template, ctx, opts, batchId);
     if (!built.ok) {
       lastError = built;
       continue;
@@ -274,7 +283,7 @@ export async function extractDetailed(input: RotaInput, template: RotaTemplate, 
   return ok(best);
 }
 
-function buildBatch(doc: OcrDocument, fingerprint: string, template: RotaTemplate, ctx: ExtractContext, opts: ExtractOptions, batchId: string): Result<{ batch: DraftBatch; legend: LegendEntry[] }> {
+function buildBatch(doc: OcrDocument, pageKind: PageKind, fingerprint: string, template: RotaTemplate, ctx: ExtractContext, opts: ExtractOptions, batchId: string): Result<{ batch: DraftBatch; legend: LegendEntry[] }> {
   const thresholds = opts.thresholds ?? DEFAULT_THRESHOLDS;
   const warnings: RotaWarning[] = [];
   const today = localDateOf(ctx.now, template.zone);
@@ -343,6 +352,7 @@ function buildBatch(doc: OcrDocument, fingerprint: string, template: RotaTemplat
         const date: FieldEvidence<LocalDate> = { value: col.date, confidence: col.date ? Math.round(col.confidence * 1000) / 1000 : 0 };
         if (col.evidence) date.evidence = col.evidence;
         if (col.note) date.note = col.note;
+        if (col.date) date.source = col.source ?? 'printed';
         if (r.kind === 'unknown' && !r.suspicious) {
           if (r.unknownCode) unknownCodes.add(r.unknownCode);
           else unknownUnquoted++;
@@ -406,6 +416,7 @@ function buildBatch(doc: OcrDocument, fingerprint: string, template: RotaTemplat
         confidence: Math.round(first.score * Math.min(...first.row.labelWords.map((w) => w.conf)) * 1000) / 1000,
         evidence: { bbox: evidenceBox(first.row.labelWords), text: evidenceText(first.row.label) },
         note: HOW_NOTE[first.how],
+        source: 'printed',
       }
     : { value: null, confidence: 0, note: 'Your row was not found.' };
 
@@ -420,6 +431,8 @@ function buildBatch(doc: OcrDocument, fingerprint: string, template: RotaTemplat
     dateRange: sorted.length ? { start: sorted[0]!, end: sorted[sorted.length - 1]! } : null,
     zone: template.zone,
     codes: codeSnapshot(template, shifts),
+    // v0.3: the image every evidence box refers to (word boxes are in the read document's pixels).
+    page: { width: pageSize(doc.width), height: pageSize(doc.height), kind: pageKind },
     coveredDates: sorted,
     shifts,
     warnings,

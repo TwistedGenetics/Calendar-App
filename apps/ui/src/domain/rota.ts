@@ -106,6 +106,16 @@ export function minutesOf(time: string | null): number | null {
   return m ? Number(m[1]) * 60 + Number(m[2]) : null;
 }
 
+/**
+ * v0.3 FieldEvidence.source (ui-006): where a value came from, so the UI never parses `note`.
+ * Batches made before rota-import adopted v0.3 carry no `source`; only for those is the
+ * provenance note still read. Remove the fallback once every producer sets `source`.
+ */
+export function fromTemplate(f: FieldEvidence<unknown>): boolean {
+  if (f.source !== undefined) return f.source === 'template';
+  return /From your template/i.test(f.note ?? '');
+}
+
 function toField<T, U>(f: FieldEvidence<T>, map: (v: T) => U | null): Field<U | null> {
   const value = f.value === null ? null : map(f.value);
   const confidence: Confidence = value === null || f.confidence < LOW_CONFIDENCE ? 'low' : f.confidence < HIGH_CONFIDENCE ? 'medium' : 'high';
@@ -164,7 +174,7 @@ export function reviewRows(batch: DraftBatch, proposal: ImportProposal, existing
     if (row.breakMinutes.value !== null && row.breakMinutes.confidence !== 'low') row.breakMinutes = { value: row.breakMinutes.value, confidence: 'high' };
     // Times taken from the template are only as uncertain as the code: the code row carries it.
     for (const k of ['start', 'end'] as const) {
-      if (/From your template/i.test(s[k].note ?? '') && row[k].value !== null && row[k].confidence === 'medium') row[k] = { value: row[k].value, confidence: 'high' };
+      if (fromTemplate(s[k]) && row[k].value !== null && row[k].confidence === 'medium') row[k] = { value: row[k].value, confidence: 'high' };
     }
     if (row.code.confidence === 'medium' && !row.code.note) row.code = { ...row.code, note: `Hard to read (${row.code.percent}% confidence). Check the code against the rota.` };
     let status: RowStatus;

@@ -242,7 +242,7 @@ const HEADERLESS_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a,
 
 test('images: rejected without an engine, validated by magic bytes, and fed through an injected engine', async () => {
   const noEngine = await adapter().extract({ kind: 'image', name: 'r.png', mimeType: 'image/png', bytes: PNG }, SAM_TEMPLATE, SAM_CTX);
-  assert.ok(!noEngine.ok && noEngine.error.code === 'invalid' && /not available/.test(noEngine.error.message));
+  assert.ok(!noEngine.ok && noEngine.error.reason === 'engine_unavailable' && /not available/.test(noEngine.error.message));
 
   let calls = 0;
   const engine: OcrEngine = {
@@ -254,13 +254,13 @@ test('images: rejected without an engine, validated by magic bytes, and fed thro
   };
   const a = adapter({ ocrEngine: engine });
   const mismatch = await a.extract({ kind: 'image', name: 'r.jpg', mimeType: 'image/jpeg', bytes: PNG }, SAM_TEMPLATE, SAM_CTX);
-  assert.ok(!mismatch.ok && /does not match/.test(mismatch.error.message));
+  assert.ok(!mismatch.ok && mismatch.error.code === 'invalid' && mismatch.error.reason === 'unsupported_type' && /does not match/.test(mismatch.error.message));
   const empty = await a.extract({ kind: 'image', name: 'r.png', mimeType: 'image/png', bytes: new Uint8Array() }, SAM_TEMPLATE, SAM_CTX);
-  assert.ok(!empty.ok);
+  assert.ok(!empty.ok && empty.error.reason === 'unreadable_image');
   const gif = await a.extract({ kind: 'image', name: 'r.gif', mimeType: 'image/gif', bytes: new TextEncoder().encode('GIF89a....') }, SAM_TEMPLATE, SAM_CTX);
-  assert.ok(!gif.ok);
+  assert.ok(!gif.ok && gif.error.reason === 'unsupported_type');
   const headerless = await a.extract({ kind: 'image', name: 'r.png', mimeType: 'image/png', bytes: HEADERLESS_PNG }, SAM_TEMPLATE, SAM_CTX);
-  assert.ok(!headerless.ok && headerless.error.reason === 'image_unreadable', 'a PNG whose size cannot be read never reaches the engine');
+  assert.ok(!headerless.ok && headerless.error.reason === 'unreadable_image', 'a PNG whose size cannot be read never reaches the engine');
   assert.equal(calls, 0, 'invalid files never reach the engine');
 
   const r = await a.extract({ kind: 'image', name: 'r.png', mimeType: 'image/png', bytes: PNG }, SAM_TEMPLATE, SAM_CTX);
@@ -271,7 +271,7 @@ test('images: rejected without an engine, validated by magic bytes, and fed thro
 
   const throwing = adapter({ ocrEngine: { name: 'boom', recognize: async () => { throw new Error('secret rota text'); } } });
   const t = await throwing.extract({ kind: 'image', name: 'r.png', mimeType: 'image/png', bytes: PNG }, SAM_TEMPLATE, SAM_CTX);
-  assert.ok(!t.ok && t.error.code === 'unknown' && !t.error.message.includes('secret'));
+  assert.ok(!t.ok && t.error.code === 'unknown' && t.error.reason === 'engine_failed' && !t.error.message.includes('secret'));
   const garbage = adapter({ ocrEngine: { name: 'junk', recognize: async () => ({ ok: true, value: { width: 0 } as unknown as OcrDocument }) } });
   const g = await garbage.extract({ kind: 'image', name: 'r.png', mimeType: 'image/png', bytes: PNG }, SAM_TEMPLATE, SAM_CTX);
   assert.ok(!g.ok);

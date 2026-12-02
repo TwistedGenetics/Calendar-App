@@ -14,6 +14,8 @@ export interface RateLimits {
   /** Failed sign-ins per e-mail address (counts failures only). */
   signInFailuresPerAccount: Limit;
   signUpPerIp: Limit;
+  /** ADR-020: token refreshes per client address. */
+  refreshPerIp: Limit;
   /** Invite accept/create/revoke attempts. */
   invitePerIp: Limit;
   invitePerAccount: Limit;
@@ -28,6 +30,7 @@ export const DEFAULT_RATE_LIMITS: RateLimits = {
   signInPerIp: { max: 20, windowMs: 15 * MINUTE },
   signInFailuresPerAccount: { max: 5, windowMs: 15 * MINUTE },
   signUpPerIp: { max: 5, windowMs: 60 * MINUTE },
+  refreshPerIp: { max: 120, windowMs: 15 * MINUTE },
   invitePerIp: { max: 10, windowMs: 15 * MINUTE },
   invitePerAccount: { max: 10, windowMs: 15 * MINUTE },
   streamsPerUser: 4,

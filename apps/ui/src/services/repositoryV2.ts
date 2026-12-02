@@ -8,9 +8,12 @@
 //                       restore (same event ID, revision + 1). Exact undo either way.
 //   * updateCalendar -> native when present; otherwise a typed error with
 //                       reason 'unsupported' (nothing is changed).
-//   * offline rule 2 -> applyBatch, restoreEvent, updateCalendar, resolveConflict and
-//                       pullChanges return `offline` while the device is offline
-//                       (the v0.1 client would queue a batch).
+//   * offline rule 2 -> applyBatch, updateCalendar, resolveConflict and pullChanges
+//                       return `offline` while the device is offline (the v0.1 client
+//                       would queue a batch). v0.3 (sync-004): an offline restoreEvent
+//                       goes to a client that restores natively, which applies it
+//                       optimistically (every field), queues it and returns the event;
+//                       only the v0.1 tombstone-update fallback still refuses offline.
 //   * SyncState      -> `rejected` from getRejectedOperations() and `authProblem` from
 //                       the last authentication failure, when the client has no v0.2 state.
 import { err } from '@synclife/contracts';
@@ -103,8 +106,8 @@ export function upgradeRepository(inner: RepositoryAdapter & ClientExtras, optio
     resolveConflict: (id, r) => (isOffline() ? Promise.resolve(offline('Resolving a conflict')) : inner.resolveConflict(id, r)),
 
     async restoreEvent(id, meta) {
-      if (isOffline()) return offline('Restoring');
       if (inner.restoreEvent) return inner.restoreEvent(id, meta);
+      if (isOffline()) return offline('Restoring');
       const day = 86_400_000;
       const window = { start: new Date(now().getTime() - WIDE_DAYS * day).toISOString().replace(/\.\d{3}Z$/, 'Z'), end: new Date(now().getTime() + WIDE_DAYS * day).toISOString().replace(/\.\d{3}Z$/, 'Z') };
       const listed = await inner.listEvents({ window, includeDeleted: true });

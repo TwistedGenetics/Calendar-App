@@ -134,3 +134,37 @@ test('typed errors have plain, accessible wording', () => {
     'Sam changed this since you opened it. Choose which version to keep.',
   );
 });
+
+// ---------------------------------------------------------------- leave on a work calendar (ISS-049, ISS-060)
+import { draftFromEditor as draftLeave, isAllDayLeave, patchFromEditor as patchLeave, type EditorValues as LeaveValues } from '../../src/model/mapping';
+import { demoHouseholdIndex as leaveIndex } from '../../src/model/household';
+import { engine as leaveEngine } from '../../src/services/engine';
+
+test('leave: the editor writes kind leave on a work calendar; leaveCoversWork only for all-day leave the owner confirmed', () => {
+  const index = leaveIndex();
+  const v = (over: Partial<LeaveValues>): LeaveValues => ({ calendarId: 'jamie-work', title: 'AL', allDay: false, date: '2026-12-16', start: '13:00', end: '17:00', location: '', notes: '', ...over });
+  const d = (over: Partial<LeaveValues>) => {
+    const r = draftLeave(v(over), index, '00000000-0000-4000-a000-00000000aa01', 'Europe/London', leaveEngine);
+    assert.ok(r.ok);
+    return r.value as unknown as Record<string, unknown>;
+  };
+  assert.equal(d({}).kind, 'work', 'work by default');
+  assert.deepEqual([d({ kind: 'leave' }).kind, d({ kind: 'leave' }).timing, d({ kind: 'leave', leaveCoversWork: true }).leaveCoversWork], ['leave', 'timed', undefined], 'timed leave: no leaveCoversWork');
+  assert.equal(d({ kind: 'leave', allDay: true }).leaveCoversWork, undefined, 'never assumed');
+  assert.equal(d({ kind: 'leave', allDay: true, leaveCoversWork: true }).leaveCoversWork, true);
+  assert.equal(d({ calendarId: 'family', kind: 'leave', allDay: true, leaveCoversWork: true }).kind, 'social', 'family events are social');
+  assert.equal(d({ calendarId: 'family', kind: 'leave', allDay: true, leaveCoversWork: true }).leaveCoversWork, undefined);
+  assert.equal(isAllDayLeave({ calendarId: 'jamie-work', kind: 'leave', allDay: true }), true);
+
+  const existing = { ...(d({ kind: 'leave', allDay: true, leaveCoversWork: true }) as object), householdId: index.householdId, revision: 1, createdBy: index.actingUserId, updatedBy: index.actingUserId, createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:00:00Z' } as never;
+  const p = (over: Partial<LeaveValues>) => {
+    const r = patchLeave(existing, v({ kind: 'leave', allDay: true, leaveCoversWork: true, ...over }), 'Europe/London', leaveEngine);
+    assert.ok(r.ok);
+    return r.value as unknown as Record<string, unknown>;
+  };
+  assert.deepEqual(p({}), {}, 'nothing changed');
+  assert.deepEqual(p({ leaveCoversWork: false }), { leaveCoversWork: null }, 'switching it off clears it');
+  assert.equal(p({ kind: 'work' }).kind, 'work');
+  assert.equal(p({ kind: 'work' }).leaveCoversWork, null, 'no longer leave: cleared');
+  assert.equal(p({ allDay: false }).leaveCoversWork, null, 'no longer all day: cleared');
+});

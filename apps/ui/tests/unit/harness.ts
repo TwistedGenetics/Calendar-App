@@ -19,6 +19,12 @@ export async function createHarness(
     /** Builds "Household server" connections (the demo is built by the harness). */
     server?: (config: ConnectionConfig) => Result<AppConnection>;
     imageDecoder?: ControllerDeps['imageDecoder'];
+    imagePreparer?: ControllerDeps['imagePreparer'];
+    /** A clock the test can move (defaults to the fixed `now`). */
+    clock?: () => Date;
+    platform?: ControllerDeps['platform'];
+    /** Start with this connection (default: the demo). */
+    startWith?: ConnectionConfig;
   } = {},
 ) {
   const now = options.now ?? NOW;
@@ -33,10 +39,12 @@ export async function createHarness(
   const controller = createController({
     dispatch,
     getState: () => state,
-    now: () => now,
+    now: options.clock ?? (() => now),
     newId: sequentialUuids('c000'),
     zone: () => 'Europe/London',
     ...(options.imageDecoder !== undefined ? { imageDecoder: options.imageDecoder } : {}),
+    ...(options.imagePreparer !== undefined ? { imagePreparer: options.imagePreparer } : {}),
+    ...(options.platform ? { platform: options.platform } : {}),
     createConnection:
       options.createConnection ??
       ((config) => {
@@ -48,7 +56,7 @@ export async function createHarness(
         return ok(demo);
       }),
   });
-  await controller.start({ mode: 'demo' }, options.user ?? 'jamie');
+  await controller.start(options.startWith ?? { mode: 'demo' }, options.user ?? 'jamie');
   return {
     get state() {
       return state;

@@ -9,7 +9,8 @@
 // one, photos are refused with an explanation and the sample rota still runs the
 // real pipeline from a synthetic OCR document.
 import type { PlatformServices, RotaTemplate, UserId } from '@synclife/contracts';
-import { createCanvasImageDecoder, createRotaAdapter, sha256Hex, type ImageDecoder, type OcrEngine, type RotaImportAdapter } from '@synclife/rota-import';
+import { browserOcrEnvironment, parseOcrMeta } from '@synclife/platform';
+import { createBrowserImagePreparer, createCanvasImageDecoder, createRotaAdapter, isLocalScriptUrl, sha256Hex, type ImageDecoder, type ImagePreparer, type OcrEngine, type RotaImportAdapter } from '@synclife/rota-import';
 import { SHIFT_TEMPLATE } from '../data/demo';
 import { minutesToTime } from '../domain/zoned';
 
@@ -43,6 +44,34 @@ export function createUiRotaAdapter(platform?: PlatformServices, imageDecoder: I
  */
 export function platformImageDecoder(): ImageDecoder | null {
   return typeof (globalThis as { createImageBitmap?: unknown }).createImageBitmap === 'function' ? createCanvasImageDecoder() : null;
+}
+
+/** Page schemes where the shells serve the OCR folder from the app's own origin (as @synclife/platform). */
+const SCHEMES_WITH_OCR = new Set(['https:', 'http:', 'app:', 'capacitor:']);
+
+/**
+ * Photo preparation (decode, straighten, clean) in a worker, off the page's thread (ISS-050):
+ * where the shell ships the OCR folder (the PWA and desktop builds, <meta name="synclife-ocr">),
+ * a second instance of the same rota-ocr-worker.js prepares each photo, and an aborted read
+ * terminates it at once. Nothing starts until the first photo. Null elsewhere (no folder, no
+ * workers, Node tests): photos are then prepared on the page in short steps with
+ * platformImageDecoder(), as before. The worker preparer itself also falls back to the page
+ * when its script cannot load.
+ */
+export function platformImagePreparer(globalObject: object = globalThis): ImagePreparer | null {
+  const env = browserOcrEnvironment(globalObject);
+  if (!env || !env.capable) return null;
+  const config = parseOcrMeta(env.readMeta());
+  if (!config) return null;
+  let folder: URL;
+  try {
+    const page = new URL(env.pageUrl);
+    folder = new URL(config.path, env.baseUrl);
+    if (!SCHEMES_WITH_OCR.has(page.protocol) || !isLocalScriptUrl(folder.href, page.href)) return null;
+  } catch {
+    return null;
+  }
+  return createBrowserImagePreparer({ assetBase: folder.href, createWorker: env.createWorker });
 }
 
 /** Stable UUID-shaped template ID per user (the template belongs to the user, not the device). */

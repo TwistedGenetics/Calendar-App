@@ -29,19 +29,19 @@ import type {
 } from '@synclife/contracts';
 import { randomUuid } from '../domain/ids';
 import { markerOperations, type ImportCounts, type MarkerPlan } from '../domain/rota';
-import type { ImageDecoder, RotaImportAdapter } from '@synclife/rota-import';
-import { createUiRotaAdapter, platformImageDecoder } from '../services/rota';
+import type { ImageDecoder, ImagePreparer, RotaImportAdapter } from '@synclife/rota-import';
+import { createUiRotaAdapter, platformImageDecoder, platformImagePreparer } from '../services/rota';
 import { createRotaReader, type RotaReader } from '../services/rotaReader';
 import type { CalendarId, UserId } from '../domain/types';
 import { deviceZone, toInstant } from '../domain/zoned';
 import { describeError, type ErrorContext } from '../model/errors';
-import { undoConflicts, undoConflictText, undoDifferences, undoDifferenceText, undoWaitingText } from '../model/importUndo';
+import { importUndoExpired, importUndoExpiredText, restoreExpiredText, undoConflicts, undoConflictText, undoDifferences, undoDifferenceText, undoExpiredText, undoWaitingText } from '../model/importUndo';
 import { copyAsDraft, draftFromEditor, patchFromEditor, type EditorValues } from '../model/mapping';
 import { engine } from '../services/engine';
-import { accountStatus, connectionProblemText, parseServerUrl, type AppConnection, type ConnectionConfig } from '../services/connection';
+import { accountFromSession, accountStatus, offersPersistentSignIn, connectionProblemText, parseServerUrl, type AppConnection, type ConnectionConfig } from '../services/connection';
 import { createDemoConnection } from '../services/demoConnection';
 import { createServerConnection } from '../services/remoteConnection';
-import type { UiRepository } from '../services/repositoryV2';
+import { reasonOf, type UiRepository } from '../services/repositoryV2';
 import type { Action, ImportBatch, State, UndoAction } from './store';
 
 export type SaveOutcome =
@@ -94,8 +94,9 @@ export interface Commands {
   useConnection(config: ConnectionConfig): Promise<FormOutcome>;
   /** Backs out of "Connect to": forgets the pending connection; the current one was never touched. */
   cancelConnection(): void;
-  signIn(email: string, password: string): Promise<FormOutcome>;
-  signUp(displayName: string, email: string, password: string): Promise<FormOutcome>;
+  /** `persist`: "Stay signed in" (ADR-020), honoured only where offersPersistentSignIn() is true. */
+  signIn(email: string, password: string, persist?: boolean): Promise<FormOutcome>;
+  signUp(displayName: string, email: string, password: string, persist?: boolean): Promise<FormOutcome>;
   signOut(): Promise<void>;
   createHousehold(name: string, workCalendarName: string): Promise<FormOutcome>;
   createInvite(): Promise<FormOutcome>;
@@ -115,8 +116,10 @@ export interface ControllerDeps {
   platform?: PlatformServices;
   /** Builds the connection for a configuration (tests inject a deterministic demo). */
   createConnection?: (config: ConnectionConfig) => Result<AppConnection>;
-  /** Decodes photos for preprocessing; default: the platform's (none in Node). */
+  /** Decodes photos for preprocessing on the page (the fallback); default: the platform's (none in Node). */
   imageDecoder?: ImageDecoder | null;
+  /** Prepares photos off the page's thread (ISS-050); default: the shell's OCR worker when it ships one. */
+  imagePreparer?: ImagePreparer | null;
 }
 
 export interface Controller {
@@ -174,6 +177,11 @@ const ACCOUNT_MESSAGES: Record<string, string> = {
   household_not_pending: 'That household isn’t accepting a partner any more.',
   unsupported: 'Connecting to a household server isn’t available in this version yet. Use the demo for now.',
   rate_limited: 'Too many attempts. Wait a minute and try again.',
+  // v0.3 KnownErrorReason (ADR-019, ADR-020)
+  server_busy: 'The server is busy. Wait a minute and try again.',
+  https_required: 'This server only accepts secure connections. Use its address starting with https://.',
+  session_expired: 'You’ve been signed out. Sign in again; changes waiting on this device are kept.',
+  device_key_mismatch: 'This device’s sign-in no longer matches the server. Sign in again; changes waiting on this device are kept.',
 };
 
 function formError(error: ContractError, fieldMap: Record<string, string> = {}): FormOutcome {
@@ -226,7 +234,8 @@ export function createController(deps: ControllerDeps): Controller {
   let unsubs: Unsubscribe[] = [];
   const imageDecoder = deps.imageDecoder === undefined ? platformImageDecoder() : deps.imageDecoder;
   const { adapter: rota, engine: ocrEngine } = createUiRotaAdapter(deps.platform, imageDecoder);
-  const reader = createRotaReader(ocrEngine, rota, { imageDecoder });
+  const imagePreparer = deps.imagePreparer === undefined ? platformImagePreparer() : deps.imagePreparer;
+  const reader = createRotaReader(ocrEngine, rota, { imageDecoder, imagePreparer });
   let generation = 0;
 
   const detach = () => {
@@ -254,9 +263,25 @@ export function createController(deps: ControllerDeps): Controller {
 
   const explain = (error: ContractError, context: ErrorContext): string => describeError(error, context, getState().household, problemText(conn, error));
 
+  /** The server could not be asked (device offline or server unreachable), as opposed to an answer. */
+  const cannotReach = (c: AppConnection, error: ContractError): boolean => {
+    const problem = c.diagnose?.(error) ?? null;
+    return error.code === 'offline' || problem === 'device-offline' || problem === 'unreachable';
+  };
+
+  /**
+   * The signed-in account. When the server can't be reached at start-up, this device's cached
+   * household (its saved session) is used instead of showing sign-in (ISS-055); the existing
+   * offline status shows, and queued changes sync when the server is back.
+   */
   async function readAccount(): Promise<AccountInfo | null> {
     const r = await conn.auth.currentAccount();
     if (!r.ok) {
+      if (conn.mode === 'server' && cannotReach(conn, r.error)) {
+        const opened = await conn.openRepository();
+        const session = opened.ok ? await opened.value.getSession() : null;
+        if (session?.ok) return accountFromSession(session.value);
+      }
       const text = problemText(conn, r.error);
       if (text && conn.diagnose?.(r.error) !== 'device-offline') dispatch({ type: 'toast', message: `Couldn’t check your account. ${text}`, tone: 'error' });
       else if (!text && r.error.code !== 'offline') dispatch({ type: 'toast', message: `Couldn’t check your account. ${messageOf(r.error)}`, tone: 'error' });
@@ -266,15 +291,24 @@ export function createController(deps: ControllerDeps): Controller {
   }
 
   /** Household server mode: why sync is offline, for the status badge (null in the demo and when online). */
-  const syncProblem = (status: string) => (status === 'offline' && conn.diagnose ? conn.diagnose({ code: 'offline', message: '' }) : null);
+  // The sync state carries no transport reason; the transport's own rule applies: offline while the
+  // device has a network means the server could not be reached (sync-005 proposes the reason in SyncState).
+  const syncProblem = (status: string) =>
+    status === 'offline' && conn.diagnose ? conn.diagnose({ reason: (globalThis as { navigator?: { onLine?: boolean } }).navigator?.onLine === false ? 'device_offline' : 'network' }) : null;
 
   async function connect(): Promise<void> {
     detach();
     current = null;
     const gen = ++generation;
+    const before = getState();
     const account = await readAccount();
     if (gen !== generation) return;
     const status = accountStatus(account);
+    // The session ended under this account (expired or revoked; not a sign-out): say so on
+    // sign-in. The sync client keeps this account's queued changes for its next sign-in.
+    if (!account && before.account.info && before.account.status !== 'signed-out') {
+      dispatch({ type: 'sessionEnded', ended: { name: before.account.info.displayName, pending: before.sync.pendingOperations } });
+    }
     dispatch({ type: 'account', status, info: account, demoHousehold: !!conn.demo?.isDemoHousehold(account?.householdId) });
     if (status !== 'ready') {
       dispatch({ type: 'signedOutData' });
@@ -322,6 +356,12 @@ export function createController(deps: ControllerDeps): Controller {
       } else dispatch({ type: 'toast', message: messageOf(r.error), tone: 'error' });
     }
     publishConnection(conn.mode === 'server' ? config : { mode: 'demo' });
+    // ADR-020: a session this device was asked to keep is resumed (renewed) first. A server that
+    // can't be reached leaves it in place; the cached household then opens (readAccount).
+    if (conn.auth.resumeSession) {
+      const resumed = await conn.auth.resumeSession().catch(() => null);
+      if (resumed && !resumed.ok && !cannotReach(conn, resumed.error)) dispatch({ type: 'toast', message: `Couldn’t resume your sign-in. ${messageOf(resumed.error)}`, tone: 'error' });
+    }
     if (conn.demo) {
       const member = conn.demo.members[demoUser === 'sam' ? 1 : 0];
       if (member) await conn.demo.signInAsMember(member.userId);
@@ -440,16 +480,30 @@ export function createController(deps: ControllerDeps): Controller {
     dispatch({ type: 'toast', message: `Deleted “${existing.title}”`, undo: { kind: 'restore', events: [r.value] } });
   }
 
+  /**
+   * sync-005: a restore refused as `not_deleted` means the event is already back (restored
+   * elsewhere); `current` is the live event. That is the outcome asked for: success, no error.
+   */
+  const alreadyRestored = (r: Result<CalendarEvent>): Result<CalendarEvent> =>
+    !r.ok && r.error.code === 'conflict' && reasonOf(r.error) === 'not_deleted' && r.error.current ? ok(r.error.current as CalendarEvent) : r;
+
   async function undo(action: UndoAction): Promise<void> {
     if (action.kind === 'undoImport') return undoImport(action.id);
     const repo = requireRepo();
     if (!repo) return;
     dispatch({ type: 'dismissToast' });
     for (const tombstone of action.events) {
-      const r = await repo.restoreEvent(tombstone.id, { operationId: newId(), expectedRevision: tombstone.revision });
-      if (!r.ok) return toastError(r.error, 'restore');
+      const r = alreadyRestored(await repo.restoreEvent(tombstone.id, { operationId: newId(), expectedRevision: tombstone.revision }));
+      if (!r.ok) {
+        // ADR-021: after the retention period a deleted entry is purged on the server.
+        if (reasonOf(r.error) === 'restore_expired') return dispatch({ type: 'toast', message: restoreExpiredText(tombstone.title, getState().retentionDays), tone: 'error' });
+        return toastError(r.error, 'restore');
+      }
       dispatch({ type: 'writeResult', events: [r.value] });
-      dispatch({ type: 'toast', message: `Restored “${r.value.title}”` });
+      // v0.3 rule 2 (sync-004): offline, the restore is applied here and queued; it shows as waiting to sync.
+      const queued = repo.getSyncState().status === 'offline';
+      dispatch({ type: 'syncState', sync: repo.getSyncState() });
+      dispatch({ type: 'toast', message: queued ? `Restored “${r.value.title}” on this device. It syncs when you’re back online.` : `Restored “${r.value.title}”` });
     }
   }
 
@@ -554,12 +608,17 @@ export function createController(deps: ControllerDeps): Controller {
     const repo = requireRepo();
     const batch = getState().imports.find((b) => b.id === id);
     if (!repo || !batch || batch.undone || undoing.has(id)) return;
+    if (importUndoExpired(batch.at, now(), getState().retentionDays)) {
+      dispatch({ type: 'importUndoCleared', id });
+      return dispatch({ type: 'toast', message: importUndoExpiredText(getState().retentionDays), tone: 'error' });
+    }
     undoing.add(id);
     try {
       // One operation ID per undo, kept while it waits: a retry after a lost response can't apply it twice.
       const operationId = batch.undoOperationId ?? newId();
       dispatch({ type: 'dismissToast' });
-      const r = await rota.undo(batch.receipt, repo, { operationId });
+      // The retention check (ADR-021) runs on this controller's clock, not the device's.
+      const r = await rota.undo(batch.receipt, repo, { operationId, now: toInstant(now()) });
       if (r.ok) return finishUndo(batch, await freshRecords(repo));
       if (r.error.code === 'offline') {
         // Contract v0.2 rule 2: batches need a connection. The undo waits as pending (shown with the
@@ -578,7 +637,8 @@ export function createController(deps: ControllerDeps): Controller {
         return;
       }
       dispatch({ type: 'importUndoCleared', id });
-      toastError(r.error, 'undo');
+      if (reasonOf(r.error) === 'restore_expired') dispatch({ type: 'toast', message: undoExpiredText(getState().retentionDays), tone: 'error' });
+      else toastError(r.error, 'undo');
     } finally {
       undoing.delete(id);
     }
@@ -627,7 +687,7 @@ export function createController(deps: ControllerDeps): Controller {
     else if (choice === 'remote') r = ok(conflict.remote);
     else if (conflict.local.kind === 'delete') r = await repo.deleteEvent(conflict.eventId, { operationId: newId(), expectedRevision: conflict.remote.revision });
     // v0.3 (sync-004): "keep mine" for a restore conflict restores at the current revision.
-    else if (conflict.local.kind === 'restore') r = await repo.restoreEvent(conflict.eventId, { operationId: newId(), expectedRevision: conflict.remote.revision });
+    else if (conflict.local.kind === 'restore') r = alreadyRestored(await repo.restoreEvent(conflict.eventId, { operationId: newId(), expectedRevision: conflict.remote.revision }));
     else {
       const patch = conflict.local.kind === 'update' ? conflict.local.patch : (({ id: _i, calendarId: _c, ...rest }) => rest)(conflict.local.draft);
       r = await repo.updateEvent(conflict.eventId, patch as EventPatch, { operationId: newId(), expectedRevision: conflict.remote.revision });
@@ -747,7 +807,7 @@ export function createController(deps: ControllerDeps): Controller {
     dispatch({ type: 'pendingConnection', connection: null });
   }
 
-  /** The pending connection signed in: it replaces the active one (whose server session and queue stay in their own namespace). */
+  /** The pending connection signed in: it replaces the active one (whose server session and queue stay in that server's namespace in @synclife/sync). */
   async function commit(target: { conn: AppConnection; config: ConnectionConfig }): Promise<void> {
     if (candidate !== target) return;
     candidate = null;
@@ -812,12 +872,19 @@ export function createController(deps: ControllerDeps): Controller {
     return done;
   }
 
-  async function signIn(email: string, password: string): Promise<FormOutcome> {
-    return authenticate((c) => c.auth.signIn({ email, password }), { email: 'email', password: 'password' });
+  /** ADR-020: `persist` is sent only where the platform can keep it protected (offersPersistentSignIn). */
+  const persistFlag = (c: AppConnection, persist: boolean | undefined) => (persist && offersPersistentSignIn(deps.platform?.secureStorage?.protection, c) ? { persist: true } : {});
+
+  async function signIn(email: string, password: string, persist?: boolean): Promise<FormOutcome> {
+    const r = await authenticate((c) => c.auth.signIn({ email, password, ...persistFlag(c, persist) }), { email: 'email', password: 'password' });
+    if (r.ok) dispatch({ type: 'sessionEnded', ended: null });
+    return r;
   }
 
-  async function signUp(displayName: string, email: string, password: string): Promise<FormOutcome> {
-    return authenticate((c) => c.auth.signUp({ displayName, email, password }), { displayName: 'displayName', email: 'email', password: 'password' });
+  async function signUp(displayName: string, email: string, password: string, persist?: boolean): Promise<FormOutcome> {
+    const r = await authenticate((c) => c.auth.signUp({ displayName, email, password, ...persistFlag(c, persist) }), { displayName: 'displayName', email: 'email', password: 'password' });
+    if (r.ok) dispatch({ type: 'sessionEnded', ended: null });
+    return r;
   }
 
   async function signOut(): Promise<void> {
@@ -827,6 +894,7 @@ export function createController(deps: ControllerDeps): Controller {
     const r = await conn.auth.signOut();
     dispatch({ type: 'signedOutData' });
     dispatch({ type: 'account', status: 'signed-out', info: null, demoHousehold: false });
+    dispatch({ type: 'sessionEnded', ended: null });
     if (!r.ok) toastError(r.error, 'load');
     else dispatch({ type: 'toast', message: pending ? `Signed out. ${pending} unsynced change${pending === 1 ? ' was' : 's were'} removed from this device.` : 'Signed out. This device’s copy of your calendars was removed.' });
   }

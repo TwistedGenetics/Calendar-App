@@ -113,3 +113,35 @@ Unchanged:
 - C Sync: none.
 - D Rota import: none. If it ever writes partial-day leave, it should use timed `leave` on the work calendar.
 - E Platform: none.
+
+---
+
+## Status after sprint 4 (contract v0.3.0)
+
+Stream B landed the engine part of v0.3 in `packages/contracts/src/engine.ts`, under the sprint 4 ownership exception. The lead landed every other contracts file at integration `36010a1`.
+
+| Item | Status |
+| --- | --- |
+| §1 comment text (`RotaCoverage`, `restAfterNightMinutes`) | **Adopted** in `engine.ts`, extended with the `leaveCoversWork` rule. The `EventKind` comment lives in `model.ts`, which is lead-owned, and was not changed. Moving `WORK_KINDS`/`ABSENCE_KINDS` into contracts was not done (optional). |
+| §2 A `explainAbsences` / `AbsenceEffect` in `CalendarEngineV3` | **Adopted.** `AbsenceEffect` gains `allDay: boolean` for confirmed all-day leave (ISS-060). |
+| §2 B `eventTime` / `absenceEventId` on `event-starts`/`event-ends` | **Adopted, with one refinement:** the fields appear only when the boundary is not the occurrence's own start or end. Every other reason keeps the exact v0.2 shape, with no new keys, so existing outputs stay byte-identical. Three UI unit tests deep-compare reasons and keep passing. The UI rule is `reason.eventTime ?? <the occurrence's own time>`. |
+| engine-003 item 1 `CalendarEngineV3` | **Adopted.** The types were moved verbatim (checked against the engine sources). The engine imports them from contracts and re-exports them by name. |
+| engine-003 item 2 `EventSource.type: 'ics-import'` | The type was **adopted by the lead**. `importIcs` does not set `source` yet, because that needs a batch id and a file fingerprint from the caller (new optional `IcsImportOptions` fields; proposed for v0.4). |
+| engine-003 item 3 | Superseded (unchanged). |
+| engine-003 item 4 `X-SYNCLIFE-*` in INTERFACES.md | Lead (documentation). Add `X-SYNCLIFE-LEAVE-COVERS-WORK:TRUE\|FALSE`, written by export with extensions on and read by import, never inferred. |
+| engine-003 item 5 `DayAvailability.wake` required | Not in v0.3; still proposed (low priority). |
+| engine-003 item 6 predictions are not events | Lead (documentation). |
+| v0.3 item 12 `leaveCoversWork` (ISS-060) | **Engine implemented.** See the next section. |
+
+### ISS-060 semantics as implemented (approved by the lead; for ChatGPT)
+An all-day occurrence with kind `leave`, on a work calendar, with `leaveCoversWork: true`:
+- **What it replaces:** every `shift`/`work` occurrence **on the same calendar** whose local start date, in its own zone, is one of the leave's dates, in the leave's zone. That work is removed whole, with its travel and rest.
+- **Dates count only when confirmed:** each date needs the owner's coverage (date ≤ `knownUntil`). Unknown days stay unknown.
+- **A night shift belongs to its start date.** Leave on Tuesday leaves Monday's night shift, and its rest into Tuesday, busy. That is conservative: trimming by time overlap would free Tuesday morning after a night that was actually worked.
+- **Never applies:** flag absent or `false`; kinds other than `leave`; the family calendar; the partner's calendar; the owner's other work calendars; timed events (where the flag has no effect).
+- **How it travels:** `expandEvents` copies the flag to `Occurrence.leaveCoversWork` only when it is `true`. `validateEvent` accepts only booleans and ignores the flag where it has no meaning. ICS round trips keep it.
+
+### Questions for the reviewer
+1. Is "work recorded on the leave dates" (start-date rule) the intended reading of "overrides shifts", rather than trimming by time overlap?
+2. Should `importIcs` honour `X-SYNCLIFE-LEAVE-COVERS-WORK:TRUE` from a file? It is never inferred, and the import is previewed before saving; files from other apps never carry it.
+3. Sprint 3 items still open: rest after even a short remaining piece of a night shift, and the unknown-day rule for waking hours past midnight.

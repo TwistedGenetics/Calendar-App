@@ -3,7 +3,7 @@
 // server" talks to a self-hosted server through @synclife/sync's createRemoteConnection
 // (see remoteConnection.ts). The UI consumes only contract interfaces from here on:
 // AuthAdapter, PairingAdapter and RepositoryAdapterV2 (as UiRepository).
-import type { AccountInfo, AuthAdapter, ContractError, PairingAdapter, Result } from '@synclife/contracts';
+import type { AccountInfo, AuthAdapter, ContractError, PairingAdapter, Result, SecureStorage, Session } from '@synclife/contracts';
 import type { UiRepository } from './repositoryV2';
 
 export type ConnectionMode = 'demo' | 'server';
@@ -51,7 +51,7 @@ export interface AppConnection {
   openRepository(): Promise<Result<UiRepository>>;
   readonly demo?: DemoControls;
   /** Household servers: why `error` happened, when it was the connection rather than the server's answer. */
-  diagnose?(error: ContractError): ConnectionProblem | null;
+  diagnose?(error: Partial<Pick<ContractError, 'code' | 'reason' | 'status'>>): ConnectionProblem | null;
   close(): void;
 }
 
@@ -99,4 +99,21 @@ export function accountStatus(account: AccountInfo | null): AccountStatus {
   if (!account) return 'signed-out';
   if (!account.householdId) return 'needs-household';
   return account.partnerName ? 'ready' : 'waiting-for-partner';
+}
+
+/**
+ * ADR-020: "Stay signed in" is offered only where the platform keeps secrets protected
+ * (Keychain/Keystore/safeStorage, or a non-extractable WebCrypto key), never for memory-only
+ * storage (absent `protection` means memory), and only for a household server whose sign-in
+ * can resume a session. The demo lasts until the app closes, so it never offers it.
+ */
+export function offersPersistentSignIn(protection: SecureStorage['protection'], conn: Pick<AppConnection, 'mode' | 'auth'>): boolean {
+  return conn.mode === 'server' && protection !== undefined && protection !== 'memory' && typeof conn.auth.resumeSession === 'function';
+}
+
+/** The account as the cached session describes it (start-up without the server, ISS-055). */
+export function accountFromSession(session: Session): AccountInfo {
+  const me = session.members.find((m) => m.userId === session.userId);
+  const partner = session.members.find((m) => m.userId !== session.userId);
+  return { userId: session.userId, displayName: me?.displayName ?? '', initials: me?.initials ?? '', householdId: session.householdId, partnerName: partner?.displayName ?? null };
 }

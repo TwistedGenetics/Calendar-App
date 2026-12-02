@@ -54,13 +54,13 @@ test('the WebAssembly session refuses tampered engine or language files', async 
   const badWasm = wasm.slice();
   badWasm[1000] = badWasm[1000]! ^ 0xff;
   const r1 = await TesseractWasmSession.create({ factory: factory(), wasmBinary: badWasm, langData: lang });
-  assert.ok(!r1.ok && r1.error.code === 'invalid' && /do not match/.test(r1.error.message));
+  assert.ok(!r1.ok && r1.error.code === 'unknown' && r1.error.reason === 'engine_unavailable' && /do not match/.test(r1.error.message));
   const badLang = lang.slice();
   badLang[50] = badLang[50]! ^ 0xff;
   const r2 = await TesseractWasmSession.create({ factory: factory(), wasmBinary: wasm, langData: badLang });
-  assert.ok(!r2.ok && /language data does not match/.test(r2.error.message));
+  assert.ok(!r2.ok && r2.error.reason === 'engine_unavailable' && /language data does not match/.test(r2.error.message));
   const r3 = await TesseractWasmSession.create({ factory: factory(), wasmBinary: wasm, langData: lang, lang: '../etc' });
-  assert.ok(!r3.ok);
+  assert.ok(!r3.ok && r3.error.reason === 'engine_unavailable');
 });
 
 test('worker script URLs: only the app origin or local files, never a CDN', () => {

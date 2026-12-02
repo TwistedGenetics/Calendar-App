@@ -237,7 +237,7 @@ describe('hostile input', () => {
       errOf(await api(t.url, 'PATCH', `/v1/calendars/${encodeURIComponent("x' OR 1=1")}`, { token: tokens.jamie, body: { patch: { name: 'x' }, meta: rev(1) } }), 400);
       errOf(await api(t.url, 'POST', '/v1/events/query', { token: tokens.jamie, body: { query: { window: WINDOW, calendarIds: ["' OR 1=1 --"] } } }), 400);
       const tables = t.server.store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[];
-      assert.deepEqual(tables.map((r) => r.name), ['calendars', 'events', 'households', 'invites', 'members', 'operation_log', 'sessions', 'users']);
+      assert.deepEqual(tables.map((r) => r.name), ['calendars', 'events', 'households', 'invites', 'members', 'operation_log', 'purged_events', 'refresh_tokens', 'session_families', 'sessions', 'users']);
       assert.equal(t.server.core.inspect.eventCount(IDS.household), 11 + nasty.length);
       okValue(await api(t.url, 'GET', '/v1/account', { token: tokens.sam }));
     }));

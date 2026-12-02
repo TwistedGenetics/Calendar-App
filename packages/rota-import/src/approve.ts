@@ -9,6 +9,8 @@ import { CLEARABLE_EVENT_FIELDS, err, instantSchema, ok, parseEventDraft, uuidSc
 import type {
   ApprovalDecisions,
   BatchOperation,
+  Session,
+  Uuid,
   Calendar,
   CalendarEvent,
   EventDraft,
@@ -33,6 +35,35 @@ export const inverseBatchIdFor = (batchId: string) => uuidFromSeed(`${batchId}:u
 export const restoredEventIdFor = (batchId: string, eventId: string) => uuidFromSeed(`${batchId}:restore:${eventId}`);
 
 const CLEARABLE = new Set<string>(CLEARABLE_EVENT_FIELDS);
+
+/**
+ * The contract's decisions plus, proposed in rota-004, the leave the user explicitly confirmed
+ * replaces their work on those days. `leaveCoversWork` (v0.3 event field) is set only from this
+ * list: never inferred from a code, a label or the rota.
+ */
+export interface RotaApprovalDecisions extends ApprovalDecisions {
+  /** Draft IDs of all-day leave entries (additions, updates or duplicates) the user confirmed replace work. */
+  leaveCoversWork?: Uuid[];
+}
+
+/** ADR-021: deleted events stay restorable for this many days unless the session says otherwise. */
+export const DEFAULT_DELETED_EVENT_DAYS = 30;
+const DAY_MS = 86_400_000;
+
+/** The retention period that applies to a session (ADR-021: 7-365 days, default 30). */
+export function deletedEventDays(session: Pick<Session, 'retention'> | null | undefined): number {
+  const d = session?.retention?.deletedEventDays;
+  return typeof d === 'number' && Number.isInteger(d) && d >= 1 && d <= 3650 ? d : DEFAULT_DELETED_EVENT_DAYS;
+}
+
+/** When undo of this import stops being available (ADR-021), or null for an unreadable receipt. */
+export function undoAvailableUntil(receipt: Pick<ImportReceipt, 'approvedAt'>, session?: Pick<Session, 'retention'> | null): Instant | null {
+  const at = Date.parse(receipt?.approvedAt);
+  if (!Number.isFinite(at)) return null;
+  return new Date(at + deletedEventDays(session) * DAY_MS).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+const isAllDayLeave = (e: { kind: string; timing: string }) => e.kind === 'leave' && e.timing === 'all-day';
 const IMPORT_KINDS = ['shift', 'leave', 'rest'];
 
 type Loose = Record<string, unknown>;
@@ -73,7 +104,7 @@ export function inversePatch(existing: CalendarEvent, patch: EventPatch): EventP
 }
 
 /** Every field a client may set (EventPatch keys), in a stable order. */
-const CONTENT_KEYS = ['title', 'kind', 'zone', 'location', 'notes', 'breakMinutes', 'shiftCode', 'recurrence', 'recurrenceOf', 'source'] as const;
+const CONTENT_KEYS = ['title', 'kind', 'zone', 'location', 'notes', 'breakMinutes', 'shiftCode', 'recurrence', 'recurrenceOf', 'source', 'leaveCoversWork'] as const;
 
 /**
  * A patch that makes an event equal to `original` in every client field: title, kind, zone,
@@ -92,7 +123,7 @@ export function fullContentPatch(original: CalendarEvent): EventPatch {
   return out as EventPatch;
 }
 
-async function checkDestination(repo: RepositoryAdapter, calendarId: string, userId: UserId): Promise<Result<Calendar>> {
+async function checkDestination(repo: RepositoryAdapter, calendarId: string, userId: UserId): Promise<Result<{ calendar: Calendar; session: Session }>> {
   const session = await repo.getSession();
   if (!session.ok) return session;
   if (session.value.userId !== userId) return err('unauthorized', 'Only the signed-in person can approve or undo their own rota import.');
@@ -102,12 +133,12 @@ async function checkDestination(repo: RepositoryAdapter, calendarId: string, use
   if (!cal || cal.kind !== 'work' || cal.ownerId !== userId || cal.householdId !== session.value.householdId) {
     return err('unauthorized', 'Rota imports can only go into your own work calendar.');
   }
-  return ok(cal);
+  return ok({ calendar: cal, session: session.value });
 }
 
 const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
 
-function checkProposal(p: ImportProposal, d: ApprovalDecisions): Result<void> {
+function checkProposal(p: ImportProposal, d: RotaApprovalDecisions): Result<void> {
   const bad = (message: string) => err('invalid', message);
   if (!p || typeof p !== 'object' || !uuidSchema.safeParse(p.batchId).success || !uuidSchema.safeParse(p.calendarId).success) return bad('The import proposal is not valid.');
   if (![p.additions, p.updates, p.duplicates, p.possibleCancellations, p.unresolvedDraftIds].every(Array.isArray)) return bad('The import proposal is not valid.');
@@ -117,12 +148,16 @@ function checkProposal(p: ImportProposal, d: ApprovalDecisions): Result<void> {
     if (!parsed.ok || a.draft.calendarId !== p.calendarId || a.draft.id !== eventIdFor(p.batchId, a.draftId)) return bad('The import proposal is not valid.');
     if (!IMPORT_KINDS.includes(a.draft.kind) || (a.draft.kind === 'shift') !== (a.draft.timing === 'timed')) return bad('The import proposal is not valid.');
     if (a.draft.source?.type !== 'rota-import' || a.draft.source.importBatchId !== p.batchId) return bad('The import proposal is not valid.');
+    // Never inferred: only the user's decision (below) may set it.
+    if ('leaveCoversWork' in a.draft) return bad('The import proposal is not valid.');
   }
   for (const u of p.updates) {
     const parsed = parseEventDraft(u.proposed.draft);
     if (!parsed.ok || u.existing.calendarId !== p.calendarId || u.proposed.draft.calendarId !== p.calendarId || u.proposed.draft.id !== u.existing.id) return bad('The import proposal is not valid.');
     if (!IMPORT_KINDS.includes(u.proposed.draft.kind) || (u.proposed.draft.kind === 'shift') !== (u.proposed.draft.timing === 'timed') || u.existing.deletedAt) return bad('The import proposal is not valid.');
+    if ('leaveCoversWork' in u.proposed.draft) return bad('The import proposal is not valid.');
   }
+  for (const x of p.duplicates) if (!x || !x.existing || x.existing.calendarId !== p.calendarId || x.existing.deletedAt) return bad('The import proposal is not valid.');
   for (const c of p.possibleCancellations) if (c.existing.calendarId !== p.calendarId || c.existing.deletedAt) return bad('The import proposal is not valid.');
   const draftIds = new Set([...p.additions.map((a) => a.draftId), ...p.updates.map((u) => u.proposed.draftId), ...p.duplicates.map((x) => x.draftId), ...p.unresolvedDraftIds]);
   if (d.excluded.some((id) => !draftIds.has(id))) return bad('An excluded entry is not part of this import.');
@@ -130,12 +165,21 @@ function checkProposal(p: ImportProposal, d: ApprovalDecisions): Result<void> {
   if (d.removeCancelled.some((id) => !cancellable.has(id))) return bad('Only shifts listed as possible cancellations can be removed.');
   const open = p.unresolvedDraftIds.filter((id) => !d.excluded.includes(id));
   if (open.length) return bad(`${open.length} entr${open.length > 1 ? 'ies need' : 'y needs'} your answer before importing. Fill them in or leave them out.`);
+  if (d.leaveCoversWork !== undefined) {
+    if (!isStringArray(d.leaveCoversWork)) return bad('The approval decisions are not valid.');
+    const leave = new Set([
+      ...p.additions.filter((a) => isAllDayLeave(a.draft)).map((a) => a.draftId),
+      ...p.updates.filter((u) => isAllDayLeave(u.proposed.draft)).map((u) => u.proposed.draftId),
+      ...p.duplicates.filter((x) => isAllDayLeave(x.existing)).map((x) => x.draftId),
+    ]);
+    if (d.leaveCoversWork.some((id) => !leave.has(id) || d.excluded.includes(id))) return bad('Only all-day leave you are importing can be marked as replacing work.');
+  }
   return ok(undefined);
 }
 
 export async function approveProposal(
   proposal: ImportProposal,
-  decisions: ApprovalDecisions,
+  decisions: RotaApprovalDecisions,
   repo: RepositoryAdapter,
   meta: WriteMeta & { approvedBy: UserId; now: Instant },
 ): Promise<Result<ImportReceipt>> {
@@ -149,15 +193,27 @@ export async function approveProposal(
 
   const excluded = new Set(decisions.excluded);
   const remove = new Set(decisions.removeCancelled);
+  const confirmedLeave = new Set(decisions.leaveCoversWork ?? []);
   const operations: BatchOperation[] = [];
   const originals = new Map<string, CalendarEvent>();
-  for (const a of proposal.additions) if (!excluded.has(a.draftId)) operations.push({ op: 'create', draft: a.draft });
+  for (const a of proposal.additions) {
+    if (excluded.has(a.draftId)) continue;
+    // v0.3 (ISS-060): set only on the user's explicit confirmation, never inferred.
+    operations.push({ op: 'create', draft: confirmedLeave.has(a.draftId) ? { ...a.draft, leaveCoversWork: true } : a.draft });
+  }
   for (const u of proposal.updates) {
     if (excluded.has(u.proposed.draftId)) continue;
     const patch = diffPatch(u.existing, u.proposed.draft);
+    if (confirmedLeave.has(u.proposed.draftId) && u.existing.leaveCoversWork !== true) patch.leaveCoversWork = true;
     if (!Object.keys(patch).length) continue;
     operations.push({ op: 'update', id: u.existing.id, patch, expectedRevision: u.existing.revision });
     originals.set(u.existing.id, u.existing);
+  }
+  // The same leave was already in the calendar: the confirmation alone is the change.
+  for (const x of proposal.duplicates) {
+    if (excluded.has(x.draftId) || !confirmedLeave.has(x.draftId) || x.existing.leaveCoversWork === true) continue;
+    operations.push({ op: 'update', id: x.existing.id, patch: { leaveCoversWork: true }, expectedRevision: x.existing.revision });
+    originals.set(x.existing.id, x.existing);
   }
   for (const c of proposal.possibleCancellations) {
     if (!remove.has(c.existing.id)) continue;
@@ -232,13 +288,24 @@ export interface UndoConflict {
   deleted: boolean;
 }
 
-export async function undoReceipt(receipt: ImportReceipt, repo: RepositoryAdapter, meta: WriteMeta): Promise<Result<void>> {
-  if (!meta || !uuidSchema.safeParse(meta.operationId).success) return err('invalid', 'Undo details are not valid.');
-  if (!receipt || !receipt.applied || !receipt.inverse || !Array.isArray(receipt.applied.operations) || !Array.isArray(receipt.inverse.operations)) {
+/**
+ * Undo of an import. `meta.now` (default: the device clock) is checked against the session's
+ * retention (ADR-021): an import older than `Session.retention.deletedEventDays` (default 30)
+ * cannot be undone, because the server may already have purged the events it removed. That is
+ * reported before anything is written: `not_found` with reason 'restore_expired'.
+ */
+export async function undoReceipt(receipt: ImportReceipt, repo: RepositoryAdapter, meta: WriteMeta & { now?: Instant }): Promise<Result<void>> {
+  if (!meta || !uuidSchema.safeParse(meta.operationId).success || (meta.now !== undefined && !instantSchema.safeParse(meta.now).success)) return err('invalid', 'Undo details are not valid.');
+  if (!receipt || !receipt.applied || !receipt.inverse || !Array.isArray(receipt.applied.operations) || !Array.isArray(receipt.inverse.operations) || !instantSchema.safeParse(receipt.approvedAt).success) {
     return err('invalid', 'The import receipt is not valid.');
   }
   const dest = await checkDestination(repo, receipt.calendarId, receipt.approvedBy);
   if (!dest.ok) return dest;
+  const days = deletedEventDays(dest.value.session);
+  const now = meta.now !== undefined ? Date.parse(meta.now) : Date.now();
+  if (now - Date.parse(receipt.approvedAt) > days * DAY_MS) {
+    return err('not_found', `This import is more than ${days} days old, so it can no longer be undone. Change or delete those shifts in your calendar instead.`, { reason: 'restore_expired' });
+  }
 
   // The inverse may only touch what this import touched (restore only what it removed).
   // Creates are accepted only from v0.1 receipts (restored copies) and only into the same calendar.
@@ -291,7 +358,7 @@ export async function undoReceipt(receipt: ImportReceipt, repo: RepositoryAdapte
       });
     }
   }
-  const applied = await repo.applyBatch(receipt.inverse, meta);
+  const applied = await repo.applyBatch(receipt.inverse, { operationId: meta.operationId });
   if (!applied.ok) return applied;
   return ok(undefined);
 }

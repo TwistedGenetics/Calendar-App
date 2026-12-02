@@ -191,6 +191,7 @@ describe('cross-household isolation (SCENARIOS.crossHousehold)', () => {
     const { backend, tokens } = setup();
     const e = expectErr(backend.createEvent(tokens.jamie, draft(IDS.family, { id: SYNC_IDS.outsiderEvent }), op()), 'invalid');
     assert.equal(e.current, undefined);
+    assert.equal(e.reason, 'id_in_use', 'the same reason as a purged ID (sync-005)');
     assert.ok(!JSON.stringify(e).includes('Outsider shift'));
   });
 });

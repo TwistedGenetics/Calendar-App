@@ -4,9 +4,9 @@
 // files shipped with the app (never a CDN), checked against pinned SHA-256 digests, and
 // run either in a Web Worker (tesseract-worker.ts + createTesseractWorkerEngine) or on
 // the calling thread (createTesseractWasmEngine: Node tests, benchmark, Electron main).
-import { err, ok } from '@synclife/contracts';
+import { ok } from '@synclife/contracts';
 import type { OcrDocument, Result } from '@synclife/contracts';
-import { sniffImageType, type OcrEngine, type OcrImage, type OcrPixels, type OcrRecognizeOptions } from '../ocr';
+import { ocrError, sniffImageType, type OcrEngine, type OcrImage, type OcrPixels, type OcrRecognizeOptions } from '../ocr';
 import { sha256, toHex } from '../sha256';
 import { parseTesseractTsv } from './tesseract-tsv';
 import { VENDORED_TESSERACT } from './vendor-manifest';
@@ -100,22 +100,22 @@ export class TesseractWasmSession {
 
   static async create(assets: TesseractWasmAssets): Promise<Result<TesseractWasmSession>> {
     const lang = assets.lang ?? 'eng';
-    if (!/^[a-z_]{3,16}$/.test(lang)) return err('invalid', 'Unsupported recognition language.');
+    if (!/^[a-z_]{3,16}$/.test(lang)) return ocrError('engine_unavailable', 'Unsupported recognition language.');
     const exp = assets.expectedSha256;
     const wasmOk = exp && exp.wasm !== undefined ? await verifyAsset(assets.wasmBinary, exp.wasm) : await matchesAnyVendoredWasm(assets.wasmBinary);
-    if (!wasmOk) return err('invalid', 'The text recognition engine files do not match the app build.');
+    if (!wasmOk) return ocrError('engine_unavailable', 'The text recognition engine files do not match the app build.');
     const langExpected = exp && exp.lang !== undefined ? exp.lang : lang === 'eng' ? VENDORED_TESSERACT.files['eng.traineddata'] : undefined;
-    if (!(await verifyAsset(assets.langData, langExpected))) return err('invalid', 'The text recognition language data does not match the app build.');
+    if (!(await verifyAsset(assets.langData, langExpected))) return ocrError('engine_unavailable', 'The text recognition language data does not match the app build.');
     try {
       const module = await assets.factory({ wasmBinary: assets.wasmBinary, print: silent, printErr: silent, locateFile: (p) => p });
       module.FS.writeFile(`${lang}.traineddata`, assets.langData);
       const api = new module.TessBaseAPI();
-      if (api.Init(null, lang, OEM_LSTM_ONLY) !== 0) return err('unknown', 'Text recognition could not start.');
+      if (api.Init(null, lang, OEM_LSTM_ONLY) !== 0) return ocrError('engine_unavailable', 'Text recognition could not start.');
       // Rotas are tables of short tokens: keep spaces between columns as word breaks.
       api.SetVariable('preserve_interword_spaces', '0');
       return ok(new TesseractWasmSession(module, api));
     } catch {
-      return err('unknown', 'Text recognition could not start.');
+      return ocrError('engine_unavailable', 'Text recognition could not start.');
     }
   }
 
@@ -128,14 +128,14 @@ export class TesseractWasmSession {
           // The binder's SetImage(Uint8Array) only borrows a temporary copy, so pixels go in as a
           // binary greyscale PNM file that Leptonica reads without decompression.
           const pgm = toPgm(input.pixels);
-          if (!pgm) return err('invalid', 'The image is not valid.');
+          if (!pgm) return ocrError('unreadable_image', 'The image is not valid.');
           this.module.FS.writeFile('/input', pgm);
           this.api.SetImageFile();
         } else if (input.bytes && sniffImageType(input.bytes)) {
           this.module.FS.writeFile('/input', input.bytes);
           this.api.SetImageFile();
-        } else return err('invalid', 'The file is not a supported image.');
-        if (this.api.Recognize(null) !== 0) return err('unknown', 'Text recognition failed.');
+        } else return ocrError('unsupported_type', 'The file is not a supported image.');
+        if (this.api.Recognize(null) !== 0) return ocrError('engine_failed', 'Text recognition failed.');
         const parsed = parseTesseractTsv(this.api.GetTSVText(0));
         this.api.Clear();
         try {
@@ -143,9 +143,9 @@ export class TesseractWasmSession {
         } catch {
           /* no encoded input was written */
         }
-        return parsed.ok ? parsed : err('unknown', 'Text recognition returned an unusable result.');
+        return parsed.ok ? parsed : parsed.error.reason ? parsed : ocrError('engine_failed', 'Text recognition returned an unusable result.');
       } catch {
-        return err('unknown', 'Text recognition failed.');
+        return ocrError('engine_failed', 'Text recognition failed.');
       }
     };
     const next = this.queue.then(run, run);
@@ -198,10 +198,10 @@ export function createTesseractWasmEngine(options: TesseractWasmEngineOptions): 
     name: `tesseract-wasm ${VENDORED_TESSERACT.version}`,
     acceptsPixels: true,
     async recognize(image: OcrImage, opts: OcrRecognizeOptions = {}) {
-      if (opts.signal?.aborted) return err('unknown', 'Text recognition was cancelled.');
+      if (opts.signal?.aborted) return ocrError('cancelled', 'Text recognition was cancelled.');
       session ??= options.load().then(
         (assets) => TesseractWasmSession.create(assets),
-        () => err('unknown', 'Text recognition could not start.'),
+        () => ocrError('engine_unavailable', 'Text recognition could not start.'),
       );
       const s = await session;
       if (!s.ok) {
@@ -209,7 +209,7 @@ export function createTesseractWasmEngine(options: TesseractWasmEngineOptions): 
         return s;
       }
       const result = await s.value.recognize(image.pixels ? { pixels: image.pixels } : { bytes: image.bytes }, opts.preprocessed ? psmPre : psm);
-      if (opts.signal?.aborted) return err('unknown', 'Text recognition was cancelled.');
+      if (opts.signal?.aborted) return ocrError('cancelled', 'Text recognition was cancelled.');
       return result;
     },
     async dispose() {

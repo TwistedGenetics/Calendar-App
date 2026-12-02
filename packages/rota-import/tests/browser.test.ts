@@ -109,7 +109,62 @@ test('Chrome: the real canvas decoder refuses bombs before decoding, scales big 
   assert.equal(big.calls, 2, 'decode, then a browser-side resize');
   // The same photo with a 1 ms decode budget.
   const slow = await decode({ synthetic: { width: 6000, height: 4000 } }, 'image/png', { maxPixels: 4_000_000, timeoutMs: 1 });
-  assert.deepEqual([slow.ok, slow.reason], [false, 'image_timeout']);
+  assert.deepEqual([slow.ok, slow.reason], [false, 'timeout']);
+  assert.deepEqual(errors, []);
+  await context.close();
+});
+
+interface Measured {
+  ok: boolean;
+  reason: string | null;
+  batch: DraftBatch | null;
+  ms: number;
+  longTasks: number;
+  maxLongTask: number;
+  totalLongTask: number;
+  cancelLatency: number | null;
+  cancelFromRequest: number | null;
+}
+
+test('Chrome (ISS-050): a phone-sized photo is prepared in a worker; main-thread long tasks before/after; cancel latency', async (t) => {
+  if (!(await needTools(t, 'chrome', 'wasm'))) return;
+  const browser = (await chrome())!;
+  const format = BENCH_FORMATS.find((f) => f.name === 'B-weekly-blocks-rollover')!;
+  // 4032 x 3024 (12 megapixels), like a phone camera.
+  const photo = await renderPhoto(browser, format.spec, format.style, PHOTO_PRESETS.moderate, 2, 85, '', { width: 2016, height: 1512 });
+  assert.deepEqual([photo.width, photo.height], [4032, 3024]);
+  const { context, page, refused, errors } = await openApp(browser, await servedFiles());
+  const b64 = Buffer.from(photo.bytes).toString('base64');
+  const measure = (mode: 'main' | 'worker' | 'blocked', cancelAfterMs?: number) =>
+    page.evaluate(([b, m, tpl, ctx, c]) => window.rotaMeasure(b, 'image/jpeg', m, tpl, ctx, c ?? undefined), [b64, mode, SAM_TEMPLATE, { calendarId: IDS.samWork, now: FIXTURE_NOW }, cancelAfterMs ?? null] as const) as Promise<Measured>;
+  await measure('worker'); // warm-up: worker start, WebAssembly and language data
+  const main = await measure('main');
+  const worker = await measure('worker');
+  assert.ok(main.ok && worker.ok, JSON.stringify([main.reason, worker.reason]));
+  const sMain = score(main.batch!, format.truth);
+  const sWorker = score(worker.batch!, format.truth);
+  assert.deepEqual([sWorker.exactEntries, sWorker.wrongValues], [sMain.exactEntries, sMain.wrongValues], 'same reading on and off the main thread');
+  assert.equal(sWorker.wrongValues, 0);
+  assert.ok(worker.maxLongTask < 100, `worker: longest main-thread task ${worker.maxLongTask} ms`);
+  assert.ok(worker.totalLongTask * 5 < main.totalLongTask, `worker ${worker.totalLongTask} ms of long tasks vs main ${main.totalLongTask} ms`);
+  // Cancel while the worker is preparing the photo.
+  const cancel = await measure('worker', 150);
+  assert.equal(cancel.reason, 'cancelled');
+  assert.ok(cancel.cancelLatency! <= 100, `cancel took ${cancel.cancelLatency} ms`);
+  const cancelMain = await measure('main', 150);
+  assert.equal(cancelMain.reason, 'cancelled');
+  // No worker allowed: the browser preparer falls back to the main thread and reads the same.
+  const blocked = await measure('blocked');
+  assert.ok(blocked.ok, String(blocked.reason));
+  assert.deepEqual([score(blocked.batch!, format.truth).exactEntries, score(blocked.batch!, format.truth).wrongValues], [sMain.exactEntries, 0]);
+  t.diagnostic(
+    `ISS-050 12 MP photo: main thread ${main.ms} ms total, ${main.longTasks} long tasks, longest ${main.maxLongTask} ms, sum ${main.totalLongTask} ms; ` +
+      `worker ${worker.ms} ms total, ${worker.longTasks} long tasks, longest ${worker.maxLongTask} ms, sum ${worker.totalLongTask} ms; ` +
+      `exact ${sWorker.exactEntries}/${sWorker.truthEntries} both ways; cancel (worker) ${cancel.cancelLatency} ms after abort(), ${cancel.cancelFromRequest} ms after the requested time; ` +
+      `cancel (main) ${cancelMain.cancelLatency} ms after abort(), ${cancelMain.cancelFromRequest} ms after the requested time; ` +
+      `no worker allowed: fell back to the main thread, ${blocked.ms} ms, longest task ${blocked.maxLongTask} ms`,
+  );
+  assert.deepEqual(refused, []);
   assert.deepEqual(errors, []);
   await context.close();
 });

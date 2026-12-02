@@ -75,6 +75,10 @@ export function validateEvent(event: CalendarEvent | EventDraft, ctx: { calendar
     else if (e.shiftCode.length > LIMITS.shiftCode) add('shiftCode', 'too_long', `Shift code must be at most ${LIMITS.shiftCode} characters`);
   }
   if (typeof e.kind !== 'string' || !ALL_KINDS.has(e.kind as EventKind)) add('kind', 'invalid_value', 'Unknown event kind');
+  // v0.3 (ISS-060): a boolean when present. It only has an effect on an all-day `leave` on a
+  // work calendar; elsewhere it is ignored rather than reported, so changing an event's kind
+  // or timing never makes it invalid.
+  if (e.leaveCoversWork !== undefined && typeof e.leaveCoversWork !== 'boolean') add('leaveCoversWork', 'invalid_value', 'leaveCoversWork must be true or false');
   const breakOk = e.breakMinutes === undefined || (Number.isInteger(e.breakMinutes) && e.breakMinutes >= 0 && e.breakMinutes <= LIMITS.breakMinutes);
   if (!breakOk) add('breakMinutes', 'invalid_value', `Break must be a whole number of minutes from 0 to ${LIMITS.breakMinutes}`);
 
