@@ -6,7 +6,7 @@
 // a URL) and never cross the Auth/Pairing interfaces. Persistent sign-in (ADR-020):
 // short access tokens renewed with a rotating refresh token and a device-key proof
 // (session-manager.ts); "stay signed in" only where storage is durable.
-import { PASSWORD_MIN_LENGTH, err, ok } from '@synclife/contracts';
+import { CONTRACT_VERSION, PASSWORD_MIN_LENGTH, err, ok } from '@synclife/contracts';
 import type {
   AccountInfo,
   AuthAdapter,
@@ -98,7 +98,19 @@ export interface RemoteConnectionOptions {
   streamRetryMs?: { min: number; max: number };
   /** Connectivity probe backoff while offline (tests). */
   probeMs?: { min: number; max: number };
+  /**
+   * v0.3: told once, after sign-in or resume, when the server's contract has a different MAJOR
+   * version from this client's (CONTRACT_VERSION). Default: console.warn. A server that does not
+   * report one (before v0.3) is not reported.
+   */
+  onContractMismatch?: (info: { server: string; client: string }) => void;
 }
+
+/** Major component of a semantic version, or null. */
+export const majorOf = (version: string): number | null => {
+  const m = /^(\d+)\.\d+\.\d+/.exec(version);
+  return m ? Number(m[1]) : null;
+};
 
 function toAccountInfo(value: unknown): AccountInfo | null {
   if (!isPlainObject(value) || !isUuid(value.userId) || typeof value.displayName !== 'string' || typeof value.initials !== 'string') return null;
@@ -119,6 +131,8 @@ interface ConnectionParts {
   stream: EventStream | null;
   syncIntervalMs: number;
   onClose?: () => void;
+  /** Runs once, the first time background sync starts (signed in). */
+  onFirstStart?: () => void;
 }
 
 function createConnection(parts: ConnectionParts): Connection {
@@ -128,8 +142,13 @@ function createConnection(parts: ConnectionParts): Connection {
 
   const readSession = () => sessions.read();
 
+  let started = false;
   const startBackground = () => {
     if (closed) return;
+    if (!started) {
+      started = true;
+      parts.onFirstStart?.();
+    }
     stream?.start();
     void repository.start().catch(() => undefined);
   };
@@ -351,6 +370,18 @@ export function createRemoteConnection(options: RemoteConnectionOptions): Connec
     stream,
     syncIntervalMs: options.syncIntervalMs ?? 60_000,
     onClose: () => transport.close(),
+    onFirstStart: () => {
+      void transport.health().then((info) => {
+        if (!info?.contractVersion) return;
+        const server = majorOf(info.contractVersion);
+        if (server !== null && server !== majorOf(CONTRACT_VERSION)) {
+          (options.onContractMismatch ?? ((i) => console.warn(`SYNC LIFE: the server speaks contract ${i.server}; this app speaks ${i.client}. Update the app or the server.`)))({
+            server: info.contractVersion,
+            client: CONTRACT_VERSION,
+          });
+        }
+      });
+    },
   });
   return connection;
 }

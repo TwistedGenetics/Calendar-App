@@ -11,7 +11,7 @@
 // are refused and HSTS is sent. Realtime streams (SL-SEC-004): bounded buffering,
 // coalesced notifications, slow clients dropped, per-user and global caps, and
 // every timer and listener released on any ending.
-import { err } from '@synclife/contracts';
+import { CONTRACT_VERSION, err } from '@synclife/contracts';
 import type { ContractError, HouseholdId, Result } from '@synclife/contracts';
 import { HEALTH_PATH, PROTOCOL_VERSION, ROUTES, STREAM_PATH, decodeArgs, dispatchToBackend, statusFor } from '@synclife/sync';
 import type { RouteSpec, SyncCore, TransportMethod } from '@synclife/sync';
@@ -497,7 +497,7 @@ export function createRequestHandler(options: HandlerOptions): SyncHandler {
         if (wait) return limited(wait, origin, 'requests-ip');
         if (url.pathname === HEALTH_PATH && request.method === 'GET') {
           route = HEALTH_PATH;
-          return json(200, { ok: true, value: { status: 'ok', protocol: PROTOCOL_VERSION } }, origin);
+          return json(200, { ok: true, value: { status: 'ok', protocol: PROTOCOL_VERSION, contractVersion: CONTRACT_VERSION } }, origin);
         }
         if (url.pathname === STREAM_PATH) {
           route = STREAM_PATH;

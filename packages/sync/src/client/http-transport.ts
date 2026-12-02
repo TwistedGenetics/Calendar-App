@@ -45,6 +45,8 @@ export interface HttpTransport extends SyncTransport {
   readonly baseUrl: string;
   /** How the last failed request ended (null after a success). For a sync badge or diagnostics. */
   lastFailure(): TransportFailure | null;
+  /** GET /v1/health (no token): the server's protocol and contract versions (v0.3). */
+  health(): Promise<{ protocol: number; contractVersion: string | null } | null>;
   /** Platform network events or tests. Going online triggers a sync in the client. */
   setOnline(online: boolean): void;
   /** Called by the realtime stream when the server reports new changes. */
@@ -222,6 +224,16 @@ export function createHttpTransport(options: HttpTransportOptions): HttpTranspor
         : failure('unknown', 'The server sent an unreadable response', 'bad_response', res.status);
     },
     lastFailure: () => (last ? { ...last } : null),
+    async health() {
+      try {
+        const res = await doFetch(`${baseUrl}${HEALTH_PATH}`, { method: 'GET', cache: 'no-store', credentials: 'omit', redirect: 'error' });
+        const body = (await res.json()) as unknown;
+        if (!isPlainObject(body) || body.ok !== true || !isPlainObject(body.value) || typeof body.value.protocol !== 'number') return null;
+        return { protocol: body.value.protocol, contractVersion: typeof body.value.contractVersion === 'string' ? body.value.contractVersion.slice(0, 32) : null };
+      } catch {
+        return null;
+      }
+    },
     isOnline: () => online && !closed,
     onConnectivityChange(listener) {
       connectivity.add(listener);

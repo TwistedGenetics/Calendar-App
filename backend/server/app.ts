@@ -140,13 +140,16 @@ export async function startSyncServer(config: ServerConfig): Promise<RunningServ
     app.close();
     throw e;
   }
-  const maintenance = setInterval(() => {
+  const housekeeping = () => {
     try {
       app.core.maintenance();
     } catch {
       // housekeeping must never take the server down
     }
-  }, 60 * 60_000);
+  };
+  // At start too, so retention (ADR-021) and expired sessions are enforced right after a restart.
+  housekeeping();
+  const maintenance = setInterval(housekeeping, 60 * 60_000);
   maintenance.unref();
   const port = (server.address() as AddressInfo).port;
   const shownHost = host.includes(':') ? `[${host}]` : host;

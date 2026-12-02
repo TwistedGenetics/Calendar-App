@@ -172,14 +172,14 @@ export interface MemoryBackendOptions {
   sessions?: Partial<import('../core/sessions').SessionPolicy>;
   /** ADR-021: days a deleted event stays restorable before its tombstone is purged. Default 30; 7-365. */
   deletedEventRetentionDays?: number;
+  /** Lifetime of auth.issueToken tokens (default 30 days) and, when set, of access tokens (tests and demos; not bounded). */
+  sessionTtlMinutes?: number;
 }
 
 export interface SyncCoreOptions extends MemoryBackendOptions {
   store: SyncStore;
   /** SHA-256 hex of a UTF-8 string. Default: the package's pure implementation (the server injects node:crypto). */
   sha256?: (input: string) => string;
-  /** Session lifetime. Default 30 days. */
-  sessionTtlMinutes?: number;
   /** Largest backup accepted by restoreHousehold. Default 20 000 events. */
   maxBackupEvents?: number;
   /** Idempotency-log retention used by maintenance(). Default 30 days. */

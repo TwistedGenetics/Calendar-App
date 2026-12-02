@@ -277,7 +277,13 @@ function parseSession(value: unknown): Session | null {
     members.push({ userId: m.userId, householdId: value.householdId, displayName: m.displayName, initials: m.initials });
   }
   if (!members.some((m) => m.userId === value.userId)) return null;
-  return { userId: value.userId, householdId: value.householdId, members: [members[0]!, members[1]!] };
+  const session: Session = { userId: value.userId, householdId: value.householdId, members: [members[0]!, members[1]!] };
+  // v0.3 (ADR-021): how long deleted events stay restorable.
+  const r = value.retention;
+  if (isPlainObject(r) && typeof r.deletedEventDays === 'number' && Number.isInteger(r.deletedEventDays) && r.deletedEventDays >= 1 && r.deletedEventDays <= 3650) {
+    session.retention = { deletedEventDays: r.deletedEventDays };
+  }
+  return session;
 }
 
 function parseQueuedOp(value: unknown): QueuedOp | null {
@@ -721,6 +727,9 @@ class SyncClientImpl implements SyncClient {
     const perm = this.checkWrite(current.calendarId);
     if (!perm.ok) return perm;
     const intent: LocalIntent = { kind: 'restore' };
+    if (this.restoreExpired(current)) {
+      return err('not_found', `This event was deleted more than ${this.session?.retention?.deletedEventDays} days ago and can no longer be restored`, { reason: 'restore_expired' });
+    }
     // Already live here (restored before, or by someone else): nothing to resolve, so not recorded.
     if (!current.deletedAt) return err('conflict', 'This event is not deleted', { current: clone(current), reason: 'not_deleted' });
     if (current.revision !== m.value.expectedRevision) return this.localConflict(m.value.operationId, intent, current, 'This event has changed since you opened it');
@@ -1329,13 +1338,66 @@ class SyncClientImpl implements SyncClient {
     const s = await this.refreshSession();
     if (!s.ok) return s;
     await this.flush();
+    // A pull from the beginning (first sync, unreadable cache, or a cursor older than the
+    // server's retention window: 'cursor_expired') is the whole truth: whatever the cache
+    // holds that it does not mention was purged, and must never come back (ADR-021).
+    let full = this.meta.cursor === null;
+    const seen = new Set<EventId>();
+    const note = (r: Result<ChangeSet>) => {
+      if (r.ok) for (const e of r.value.events) seen.add(e.id);
+    };
     let p = await this.pullChanges(this.meta.cursor);
-    if (!p.ok && isInvalidCursor(p.error)) p = await this.pullChanges(null);
+    if (!p.ok && isInvalidCursor(p.error)) {
+      full = true;
+      p = await this.pullChanges(null);
+    }
+    note(p);
     // v0.2 paging: keep pulling from the stored cursor until the server has nothing more.
-    for (let pages = 1; p.ok && p.value.hasMore && pages < MAX_PAGES; pages++) p = await this.pullChanges(this.meta.cursor);
+    for (let pages = 1; p.ok && p.value.hasMore && pages < MAX_PAGES; pages++) {
+      p = await this.pullChanges(this.meta.cursor);
+      note(p);
+    }
     if (!p.ok) return p;
+    if (full) this.dropUnmentioned(seen);
+    this.purgeExpiredTombstones();
     await this.io; // the cache is durable before sync() reports success
     return ok(this.getSyncState());
+  }
+
+  /** After a full pull: cached events the server no longer has were purged. Removed (live ones are retracted with a tombstone for subscribers). */
+  private dropUnmentioned(seen: Set<EventId>): void {
+    const retracted: CalendarEvent[] = [];
+    for (const [id, e] of [...this.server]) {
+      if (seen.has(id)) continue;
+      this.server.delete(id);
+      void this.store.delete(`${this.prefix}event:${id}`);
+      if (!e.deletedAt) retracted.push({ ...e, deletedAt: this.clock() });
+    }
+    if (retracted.length === 0) return;
+    this.rebuildOverlay();
+    this.emitChanges(retracted.map((e) => e.id), false, retracted);
+  }
+
+  /** ADR-021: this device also drops tombstones older than the household's retention period. */
+  private purgeExpiredTombstones(): void {
+    const days = this.session?.retention?.deletedEventDays;
+    if (!days) return;
+    const before = Date.parse(this.clock()) - days * 86_400_000;
+    let changed = false;
+    for (const [id, e] of [...this.server]) {
+      if (!e.deletedAt || Date.parse(e.deletedAt) >= before) continue;
+      if (this.queue.some((q) => eventIdsOf(q).includes(id))) continue; // still referenced by a queued write
+      this.server.delete(id);
+      void this.store.delete(`${this.prefix}event:${id}`);
+      changed = true;
+    }
+    if (changed) this.rebuildOverlay();
+  }
+
+  /** ADR-021: a tombstone older than the retention period cannot be restored (the server may already have purged it). */
+  private restoreExpired(e: CalendarEvent): boolean {
+    const days = this.session?.retention?.deletedEventDays;
+    return !!(days && e.deletedAt && Date.parse(e.deletedAt) < Date.parse(this.clock()) - days * 86_400_000);
   }
 
   private async refreshSession(): Promise<Result<Session>> {
