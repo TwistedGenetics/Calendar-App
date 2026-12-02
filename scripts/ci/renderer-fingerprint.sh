@@ -17,6 +17,7 @@ done
 for f in /usr/share/fonts/opentype/inter/Inter-Regular.otf /usr/share/fonts/opentype/inter/InterDisplay-Regular.otf; do
   [ -f "$f" ] && echo "font: $(basename "$f") sha256=$(sha256sum "$f" | cut -c1-64)"
 done
+echo "text rendering: $(fc-match -v Inter 2>/dev/null | grep -E '^\s+(antialias|hinting|hintstyle|rgba|lcdfilter):' | tr -s ' \t\n' ' ')"
 for family in Inter "Inter Display" sans-serif monospace system-ui; do
   echo "fc-match $family: $(fc-match "$family" 2>/dev/null)"
 done

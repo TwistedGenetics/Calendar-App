@@ -5,7 +5,8 @@
 # are pinned by SHA-256 and the browser must report the baseline's version; the Inter
 # font file must match the baseline machine's SHA-256 (ISS-042). The baseline machine's
 # own Chrome binary is a different build of the same version, so renderer equivalence is
-# shown by the visual comparison itself (58 screens), not by a binary hash.
+# shown by the visual comparison itself (58 screens), not by a binary hash. Text is drawn
+# greyscale and unhinted, as on the baseline machine (12-unhinted-grayscale.conf).
 # No secrets; downloads are free public files (Chrome for Testing, Ubuntu archive).
 name: Baseline renderer
 description: Chrome for Testing and fonts identical to the approved baseline's
@@ -32,6 +33,11 @@ runs:
         sudo apt-get update -qq
         sudo apt-get install -y -qq --no-install-recommends fontconfig fonts-inter fonts-dejavu-core fonts-dejavu-extra fonts-liberation fonts-liberation2 fonts-noto-color-emoji fonts-freefont-ttf > /dev/null
         echo "${{ inputs.inter-sha256 }}  /usr/share/fonts/opentype/inter/Inter-Regular.otf" | sha256sum -c -
+        # The baseline machine draws text greyscale and unhinted (no colour fringes); Ubuntu's
+        # default is subpixel RGB. Same rule file, byte for byte, then rebuild the cache.
+        sudo install -m 0644 "${{ github.action_path }}/12-unhinted-grayscale.conf" /etc/fonts/conf.d/12-unhinted-grayscale.conf
+        sudo fc-cache -f > /dev/null
+        fc-match -v Inter | grep -E '^\s+(antialias|hinting|hintstyle|rgba|lcdfilter):'
     - name: Browser system libraries
       shell: bash
       run: npx playwright install-deps chromium
