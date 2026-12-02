@@ -416,6 +416,35 @@ describe('PostgreSQL migrations and RLS (throwaway local cluster)', { skip: bin 
       assert.equal(ok(su(`select count(*) from public.events where title = 'Dinner (batch restore)';`)), '1', 'no copy was created');
     });
 
+    test('SL-DATA-001: a tombstone keeps every field and restore (RPC and batch) brings every field back', () => {
+      const content = (e: CalendarEvent) => {
+        const { revision: _r, updatedAt: _u, updatedBy: _b, deletedAt: _d, ...rest } = e as CalendarEvent & Record<string, unknown>;
+        return rest;
+      };
+      const full = timedDraft(CAL.family, {
+        title: 'Swimming (SQL synthetic)',
+        kind: 'social',
+        location: 'Pool 2 (synthetic)',
+        notes: 'Goggles and towel (synthetic)',
+        breakMinutes: 5,
+        shiftCode: 'SW',
+        recurrence: { freq: 'weekly', interval: 1, byWeekday: ['TU', 'TH'], until: '2027-03-30', exceptions: ['2027-01-12'] },
+        source: { type: 'rota-import', importBatchId: crypto.randomUUID(), sourceFingerprint: 'synthetic-fingerprint-0001' },
+      });
+      const created = json<CalendarEvent>(as('jamie', create(full), { commit: true }));
+      const tomb = json<CalendarEvent>(as('sam', `select public.sync_delete_event(${lit(crypto.randomUUID())}, ${lit(full.id)}, 1);`, { commit: true }));
+      assert.ok(tomb.deletedAt);
+      assert.deepEqual(content(tomb), content(created), 'tombstone keeps every field');
+      const restored = json<CalendarEvent>(as('jamie', `select public.sync_restore_event(${lit(crypto.randomUUID())}, ${lit(full.id)}, 2);`, { commit: true }));
+      assert.deepEqual(content(restored), content(created), 'RPC restore');
+
+      ok(as('jamie', `select public.sync_delete_event(${lit(crypto.randomUUID())}, ${lit(full.id)}, 3);`, { commit: true }));
+      const batch = { batchId: crypto.randomUUID(), operations: [{ op: 'restore', id: full.id, expectedRevision: 4 }] };
+      const r = json<{ events: CalendarEvent[] }>(as('sam', `select public.sync_apply_batch(${lit(crypto.randomUUID())}, ${jsonb(batch)});`, { commit: true }));
+      assert.deepEqual(r.events.map(content), [content(created)], 'batch restore');
+      assert.equal(r.events[0]!.revision, 5);
+    });
+
     test('calendar rename: either partner for Family, owner only for work, revision-checked (RPC and direct)', () => {
       const rename = (actor: Actor, id: string, name: string, revision: number, commit = false) =>
         as(actor, `select public.sync_update_calendar(${lit(crypto.randomUUID())}, ${lit(id)}, ${jsonb({ name })}, ${revision});`, { commit });
