@@ -877,7 +877,7 @@ for (const scheme of ['dark', 'light']) {
     const meta = await page.locator('.cal-toggle-meta').allTextContents();
     assert(/You: Owner/.test(meta[1]) && /You: View only/.test(meta[0]), meta.join(' / '));
   });
-  await check(`${tag} household server: explained until the server connection is available`, async () => {
+  await check(`${tag} household server: the address is checked, then the server's own sign-in opens`, async () => {
     await nav(page, 'Settings');
     await page.getByRole('region', { name: 'Account and household' }).getByRole('button', { name: 'Change' }).click();
     await page.getByRole('group', { name: 'Connect to' }).getByRole('button', { name: 'Household server' }).click();
@@ -887,10 +887,18 @@ for (const scheme of ['dark', 'light']) {
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.getByRole('alert').waitFor({ timeout: 5000 });
     assert(/https/.test(await page.getByRole('alert').innerText()), await page.getByRole('alert').innerText());
-    await field('Server address').fill('https://calendar.example.org');
+    // The real @synclife/sync connection is created lazily: nothing is fetched until credentials are sent
+    // (this page's CSP only allows its own origin; a household server's origin is added at build time).
+    await field('Server address').fill('https://calendar.example.invalid');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await page.getByRole('alert').filter({ hasText: 'isn’t available' }).waitFor({ timeout: 5000 });
-    await page.getByRole('button', { name: 'Back' }).click();
+    await page.getByText('Household server: calendar.example.invalid').waitFor({ timeout: 5000 });
+    assert(await page.getByLabel('Email').isVisible() && await page.getByLabel('Password', { exact: true }).isVisible(), 'server sign-in form');
+    await page.getByRole('button', { name: 'Back' }).click(); // to "Connect to"
+    await field('Server address').waitFor({ timeout: 5000 });
+    // ISS-030: backing out of a server sign-in does not return to the previous household; the demo is one click away.
+    await page.getByRole('group', { name: 'Connect to' }).getByRole('button', { name: 'Demo' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('button', { name: 'Continue as Sam' }).click();
     await page.locator('.sidebar').waitFor({ timeout: 5000 });
   });
   await check(`${tag} no console or page errors`, async () => assert(errors.length === 0, errors.join(' | ')));

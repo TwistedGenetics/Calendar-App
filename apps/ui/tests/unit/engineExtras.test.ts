@@ -11,7 +11,7 @@ import { availabilityInput, bestWindows, computeRange, nextWindow, type Together
 import { DEFAULT_TOGETHER, demoCoverage } from '../../src/data/demo';
 import { buildSeedEvents } from '../../src/data/seed';
 import { demoHouseholdIndex } from '../../src/model/household';
-import { engineExtras } from '../../src/services/engineExtras';
+import { engineExtras, isWindow, rankWithEnginePreferences } from '../../src/services/engineExtras';
 import { calendarIcs, icsAvailable, icsFileName } from '../../src/services/calendarExport';
 import { formatTime } from '../../src/domain/dates';
 
@@ -23,7 +23,7 @@ const input = availabilityInput(NOW, DAYS, source, DEFAULT_TOGETHER, demoCoverag
 const label = (w: { start: Date; end: Date } | null) => (w ? `${w.start.toDateString()} ${formatTime(w.start)}-${formatTime(w.end)}` : 'none');
 
 test('with no engine functions the UI keeps its own behaviour (calculateAvailability windows)', () => {
-  assert.deepEqual(Object.keys(engineExtras()).sort(), ['exportIcs', 'findNextTogetherWindow', 'rankTogetherWindows'], 'the real engine provides all three');
+  assert.deepEqual(Object.keys(engineExtras()).sort(), ['exportIcs', 'findNextTogetherWindow'], 'next window and ICS from the engine; "Longest windows" stays longest-first');
   assert.equal(icsAvailable(), true);
   assert.equal(icsAvailable({}), false);
   assert.equal(label(nextWindow(input, range, source, NOW, NOW, {})), 'Tue Dec 01 2026 16:30-22:30');
@@ -96,9 +96,10 @@ test('the real engine agrees with the UI on the next window and ranks windows fr
   const later = nextWindow(input, range, source, NOW, new Date('2026-12-01T22:30:00Z'), real);
   assert.ok(later && later.start >= new Date('2026-12-01T22:30:00Z'), 'Find Next moves past the current window');
   const best = bestWindows(input, range, source, NOW, 3, real);
-  assert.equal(best.length, 3);
-  assert.ok(best.every((w, i) => i === 0 || best[i - 1]!.start <= w.start), 'shown in time order');
-  assert.ok(best.every((w) => w.minutes >= 60 && w.end > NOW), 'only qualifying, upcoming windows');
+  assert.deepEqual(best.map(label), bestWindows(input, range, source, NOW, 3, {}).map(label), 'the approved "Longest windows" panel is longest-first');
+  const ranked = rankWithEnginePreferences(input, { limit: 3 });
+  assert.equal(ranked.length, 3);
+  assert.ok(ranked.every(isWindow) && ranked.every((w) => w.minutes >= 60), 'the engine ranking is available for a future "Best times" panel');
   const family = CALENDARS.find((c) => c.id === IDS.family)!;
   const exported = calendarIcs(family, events, NOW, real);
   assert.ok(exported.ok);
