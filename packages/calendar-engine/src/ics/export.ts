@@ -127,6 +127,8 @@ export function exportCalendarIcs(calendar: Calendar, events: CalendarEvent[], o
       out.push(`X-SYNCLIFE-KIND:${e.kind}`);
       if (typeof e.shiftCode === 'string' && e.shiftCode.length > 0) out.push(`X-SYNCLIFE-SHIFT-CODE:${escapeText(e.shiftCode)}`);
       if (Number.isInteger(e.breakMinutes)) out.push(`X-SYNCLIFE-BREAK-MINUTES:${e.breakMinutes}`);
+      // v0.3 (ISS-060): the owner's confirmation travels with the event, so a round trip keeps it.
+      if (typeof e.leaveCoversWork === 'boolean') out.push(`X-SYNCLIFE-LEAVE-COVERS-WORK:${e.leaveCoversWork ? 'TRUE' : 'FALSE'}`);
     }
     return out;
   };

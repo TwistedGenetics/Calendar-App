@@ -309,6 +309,13 @@ export function importIcs(text: string, options: IcsImportOptions): IcsImportRes
       if (/^\d+$/.test(brk.value.trim()) && v <= LIMITS.breakMinutes && v < length) draft.breakMinutes = v;
       else issues.push({ severity: 'warning', code: 'ignored_value', line: brk.line, uid, message: 'The break length was not usable and was ignored.' });
     }
+    // v0.3 (ISS-060): only our own export writes this; it is never inferred from anything else.
+    const covers = prop(c, 'X-SYNCLIFE-LEAVE-COVERS-WORK');
+    if (covers) {
+      const v = covers.value.trim().toUpperCase();
+      if (v === 'TRUE' || v === 'FALSE') draft.leaveCoversWork = v === 'TRUE';
+      else issues.push({ severity: 'warning', code: 'ignored_value', line: covers.line, uid, message: 'The leave confirmation was not TRUE or FALSE and was ignored.' });
+    }
     return { draft, start, planned };
   };
 
