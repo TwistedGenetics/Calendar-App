@@ -7,16 +7,25 @@
 // (platform-002) works: any violation fails the "no console errors" checks.
 import { chromium } from 'playwright';
 import http from 'node:http';
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CHANNEL_THRESHOLD, MAX_DIFF_RATIO, comparePng } from './visual-lib.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
 // UI screenshots live with the repository docs (Phase 1 evidence stays frozen in docs/phase-1/).
 const shotsDir = path.resolve(root, '../../docs/ui/screenshots');
 const takeShots = process.argv.includes('--screenshots');
+// Visual regression (docs/ui/VISUAL-REGRESSION.md): every screenshot step is compared
+// with the approved baseline. A pending proposal in docs/ui/baseline-proposals/ is
+// accepted instead (reported as "proposal") unless --strict-visual is given.
+const approvedDir = path.resolve(root, '../../docs/design/approved');
+const proposalsDir = path.resolve(root, '../../docs/ui/baseline-proposals');
+const visualOut = path.join(root, 'test-results/visual');
+const runVisual = !process.argv.includes('--no-visual');
+const strictVisual = process.argv.includes('--strict-visual');
 const FIXED_NOW = new Date('2026-12-01T10:30:00Z'); // GMT in December, so 10:30 London time
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
@@ -92,15 +101,58 @@ async function newPage({ width, height, scheme, mobile = false, frame = true }) 
   return { page, context, errors };
 }
 
+const visual = [];
+
+async function readIf(file) {
+  return existsSync(file) ? readFile(file) : null;
+}
+
+/** Compares one capture with the approved baseline (or a pending proposal) and records a check. */
+async function compareVisual(name, png) {
+  const approved = await readIf(path.join(approvedDir, `${name}.png`));
+  const proposal = await readIf(path.join(proposalsDir, `${name}.png`));
+  if (!approved && !proposal) {
+    visual.push({ name, status: 'no-baseline' });
+    return;
+  }
+  const vsApproved = approved ? comparePng(png, approved) : null;
+  const vsProposal = !vsApproved?.pass && proposal ? comparePng(png, proposal) : null;
+  const status = vsApproved?.pass ? 'match' : vsProposal?.pass ? 'proposal' : 'fail';
+  const best = status === 'proposal' ? vsProposal : (vsApproved ?? vsProposal);
+  visual.push({ name, status, against: status === 'proposal' || !approved ? 'proposal' : 'approved', diffPixels: best.diffPixels, ratio: Number(best.ratio.toFixed(6)), maxDelta: best.maxDelta, sizeMismatch: best.sizeMismatch });
+  if (status === 'fail') {
+    await mkdir(visualOut, { recursive: true });
+    await writeFile(path.join(visualOut, `${name}.actual.png`), png);
+    if (best.diffImage) await writeFile(path.join(visualOut, `${name}.diff.png`), best.diffImage);
+  }
+  await check(`visual: ${name} matches the ${approved ? 'approved baseline' : 'baseline proposal'}`, async () => {
+    if (status === 'proposal' && strictVisual) throw new Error(`differs from the approved baseline (${vsApproved.diffPixels} px); matches the pending proposal`);
+    assert(status !== 'fail', best.sizeMismatch ? `size ${best.actualSize}, baseline ${best.expectedSize}` : `${best.diffPixels} pixels differ (${(best.ratio * 100).toFixed(3)}%, allowed ${(MAX_DIFF_RATIO * 100).toFixed(3)}%); see test-results/visual/${name}.diff.png`);
+  });
+}
+
 async function shot(page, name) {
-  if (!takeShots) return;
+  if (!takeShots && !runVisual) return;
   await page.waitForTimeout(120);
-  const file = path.join(shotsDir, `${name}.png`);
-  // Toasts are transient confirmations from earlier test steps; keep them out of the reference images.
-  // Hidden through the CSSOM: Playwright's `style` option injects a <style>, which the strict CSP blocks.
-  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => (t.style.visibility = 'hidden')));
-  await page.screenshot({ path: file });
-  shots.push(path.relative(root, file));
+  // Toasts are transient confirmations from earlier test steps; keep them out of the reference
+  // images. Hidden through the CSSOM (Playwright's `style` option injects a <style>, which the
+  // strict CSP blocks), and an observer also hides any toast that appears while capturing, so
+  // the capture never races a confirmation that arrives late.
+  await page.evaluate(() => {
+    const hide = () => document.querySelectorAll('.toast').forEach((t) => (t.style.visibility = 'hidden'));
+    hide();
+    const observer = new MutationObserver(hide);
+    observer.observe(document.body, { childList: true, subtree: true });
+    window.__synclifeHideToasts = observer;
+  });
+  const png = await page.screenshot();
+  await page.evaluate(() => window.__synclifeHideToasts?.disconnect());
+  if (takeShots) {
+    const file = path.join(shotsDir, `${name}.png`);
+    await writeFile(file, png);
+    shots.push(path.relative(root, file));
+  }
+  if (runVisual) await compareVisual(name, png);
 }
 
 async function nav(page, label) {
@@ -122,6 +174,7 @@ const noOverflow = (page) => page.evaluate(() => document.documentElement.scroll
 const cellTexts = (page, date) => page.locator(`.day-cell[data-date="${date}"] .pill`).allInnerTexts();
 
 if (takeShots) await mkdir(shotsDir, { recursive: true });
+if (runVisual) await rm(visualOut, { recursive: true, force: true });
 
 // ---------------------------------------------------------------- Desktop
 for (const scheme of ['dark', 'light']) {
@@ -687,5 +740,11 @@ server.close();
 const report = { ranAt: new Date().toISOString(), fixedClock: FIXED_NOW.toISOString(), passed: results.filter((r) => r.ok).length, failed: failures, results, screenshots: shots };
 await mkdir(path.join(root, 'test-results'), { recursive: true });
 await writeFile(path.join(root, 'test-results/e2e-report.json'), JSON.stringify(report, null, 2));
+if (runVisual) {
+  const count = (s) => visual.filter((v) => v.status === s).length;
+  const visualReport = { ranAt: report.ranAt, channelThreshold: CHANNEL_THRESHOLD, maxDiffRatio: MAX_DIFF_RATIO, strict: strictVisual, match: count('match'), proposal: count('proposal'), fail: count('fail'), noBaseline: count('no-baseline'), screens: visual };
+  await writeFile(path.join(root, 'test-results/visual-report.json'), JSON.stringify(visualReport, null, 2));
+  console.log(`\nVisual regression: ${visualReport.match} match the approved baseline, ${visualReport.proposal} match a pending proposal, ${visualReport.fail} differ, ${visualReport.noBaseline} without a baseline`);
+}
 console.log(`\n${report.passed} passed, ${report.failed} failed${takeShots ? `, ${shots.length} screenshots` : ''}`);
 process.exit(failures ? 1 : 0);
