@@ -30,7 +30,8 @@ await rota.undo(receipt, repo, { operationId });
 node_modules/.bin/tsc --noEmit -p tsconfig.json                     # root typecheck
 node_modules/.bin/tsc --noEmit -p packages/rota-import/tsconfig.json # also checks bench/
 node --import tsx --test "packages/rota-import/tests/**/*.test.ts"   # unit tests
-node --import tsx packages/rota-import/bench/run.ts                  # needs Chrome; tesseract, pdf.js, pdf-lib, sharp optional
+SYNCLIFE_REQUIRE_OCR_TOOLS=1 node --import tsx packages/rota-import/scripts/test.ts  # CI: tests + one summary line; missing tesseract/Chrome/WASM fail
+node --import tsx packages/rota-import/bench/run.ts                  # needs Chrome; tesseract, pdf.js, pdf-lib, sharp optional (SYNCLIFE_NPM_TOOLS)
 node --import tsx packages/rota-import/scripts/bundle-worker.ts <dir> # OCR worker + verified vendored files for an app
 ```
 

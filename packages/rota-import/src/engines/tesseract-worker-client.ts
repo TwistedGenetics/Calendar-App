@@ -60,7 +60,12 @@ export function createTesseractWorkerEngine(options: TesseractWorkerEngineOption
       } catch {
         return err('unknown', 'Text recognition could not start.');
       }
-      const w = options.createWorker();
+      let w: WorkerLike;
+      try {
+        w = options.createWorker();
+      } catch {
+        return err('unknown', 'Text recognition could not start.');
+      }
       worker = w;
       return new Promise<Result<WorkerLike>>((resolve) => {
         w.addEventListener('message', (e) => {

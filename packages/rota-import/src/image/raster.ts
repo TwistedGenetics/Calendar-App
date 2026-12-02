@@ -2,6 +2,7 @@
 // pixel buffers: no DOM, no canvas, no Node built-ins. Images are untrusted input:
 // sizes are checked before anything is allocated.
 import { err, ok } from '@synclife/contracts';
+import { checkSize, DEFAULT_IMAGE_LIMITS, type ImageLimits } from './limits';
 import type { Result } from '@synclife/contracts';
 
 /** 8-bit RGBA, row-major, 4 bytes per pixel (ImageData layout). */
@@ -19,19 +20,17 @@ export interface GrayImage {
 }
 
 /** Largest image the pipeline accepts (pixels). Larger photos are refused before decoding where possible. */
-export const MAX_INPUT_PIXELS = 50_000_000;
-export const MAX_SIDE = 20_000;
+export const MAX_INPUT_PIXELS = DEFAULT_IMAGE_LIMITS.maxInputPixels;
+export const MAX_SIDE = DEFAULT_IMAGE_LIMITS.maxSide;
 
-export function checkDimensions(width: number, height: number): Result<void> {
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 8 || height < 8) return err('invalid', 'The image is too small to be a rota.');
-  if (width > MAX_SIDE || height > MAX_SIDE || width * height > MAX_INPUT_PIXELS) return err('invalid', 'The image is too large (more than 50 megapixels).');
-  return ok(undefined);
+export function checkDimensions(width: number, height: number, limits?: Pick<ImageLimits, 'maxInputPixels' | 'maxSide'>): Result<void> {
+  return checkSize(width, height, limits);
 }
 
-export function validateRgba(img: unknown): Result<RgbaImage> {
+export function validateRgba(img: unknown, limits?: Pick<ImageLimits, 'maxInputPixels' | 'maxSide'>): Result<RgbaImage> {
   const i = img as Partial<RgbaImage> | null;
   if (!i || typeof i !== 'object' || !(i.data instanceof Uint8Array || i.data instanceof Uint8ClampedArray)) return err('invalid', 'The decoded image is not valid.');
-  const dims = checkDimensions(i.width as number, i.height as number);
+  const dims = checkDimensions(i.width as number, i.height as number, limits);
   if (!dims.ok) return dims;
   if (i.data.length !== (i.width as number) * (i.height as number) * 4) return err('invalid', 'The decoded image is not valid.');
   return ok(i as RgbaImage);

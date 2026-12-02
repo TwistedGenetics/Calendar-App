@@ -2,13 +2,11 @@
 //   synthetic rota -> Chrome render (flat screenshot, synthetic photo or PDF), kept in memory
 //   -> [decode + preprocess] -> OCR (Tesseract CLI or vendored WebAssembly) -> extract()
 //   -> per-field precision/recall, exact date/time, wrong values, colleague leakage.
+// Tools: Chrome (SYNCLIFE_CHROME), tesseract (SYNCLIFE_TESSERACT), and optionally pdf.js, pdf-lib and
+// sharp from node_modules or SYNCLIFE_NPM_TOOLS (see bench/environment.ts).
 // Usage (repository root):
 //   node --import tsx packages/rota-import/bench/run.ts [--suite screen,photo,pdf] [--engines cli,wasm]
 //        [--presets mild,moderate,hard] [--formats A,B,C,D] [--json]
-import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { createRequire } from 'node:module';
 import type { Browser } from 'playwright';
 import { FIXTURE_NOW, IDS } from '@synclife/contracts/fixtures';
 import type { DraftBatch } from '@synclife/contracts';
@@ -20,6 +18,7 @@ import { createNodeImageDecoder, createNodeTesseractWasmEngine, TesseractCliOcrE
 import { BENCH_FORMATS, type BenchFormat } from './formats';
 import { FIELDS, score, type Scores } from './metrics';
 import { launchBrowser, renderPhoto, renderScreen, type Rendered } from './render';
+import { optionalImport, optionalRequire, TESSERACT_BINARY, tesseractVersion } from './environment';
 
 const arg = (name: string, fallback: string) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -30,7 +29,6 @@ const engines = arg('engines', 'cli,wasm').split(',');
 const presets = arg('presets', 'mild,moderate,hard').split(',') as (keyof typeof PHOTO_PRESETS)[];
 const formatKeys = arg('formats', 'A,B,C,D').split(',');
 const asJson = process.argv.includes('--json');
-const TOOLS = process.env.SYNCLIFE_NPM_TOOLS ?? '/opt/npm-tools/node_modules';
 const formats = BENCH_FORMATS.filter((f) => formatKeys.includes(f.name[0]!));
 
 interface Run {
@@ -74,29 +72,20 @@ async function evaluate(suite: string, format: BenchFormat, input: string, pipel
   };
 }
 
-async function loadPdfJs(): Promise<PdfJsLike | null> {
-  for (const p of ['pdfjs-dist/legacy/build/pdf.mjs', pathToFileURL(join(TOOLS, 'pdfjs-dist/legacy/build/pdf.mjs')).href]) {
-    try {
-      return (await import(p)) as PdfJsLike;
-    } catch {
-      /* next */
-    }
-  }
-  return null;
-}
-
 async function main() {
   const browser: Browser | null = await launchBrowser();
   if (!browser) throw new Error('Chrome (Playwright) is required');
-  const hasCli = spawnSync('tesseract', ['--version'], { stdio: 'ignore' }).status === 0;
-  const cli = new TesseractCliOcrEngine();
-  const version = hasCli ? await cli.version() : null;
+  const version = tesseractVersion();
+  const hasCli = version !== null;
+  const cli = new TesseractCliOcrEngine({ binary: TESSERACT_BINARY });
   const wasm = createNodeTesseractWasmEngine();
   const decoder = createNodeImageDecoder();
   const ocr: [string, OcrEngine][] = [];
   if (engines.includes('cli') && hasCli) ocr.push(['cli', cli]);
   if (engines.includes('wasm')) ocr.push(['wasm', wasm]);
   const runs: Run[] = [];
+  const notes: string[] = [];
+  if (!hasCli && engines.includes('cli')) notes.push('Tesseract CLI not found (SYNCLIFE_TESSERACT): CLI runs skipped.');
   try {
     for (const format of formats) {
       if (suites.includes('screen')) {
@@ -118,20 +107,16 @@ async function main() {
         }
       }
       if (suites.includes('pdf')) {
-        const pdfjs = await loadPdfJs();
+        const pdfjs = await optionalImport<PdfJsLike>('pdfjs-dist/legacy/build/pdf.mjs');
+        if (!pdfjs && !notes.some((n) => n.startsWith('pdf.js'))) notes.push('pdf.js not found (node_modules or SYNCLIFE_NPM_TOOLS): PDF runs skipped.');
         if (pdfjs) {
           const page = await browser.newPage();
           await page.setContent(renderHtml(format.spec, { ...format.style, fontSize: Math.min(11, format.style.fontSize ?? 11) }));
           const pdf = new Uint8Array(await page.pdf({ format: 'A4', landscape: true, printBackground: true }));
           await page.close();
           runs.push(await evaluate('pdf text', format, 'Chrome PDF', 'pdf.js text layer (no OCR)', 'A4', { pdf: createPdfJsSource(pdfjs) }, { kind: 'pdf', bytes: pdf }));
-          const pdfLib = (() => {
-            try {
-              return createRequire(import.meta.url)(join(TOOLS, 'pdf-lib')) as { PDFDocument: { create(): Promise<{ embedPng(b: Uint8Array): Promise<{ width: number; height: number }>; addPage(s: [number, number]): { drawImage(i: unknown, o: Record<string, number>): void }; save(): Promise<Uint8Array> }> } };
-            } catch {
-              return null;
-            }
-          })();
+          const pdfLib = optionalRequire<{ PDFDocument: { create(): Promise<{ embedPng(b: Uint8Array): Promise<{ width: number; height: number }>; addPage(s: [number, number]): { drawImage(i: unknown, o: Record<string, number>): void }; save(): Promise<Uint8Array> }> } }>('pdf-lib');
+          if (!pdfLib && !notes.some((n) => n.startsWith('pdf-lib'))) notes.push('pdf-lib not found: scanned-PDF runs skipped.');
           if (pdfLib && hasCli) {
             const shot = await renderScreen(browser, format.spec, format.style, 1);
             const doc = await pdfLib.PDFDocument.create();
@@ -181,6 +166,7 @@ async function main() {
   }
   out.push('');
   out.push(`Totals: ${totals.runs} runs; wrong values ${totals.wrong} (preprocessed and PDF pipelines: ${totals.wrongPre}); runs leaking a colleague: ${totals.leaked}.`);
+  for (const n of notes) out.push(`Note: ${n}`);
   process.stdout.write(`${out.join('\n')}\n`);
 }
 

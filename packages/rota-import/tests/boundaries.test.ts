@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
 import { parseTesseractTsv, TesseractCliOcrEngine } from '../src/node/index';
+import { TESSERACT_BINARY } from '../bench/environment';
+import { needTools } from './helpers/tools';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = join(here, '..', 'src');
@@ -70,10 +71,9 @@ test('Tesseract TSV is parsed into a validated OcrDocument', () => {
   assert.ok(!parseTesseractTsv('not tsv').ok);
 });
 
-const hasTesseract = spawnSync('tesseract', ['--version'], { stdio: 'ignore' }).status === 0;
-
-test('TesseractCliOcrEngine: version, and malformed images fail cleanly', { skip: !hasTesseract && 'tesseract binary not installed' }, async () => {
-  const engine = new TesseractCliOcrEngine();
+test('TesseractCliOcrEngine: version, and malformed images fail cleanly', async (t) => {
+  if (!(await needTools(t, 'tesseract'))) return;
+  const engine = new TesseractCliOcrEngine({ binary: TESSERACT_BINARY });
   assert.match((await engine.version()) ?? '', /^\d+\.\d+/);
   const notImage = await engine.recognize({ bytes: new Uint8Array([1, 2, 3]), mimeType: 'image/png' });
   assert.ok(!notImage.ok && notImage.error.code === 'invalid');

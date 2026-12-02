@@ -1,52 +1,23 @@
 // PDF rotas: text-layer extraction (pure, and through pdf.js when it is installed),
 // hidden/off-page text, scanned PDFs rendered and read by OCR, malformed files.
-// pdf.js, pdf-lib and @napi-rs/canvas are not dependencies of this package: the tests
-// load them from node_modules or SYNCLIFE_NPM_TOOLS (default /opt/npm-tools/node_modules)
-// and skip when they are missing.
+// pdf.js, pdf-lib and @napi-rs/canvas are not dependencies of this package yet: they are
+// loaded from node_modules or SYNCLIFE_NPM_TOOLS, and tests that need them skip with an
+// "OCR-TOOLS-SKIP" reason when they are missing (see helpers/tools.ts).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import type { Browser } from 'playwright';
 import { buildOcrDocument } from '../fixtures/builder';
 import { renderHtml } from '../fixtures/builder';
 import { SAM_TEMPLATE, TWO_WEEK } from '../fixtures/rotas';
 import { createPdfJsSource, createRotaAdapter, documentFromPdfText, type PdfJsLike, type PdfPageText, type PdfSource } from '../src/index';
 import { TesseractCliOcrEngine } from '../src/node/index';
-import { launchBrowser, renderScreen } from '../bench/render';
+import { renderScreen } from '../bench/render';
+import { optionalImport, optionalRequire, TESSERACT_BINARY } from '../bench/environment';
+import { chrome, closeChrome, needTools } from './helpers/tools';
 import { score } from '../bench/metrics';
 import { sequentialIds, SAM_CTX } from './helpers/setup';
 
-const TOOLS = process.env.SYNCLIFE_NPM_TOOLS ?? '/opt/npm-tools/node_modules';
-const require = createRequire(import.meta.url);
-function optional<T>(id: string): T | null {
-  for (const p of [id, join(TOOLS, id)]) {
-    try {
-      return require(p) as T;
-    } catch {
-      /* next */
-    }
-  }
-  return null;
-}
-async function loadPdfJs(): Promise<PdfJsLike | null> {
-  for (const p of ['pdfjs-dist/legacy/build/pdf.mjs', pathToFileURL(join(TOOLS, 'pdfjs-dist/legacy/build/pdf.mjs')).href]) {
-    try {
-      return (await import(p)) as PdfJsLike;
-    } catch {
-      /* next */
-    }
-  }
-  return null;
-}
-
-let browser: Browser | null | undefined;
-const chrome = async () => (browser === undefined ? (browser = await launchBrowser()) : browser);
-after(async () => {
-  if (browser) await browser.close();
-});
+after(closeChrome);
+const loadPdfJs = () => optionalImport<PdfJsLike>('pdfjs-dist/legacy/build/pdf.mjs');
 
 const twoWeekTruth = TWO_WEEK.expected!;
 
@@ -100,9 +71,9 @@ test('malformed PDFs and PDFs without a reader are typed errors', async () => {
 });
 
 test('pdf.js: a real text PDF (printed by Chrome) and a garbage PDF', async (t) => {
-  const pdfjs = await loadPdfJs();
-  const b = await chrome();
-  if (!pdfjs || !b) return t.skip('pdf.js or Chrome not available');
+  if (!(await needTools(t, 'chrome', 'pdfjs'))) return;
+  const pdfjs = (await loadPdfJs())!;
+  const b = (await chrome())!;
   const page = await b.newPage();
   await page.setContent(renderHtml(TWO_WEEK.spec, { fontSize: 11 }));
   const pdf = new Uint8Array(await page.pdf({ format: 'A4', landscape: true, printBackground: true }));
@@ -117,15 +88,12 @@ test('pdf.js: a real text PDF (printed by Chrome) and a garbage PDF', async (t) 
   assert.ok(!g.ok && g.error.code === 'invalid');
 });
 
-const hasTesseract = spawnSync('tesseract', ['--version'], { stdio: 'ignore' }).status === 0;
-
 test('scanned PDF (image only): pages are rendered and read like a photo', async (t) => {
-  const pdfjs = await loadPdfJs();
-  const pdfLib = optional<{ PDFDocument: { create(): Promise<{ embedPng(b: Uint8Array): Promise<{ width: number; height: number }>; addPage(s: [number, number]): { drawImage(i: unknown, o: Record<string, number>): void }; save(): Promise<Uint8Array> }> } }>('pdf-lib');
   // pdf.js renders through its own canvas factory (@napi-rs/canvas in Node); loading a second copy of that native module crashes.
-  const canvas = optional<object>('@napi-rs/canvas');
-  const b = await chrome();
-  if (!pdfjs || !pdfLib || !canvas || !b || !hasTesseract) return t.skip('pdf.js, pdf-lib, @napi-rs/canvas, Chrome or tesseract not available');
+  if (!(await needTools(t, 'chrome', 'tesseract', 'pdfjs', 'pdf-lib', 'napi-canvas'))) return;
+  const pdfjs = (await loadPdfJs())!;
+  const pdfLib = optionalRequire<{ PDFDocument: { create(): Promise<{ embedPng(b: Uint8Array): Promise<{ width: number; height: number }>; addPage(s: [number, number]): { drawImage(i: unknown, o: Record<string, number>): void }; save(): Promise<Uint8Array> }> } }>('pdf-lib')!;
+  const b = (await chrome())!;
   const shot = await renderScreen(b, TWO_WEEK.spec, { fontSize: 15 }, 1);
   const doc = await pdfLib.PDFDocument.create();
   const img = await doc.embedPng(shot.bytes);
@@ -134,7 +102,7 @@ test('scanned PDF (image only): pages are rendered and read like a photo', async
   doc.addPage([pageW, pageH]).drawImage(img, { x: 20, y: 20, width: pageW - 40, height: pageH - 40 });
   const pdf = await doc.save();
   const source = createPdfJsSource(pdfjs);
-  const a = createRotaAdapter({ newId: sequentialIds(), pdf: source, ocrEngine: new TesseractCliOcrEngine() });
+  const a = createRotaAdapter({ newId: sequentialIds(), pdf: source, ocrEngine: new TesseractCliOcrEngine({ binary: TESSERACT_BINARY }) });
   const r = await a.extract({ kind: 'pdf', name: 'scan.pdf', bytes: pdf }, SAM_TEMPLATE, SAM_CTX);
   assert.ok(r.ok, JSON.stringify(!r.ok && r.error));
   const s = score(r.value, twoWeekTruth);
