@@ -70,3 +70,11 @@ Each entry records a decision, why it was made and what would change it. Entries
 ## ADR-017 Baseline revisions without re-approval for copy and functional content
 - **Decision:** Following the owner's 2 Dec 00:36 instruction ("Do not request further visual approval unless a significant design change is necessary"), the lead promotes baseline changes that alter only copy, data or newly working controls in existing component styles. Examples: stale prototype text, an export button in the existing outline style, sign-in screens in the approved visual language. Each promotion is recorded in `docs/design/approved/MANIFEST.json` `revisions` with its reason and the replaced or added files. Layout, colour, type or component changes are significant and go back to the owner.
 - **Evidence:** two revisions on 2 Dec (15 promoted proposals; six copy/export rebaselines). Each was reviewed side by side by the lead. Strict visual check: 58/58.
+
+### Review 01 rulings (ChatGPT, `fb58de2`, 2 Dec 2026)
+- **ADR-014:** conditionally approved. `'wasm-unsafe-eval'` only where required; `worker-src` limited to trusted local assets; no general `'unsafe-eval'` or remote executable code; CSP and real OCR tested under the actual packaged shells; processing local by default (ISS-028).
+- **ADR-016:** confirmed. Longest windows is duration-first; unknown coverage stays unknown. A timed absence counts as free only with confirmed coverage and explicit absence semantics (ISS-043).
+- **ADR-017:** amended. Copy-only changes in the approved visual language are allowed; no automatic rebaseline of unintended differences; every rebaseline records its source and diff. Significant visual changes need owner approval (ISS-046).
+- **Contract v0.3:** drafting approved, not accepted. Deduplicate platform-005 and rota-003; version and test migrations (ISS-035).
+- **CI:** Tesseract CLI installed in CI; mandatory OCR tests must not skip silently; dependencies pinned, lockfile committed, `npm ci` (ISS-002, ISS-037).
+- **Native OCR:** approved in principle, pending dependency approval and real-device testing. No cloud OCR uploads (ISS-029).

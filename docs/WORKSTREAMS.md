@@ -71,3 +71,20 @@ npm run build && npm run test:e2e # UI bundle and Playwright checks
 
 ## Non-negotiables (unchanged)
 No production deployment, cloud activation, paid service, public installer publication, real rota photos or personal data. Local throwaway services for tests are fine. Workflows stay manual-dispatch; the owner runs them.
+
+# Sprint 3 kickoff (2 December 2026, 03:03)
+
+**Authority:** owner instruction "ENGINEERING CONTINUATION AUTHORISED" (2 Dec 03:03) and ChatGPT review 01 (`docs/reviews/CHATGPT-SPRINT-2-REVIEW-01.md`, `fb58de2`). Priorities, in order: **CI repair, security hardening, data integrity, local OCR activation, preparation of installable builds.** Keep the approved Day/Night designs. Keep zero-cost iOS distribution and Android APK sideloading. No merge to `main`, production infrastructure, purchases or published installers without approval. Independent streams do not wait for each other.
+
+**Baseline:** every stream branch fast-forwarded to `integration` `fb58de2`. Contract v0.2.0 stays in force until the v0.3 plan is reviewed (ISS-035).
+
+| Stream | Sprint 3 scope (issue IDs from `docs/ISSUES.md`) |
+| --- | --- |
+| Lead | CI repair (ISS-042, ISS-037, ISS-047): renderer and font pinned to the baseline's, independent required jobs, evidence artifacts. Reproducible lockfile (ISS-002). Contract v0.3 plan (ISS-035). Integration, reviews, issue register. |
+| A UI | Browser OCR registration through a shell-provided engine (ISS-028, UI side); back out of a server sign-in keeps the current household (ISS-030); "can't reach the server" message (ISS-032); offline undo path of SL-DATA-001 (ISS-031); lazy rota chunk if possible without changing the `file://` bundle (ISS-034). No visual change without a recorded baseline revision. |
+| B Engine | Timed-absence semantics with confirmed coverage only; overlaps, buffers and unknown coverage tested (ISS-043). Engine items for v0.3. |
+| C Sync | SL-SEC-001..004 (ISS-038..041); SL-DATA-001 server and cache paths (ISS-031); zero-cost household server hosting comparison without assuming an always-on Mac (ISS-044). |
+| D Rota import | SL-DATA-001 approve/undo path with C (ISS-031); mandatory-tools test mode so CI cannot silently skip (ISS-037); no build-machine paths in source (ISS-036); a lazily loaded browser engine factory for the shells (ISS-028); synthetic benchmark kept current. |
+| E Platform | ADR-014 under its conditions (ISS-028): `'wasm-unsafe-eval'` opt-in for the PWA and desktop CSPs, OCR assets served from the app origin and loaded on first use, real OCR tested under the PWA and desktop shells. Native OCR registration prepared behind dependency approval (ISS-029). Installable builds prepared: zero-cost PWA hosting options, SideStore and free iOS signing, direct APK (ISS-045). Nothing published or run. |
+
+Cross-stream items: ISS-031 needs one shared test (C and D) and the UI path (A). Ownership is unchanged from sprint 2. `.github/workflows/ci.yml` is lead-owned; `platform-*.yml` stays with E.
