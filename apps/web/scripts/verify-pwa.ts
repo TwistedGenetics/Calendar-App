@@ -240,14 +240,30 @@ interface PngDiff {
   sizeMatch: boolean;
   /** Bounding box of the differing pixels (null when identical). */
   box: { x0: number; y0: number; x1: number; y1: number } | null;
+  /** Differing pixels outside the given region (0 when no region was given). */
+  outside: number;
 }
-async function comparePngs(browser: Browser, a: Buffer, b: Buffer): Promise<PngDiff> {
+
+/**
+ * Against docs/design/approved, use the visual gate's own metric (apps/ui/scripts/visual-lib.mjs,
+ * ADR-018): a pixel differs only when a channel is off by more than 24. CI renders with the
+ * official Chrome for Testing build of the baseline's version, whose anti-aliasing of rotated text
+ * differs by a few levels from the baseline machine's build (CI run 46810004320). Two renders from
+ * the same run (PWA vs plain bundle) are still compared exactly (threshold 0).
+ */
+const BASELINE_CHANNEL_THRESHOLD = 24;
+/** Share of pixels allowed to differ outside an expected region (the visual gate's ratio). */
+const MAX_OUTSIDE_REGION = 0.0002;
+
+interface Region { x: number; y: number; width: number; height: number }
+
+async function comparePngs(browser: Browser, a: Buffer, b: Buffer, opts: { channelThreshold?: number; region?: Region | null } = {}): Promise<PngDiff> {
   const page = await browser.newPage();
   // tsx (esbuild keepNames) wraps named inner functions in __name(); provide it in the page.
   await page.evaluate('globalThis.__name = globalThis.__name || ((f) => f)');
   try {
     return await page.evaluate(
-      async ([da, db]) => {
+      async ([da, db, threshold, region]) => {
         const load = (src: string) =>
           new Promise<HTMLImageElement>((resolve, reject) => {
             const img = new Image();
@@ -256,7 +272,7 @@ async function comparePngs(browser: Browser, a: Buffer, b: Buffer): Promise<PngD
             img.src = src;
           });
         const [ia, ib] = await Promise.all([load(da), load(db)]);
-        if (ia.naturalWidth !== ib.naturalWidth || ia.naturalHeight !== ib.naturalHeight) return { mismatch: 1, diff: -1, pixels: 0, sizeMatch: false, box: null };
+        if (ia.naturalWidth !== ib.naturalWidth || ia.naturalHeight !== ib.naturalHeight) return { mismatch: 1, diff: -1, pixels: 0, sizeMatch: false, box: null, outside: -1 };
         const read = (img: HTMLImageElement) => {
           const c = document.createElement('canvas');
           c.width = img.naturalWidth;
@@ -268,20 +284,23 @@ async function comparePngs(browser: Browser, a: Buffer, b: Buffer): Promise<PngD
         const pa = read(ia);
         const pb = read(ib);
         let diff = 0;
+        let outside = 0;
         let box: { x0: number; y0: number; x1: number; y1: number } | null = null;
         const width = ia.naturalWidth;
         for (let i = 0; i < pa.length; i += 4) {
-          if (pa[i] !== pb[i] || pa[i + 1] !== pb[i + 1] || pa[i + 2] !== pb[i + 2] || pa[i + 3] !== pb[i + 3]) {
+          const delta = Math.max(Math.abs(pa[i]! - pb[i]!), Math.abs(pa[i + 1]! - pb[i + 1]!), Math.abs(pa[i + 2]! - pb[i + 2]!), Math.abs(pa[i + 3]! - pb[i + 3]!));
+          if (delta > threshold) {
             diff++;
             const x = (i / 4) % width;
             const y = Math.floor(i / 4 / width);
             box = box ? { x0: Math.min(box.x0, x), y0: Math.min(box.y0, y), x1: Math.max(box.x1, x), y1: Math.max(box.y1, y) } : { x0: x, y0: y, x1: x, y1: y };
+            if (region && !(x >= region.x && y >= region.y && x <= region.x + region.width && y <= region.y + region.height)) outside++;
           }
         }
         const pixels = pa.length / 4;
-        return { mismatch: diff / pixels, diff, pixels, sizeMatch: true, box };
+        return { mismatch: diff / pixels, diff, pixels, sizeMatch: true, box, outside };
       },
-      [`data:image/png;base64,${a.toString('base64')}`, `data:image/png;base64,${b.toString('base64')}`] as const,
+      [`data:image/png;base64,${a.toString('base64')}`, `data:image/png;base64,${b.toString('base64')}`, opts.channelThreshold ?? 0, opts.region ?? null] as const,
     );
   } finally {
     await page.close();
@@ -763,7 +782,7 @@ async function main(): Promise<void> {
       const controlShot = await render(control.base);
       const approved = await readFile(path.join(APPROVED, screen.file));
       const vsControl = await comparePngs(browser, pwaShot.png, controlShot.png);
-      const vsApproved = await comparePngs(browser, pwaShot.png, approved);
+      const vsApproved = await comparePngs(browser, pwaShot.png, approved, { channelThreshold: BASELINE_CHANNEL_THRESHOLD });
       await check(`${screen.file}: PWA matches the plain UI bundle and the approved screen (tolerance ${pct(MAX_MISMATCH)} of pixels)`, async () => {
         assert(pwaShot.issues.length === 0, pwaShot.issues.join(' | '));
         assert(vsControl.sizeMatch && vsControl.mismatch <= MAX_MISMATCH, `vs control ${pct(vsControl.mismatch)}`);
@@ -791,22 +810,19 @@ async function main(): Promise<void> {
     const ocrRota = await rotaShot(pwa.base);
     if (takeShots) await writeFile(path.join(SHOTS, 'pwa-ocr-rota-upload-desktop-dark-1440x900.png'), ocrRota.png);
     await check(`desktop-dark-09-rota-upload.png: the strict build matches the approved screen (tolerance ${pct(MAX_MISMATCH)})`, async () => {
-      const d = await comparePngs(browser, strictRota.png, approvedRota);
+      const d = await comparePngs(browser, strictRota.png, approvedRota, { channelThreshold: BASELINE_CHANNEL_THRESHOLD });
       assert(strictRota.issues.length === 0, strictRota.issues.join(' | '));
       assert(d.sizeMatch && d.mismatch <= MAX_MISMATCH, `vs approved ${pct(d.mismatch)}`);
       return `vs approved ${px(d)}`;
     });
     await check('desktop-dark-09-rota-upload.png with OCR: differs only inside the Import details card (the UI’s existing copy for an available engine)', async () => {
-      const d = await comparePngs(browser, ocrRota.png, approvedRota);
       assert(ocrRota.issues.length === 0, ocrRota.issues.join(' | '));
-      assert(d.sizeMatch && ocrRota.card, 'size or card');
+      assert(ocrRota.card, 'card');
       const card = ocrRota.card!;
-      const box = d.box;
-      if (box) {
-        const inside = box.x0 >= card.x && box.y0 >= card.y && box.x1 <= card.x + card.width && box.y1 <= card.y + card.height;
-        assert(inside, `changes at ${JSON.stringify(box)} outside the card ${JSON.stringify(card)}`);
-      }
-      return `${px(d)} differ, all inside the card at x ${Math.round(card.x)}-${Math.round(card.x + card.width)}, y ${Math.round(card.y)}-${Math.round(card.y + card.height)}${box ? ` (changed area x ${box.x0}-${box.x1}, y ${box.y0}-${box.y1})` : ''}`;
+      const d = await comparePngs(browser, ocrRota.png, approvedRota, { channelThreshold: BASELINE_CHANNEL_THRESHOLD, region: card });
+      assert(d.sizeMatch, 'size');
+      assert(d.outside / d.pixels <= MAX_OUTSIDE_REGION, `${d.outside} px differ outside the card ${JSON.stringify(card)} (allowed ${pct(MAX_OUTSIDE_REGION)}); changed area ${JSON.stringify(d.box)}`);
+      return `${px(d)} differ, ${d.outside} px outside the card at x ${Math.round(card.x)}-${Math.round(card.x + card.width)}, y ${Math.round(card.y)}-${Math.round(card.y + card.height)}${d.box ? ` (changed area x ${d.box.x0}-${d.box.x1}, y ${d.box.y0}-${d.box.y1})` : ''}`;
     });
 
     // The same screen rendered from the offline shell cache.
@@ -823,7 +839,7 @@ async function main(): Promise<void> {
       await p.waitForSelector('.m-topbar-title');
       const png = await screenshot(p);
       await c.close();
-      const diff = await comparePngs(browser, png, await readFile(path.join(APPROVED, 'mobile-dark-02-month.png')));
+      const diff = await comparePngs(browser, png, await readFile(path.join(APPROVED, 'mobile-dark-02-month.png')), { channelThreshold: BASELINE_CHANNEL_THRESHOLD });
       assert(response?.fromServiceWorker(), 'not served by the worker');
       assert(diff.sizeMatch && diff.mismatch <= MAX_MISMATCH, `vs approved ${pct(diff.mismatch)}`);
       return `vs approved ${px(diff)}`;
