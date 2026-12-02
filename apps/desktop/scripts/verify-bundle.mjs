@@ -180,9 +180,10 @@ async function main() {
     check('protocol handler registered for app', () => assert.equal(rec.protocolHandler.scheme, 'app'));
     const index = await handler({ url: 'app://synclife/index.html', method: 'GET' });
     const csp = index.headers.get('content-security-policy');
-    check('UI served with CSP and nosniff', () => {
+    check('UI served with a hash-free CSP and nosniff', () => {
       assert.equal(index.status, 200);
-      assert.match(csp, /default-src 'none'; script-src 'self'; style-src 'self'/);
+      assert.match(csp, /default-src 'none'; script-src 'self'; style-src 'self';/);
+      assert.doesNotMatch(csp, /sha256-|nonce-|unsafe-/);
       assert.equal(index.headers.get('x-content-type-options'), 'nosniff');
     });
     const traversal = await handler({ url: 'app://synclife/..%2f..%2fpackage.json', method: 'GET' });

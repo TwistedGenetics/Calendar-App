@@ -81,3 +81,11 @@ test('preload exposes only the validated bridge', async () => {
   assert.doesNotMatch(bridge, /ipc\.(send|on|sendSync)\(|ipcRenderer\b(?!Like)/);
   assert.doesNotMatch(bridge + preload, /node:|from 'fs'|from 'path'|process\./);
 });
+
+test('desktop build has no style-hash workaround left (platform-002 landed)', async () => {
+  const main = await readFile(path.join(root, 'src/main.ts'), 'utf8');
+  const build = await readFile(path.join(root, 'scripts/build.mjs'), 'utf8');
+  assert.doesNotMatch(main, /STYLE_HASHES|styleHashes/);
+  assert.doesNotMatch(build, /computeUiStyleHashes|STYLE_HASHES/);
+  assert.match(build, /assertNoInlineCode\(await readFile\(path\.join\(uiDist, 'index\.html'\)/, 'build refuses inline code in the UI entry page');
+});

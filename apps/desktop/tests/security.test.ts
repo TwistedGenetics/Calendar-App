@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildContentSecurityPolicy, securityHeaders, validateCspHash, validateHttpsOrigin } from '../src/security/csp';
+import { buildContentSecurityPolicy, securityHeaders, validateHttpsOrigin } from '../src/security/csp';
 import { APP_ENTRY_URL, APP_SCHEME_PRIVILEGES, isAppUrl } from '../src/security/origin';
 import {
   ALLOWED_RENDERER_PERMISSIONS,
@@ -68,15 +68,11 @@ test('CSP connect-src accepts only bare https origins', () => {
   }
 });
 
-test('CSP style-src admits only exact sha256 hashes, never unsafe-inline', () => {
-  const hash = 'sha256-NIzUT7UI4173TuGsIX3XYxRRtVblrF/xQ8jkdf/Keb8=';
-  const csp = buildContentSecurityPolicy({ styleHashes: [hash] });
-  assert.match(csp, /style-src 'self' 'sha256-NIzUT7UI4173TuGsIX3XYxRRtVblrF\/xQ8jkdf\/Keb8=';/);
+test('CSP style-src is hash-free: the UI ships its tokens as static CSS (platform-002)', () => {
+  const csp = buildContentSecurityPolicy({ connectSrc: ['https://api.example.test'] });
+  assert.match(csp, /style-src 'self';/);
   assert.match(csp, /script-src 'self';/);
-  assert.doesNotMatch(csp, /unsafe/);
-  for (const bad of ["'unsafe-inline'", 'sha256-short=', 'sha384-NIzUT7UI4173TuGsIX3XYxRRtVblrF/xQ8jkdf/Keb8=', `${hash}; script-src *`]) {
-    assert.throws(() => validateCspHash(bad), Error, bad);
-  }
+  assert.doesNotMatch(csp, /sha256-|nonce-|unsafe/);
 });
 
 test('security headers include CSP, nosniff and no-store', () => {
