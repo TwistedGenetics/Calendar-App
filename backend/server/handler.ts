@@ -257,7 +257,13 @@ export function createRequestHandler(options: HandlerOptions): SyncHandler {
       }
     }
 
-    const args = decodeArgs(method, { ...(match[1] !== undefined ? { id: decodeURIComponent(match[1]) } : {}), cursor: new URL(request.url).searchParams.get('cursor') }, body);
+    let id: string | undefined;
+    try {
+      id = match[1] === undefined ? undefined : decodeURIComponent(match[1]);
+    } catch {
+      return result(err('invalid', 'Malformed identifier in the path', { issues: [{ path: 'id', message: 'Expected UUID' }] }), origin);
+    }
+    const args = decodeArgs(method, { ...(id !== undefined ? { id } : {}), cursor: new URL(request.url).searchParams.get('cursor') }, body);
     const r = await dispatchToBackend(core, token ?? '', method, args);
 
     if (method === 'signIn' && accountKey !== null) {

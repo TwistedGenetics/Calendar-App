@@ -233,6 +233,7 @@ describe('hostile input', () => {
       errOf(await api(t.url, 'POST', '/v1/auth/sign-in', { body: { email: "o'hara--@example.test", password: "' OR '1'='1" } }), 401);
       errOf(await api(t.url, 'GET', `/v1/changes?cursor=${encodeURIComponent("' OR 1=1 --")}`, { token: tokens.jamie }), 400);
       errOf(await api(t.url, 'POST', `/v1/events/${encodeURIComponent("1' OR '1'='1")}/delete`, { token: tokens.jamie, body: { meta: rev(1) } }), 400);
+      errOf(await api(t.url, 'POST', '/v1/events/%E0%A4%A/delete', { token: tokens.jamie, body: { meta: rev(1) } }), 400, 'invalid', 'malformed escape');
       errOf(await api(t.url, 'PATCH', `/v1/calendars/${encodeURIComponent("x' OR 1=1")}`, { token: tokens.jamie, body: { patch: { name: 'x' }, meta: rev(1) } }), 400);
       errOf(await api(t.url, 'POST', '/v1/events/query', { token: tokens.jamie, body: { query: { window: WINDOW, calendarIds: ["' OR 1=1 --"] } } }), 400);
       const tables = t.server.store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[];
