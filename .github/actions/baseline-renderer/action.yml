@@ -37,7 +37,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        rev=$(node -p "require('playwright-core/browsers.json').browsers.find(b => b.name === 'chromium').revision")
+        rev=$(node -p "require('./node_modules/playwright-core/browsers.json').browsers.find(b => b.name === 'chromium').revision")
         dir="$RUNNER_TEMP/pw-browsers"
         base="https://storage.googleapis.com/chrome-for-testing-public/${{ inputs.chrome-version }}/linux64"
         mkdir -p "$dir/chromium_headless_shell-$rev" "$dir/chromium-$rev"
