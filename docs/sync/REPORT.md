@@ -106,3 +106,41 @@ Written by the Stream C agent. Branch `feature/sync` from integration `70eda15`.
 **Hosting (ISS-044):** see [HOSTING.md](HOSTING.md). Recommendation for the owner: an always-on home device with Tailscale; fallback: Oracle Cloud Always Free in London.
 
 **Limitations:** realtime and limits are in memory (one process per database); the TLS certificate is read at start (restart after renewal); offline `restoreEvent` still returns `offline` by contract (sync-004 option 3); deleted content stays in device caches until sign-out (retention is an owner decision).
+
+# Sprint 4 (2 Dec 2026)
+
+Written by the Stream C agent. Branch `feature/sync` from integration `26a345d`, with integration `36010a1` (contract v0.3.0) merged in `66ca0e5`. New proposal: sync-005.
+
+**Commits:**
+- `64936d7` sync-004: offline restore
+- `974b5bd` ui-008: transport reasons and per-server namespaces
+- `66ca0e5` merge of v0.3
+- `8ca5ab1` v0.3 adoption, part 1
+- `9eb38a0` ADR-020 persistent sign-in, SQLite schema v2
+- `5b68ac7` ADR-021 retention in clients and over HTTP
+- `0121edf` PostgreSQL 0003
+- `611ad26` retention keeps a named series
+- `17ae7d6` sync-005
+- `e9ace79` lifetime and retention flags
+- `1b59fa5` SESSIONS.md
+
+**Tests (agent run, 2 Dec):**
+
+| Command | Result |
+| --- | --- |
+| `packages/sync/tests` + `backend/tests/server-*.test.ts` | 245/245 |
+| `npm run test:rls` | 35/35 |
+| `npm run typecheck` | 0 errors |
+| `npm test` | 805 passed, 2 failed, 2 skipped, 1 todo out of 810 |
+
+- The two `npm test` failures are `apps/ui/tests/unit/switching.test.ts` ISS-030 and ISS-032. They wait on Stream A's ui-008 adoption: drop the UI's own key namespacing, and read `ContractError.reason` in `diagnose()`.
+- The two skipped tests are the optional OCR tools.
+- The todo is Stream A's ISS-031.
+
+**Mutation checks:** each change below was reverted and the tests failed:
+- reuse revocation, the thumbprint check and the proof replay cache;
+- `cursor_expired` and reconciliation;
+- the PostgreSQL `restore_expired` check, the `leave_covers_work` restore comparison, the cursor check, the source-shape `coalesce`, the membership revocation of session families, and the series rule;
+- the series rule in the memory and SQLite stores.
+
+**Protocol and decisions:** see [SESSIONS.md](SESSIONS.md) (lifetimes are an owner decision) and the server README (retention, upgrades, flags).
