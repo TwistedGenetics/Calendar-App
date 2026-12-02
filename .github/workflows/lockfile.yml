@@ -1,0 +1,52 @@
+# Generates package-lock.json from the manifests (ISS-002, SL-BUILD-002). The build
+# machine cannot reach the npm registry; GitHub's runner can. Read-only: it never
+# commits. The lockfile is uploaded as an artifact and printed (gzip + base64) in the
+# log so the lead can commit it; CI then switches to `npm ci`.
+# Triggers: manual, or a push to the ci/lockfile branch. No secrets, no publishing.
+name: Lockfile
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ci/lockfile']
+
+permissions:
+  contents: read
+
+jobs:
+  lockfile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Resolve the dependency tree (no install scripts, no node_modules)
+        run: |
+          node --version && npm --version
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          sha256sum package-lock.json
+          wc -c package-lock.json
+      - name: Direct dependency versions as resolved
+        run: |
+          node -e "
+            const lock = require('./package-lock.json');
+            for (const [p, m] of Object.entries(lock.packages)) {
+              if (!p || p.startsWith('node_modules/')) continue;
+              for (const k of ['dependencies', 'devDependencies']) for (const n of Object.keys(m[k] || {})) {
+                const r = lock.packages['node_modules/' + n] || lock.packages[p + '/node_modules/' + n];
+                console.log((p || '.') + ' ' + k + ' ' + n + ' ' + (m[k][n]) + ' -> ' + (r ? r.version : '(workspace)'));
+              }
+            }"
+      - name: Lockfile for the lead (gzip, base64)
+        run: |
+          echo '::group::package-lock.json.gz.b64'
+          gzip -9 -n -c package-lock.json | base64 -w 0
+          echo
+          echo '::endgroup::'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-lock
+          path: package-lock.json
+          retention-days: 30
