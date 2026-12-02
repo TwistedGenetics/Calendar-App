@@ -12,15 +12,19 @@
     "apps/*"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p apps/desktop/tsconfig.json && tsc --noEmit -p apps/mobile/tsconfig.json",
-    "test": "node --import tsx --test \"packages/*/tests/**/*.test.ts\" \"apps/ui/tests/unit/*.test.ts\" \"apps/desktop/tests/**/*.test.ts\" \"apps/mobile/tests/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p apps/desktop/tsconfig.json && tsc --noEmit -p apps/mobile/tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json && tsc --noEmit -p backend/tsconfig.json",
+    "test": "node --import tsx --disable-warning=ExperimentalWarning --test \"packages/*/tests/**/*.test.ts\" \"apps/ui/tests/unit/*.test.ts\" \"apps/desktop/tests/**/*.test.ts\" \"apps/mobile/tests/**/*.test.ts\" \"apps/web/tests/**/*.test.ts\" \"backend/tests/server-*.test.ts\"",
     "test:contracts": "node --import tsx --test \"packages/contracts/tests/*.test.ts\"",
     "build": "node apps/ui/scripts/build.mjs",
     "build:single": "node apps/ui/scripts/build.mjs --single",
     "dev": "node apps/ui/scripts/dev.mjs",
     "test:e2e": "node apps/ui/scripts/e2e.mjs",
     "screenshots": "node apps/ui/scripts/e2e.mjs --screenshots",
-    "verify": "npm run typecheck && npm test && npm run build && npm run test:e2e"
+    "verify": "npm run typecheck && npm test && npm run build && npm run test:e2e",
+    "test:rls": "node --import tsx --test backend/tests/rls.test.ts",
+    "server": "node --import tsx --disable-warning=ExperimentalWarning backend/server/main.ts",
+    "build:web": "node apps/ui/scripts/build.mjs && node --import tsx apps/web/scripts/build.ts",
+    "test:pwa": "node --import tsx apps/web/scripts/verify-pwa.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

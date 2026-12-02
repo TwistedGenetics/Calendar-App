@@ -31,3 +31,7 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+      # PWA shell: manifest, service worker, offline reload, installability (headless Chromium).
+      - run: npm run build:web && npm run test:pwa
+      # Row-level security on a throwaway local PostgreSQL cluster (binaries preinstalled on ubuntu runners).
+      - run: npm run test:rls
