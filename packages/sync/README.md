@@ -76,7 +76,7 @@ Demo mode (no server), same shape: `createLocalConnection(createMemoryBackend(),
 
 ## Cache and queue
 
-Keys (prefix `synclife.sync.v1:`): `meta` (cursor, user and household IDs, last sync, queue sequence), `session` (names and initials), `calendars`, `event:<id>` (last confirmed version; tombstones without notes or location), `queue`, `conflicts` (with `base` when known), `rejected` (IDs, error code, message and reason only). Never cached: tokens, passwords, invite codes, other households' data. Everything loaded is re-validated; unreadable entries are dropped and a full re-pull is forced. The cache is not encrypted by this package: platform stores should use OS-protected storage.
+Keys (prefix `synclife.sync.v1:`): `meta` (cursor, user and household IDs, last sync, queue sequence), `session` (names and initials), `calendars`, `event:<id>` (last confirmed version; tombstones keep every field, so restore and undo are exact: SL-DATA-001), `meta.format` (2; a cache without it is re-pulled once to replace older, redacted tombstones), `queue`, `conflicts` (with `base` when known), `rejected` (IDs, error code, message and reason only). Never cached: tokens, passwords, invite codes, other households' data. Everything loaded is re-validated; unreadable entries are dropped and a full re-pull is forced. The cache is not encrypted by this package: platform stores should use OS-protected storage.
 
 ## Tests
 
