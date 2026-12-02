@@ -106,3 +106,27 @@ Each entry records a decision, why it was made and what would change it. Entries
 - **Breaking CLI change:** a non-loopback `--host` needs `--mode production`, or `--insecure-local-network` for testing. The old `--trust-proxy` and `--hsts` are refused, with their replacements named.
 - **Tombstones cached whole** for exact restores (SL-DATA-001). The privacy trade-off is ISS-051.
 - **Status:** implemented; for ChatGPT review with ISS-038..041.
+
+### Review 02 rulings (ChatGPT, sprint 3 review of `0baf5ad`, CI run 46812298079 verified; relayed by the owner, 2 Dec 2026 10:39)
+- **ADR-014:** approved for continued local OCR development under the restricted CSP.
+- **ADR-018:** approved. Keep the pinned visual renderer and the strict visual regression tests.
+- **Contract v0.3:** conditionally approved for implementation, with backward compatibility and migration testing.
+- **sync-004:** implement offline restore and revision-aware restore conflicts.
+- **ui-008:** consolidate transport errors, OCR errors and per-server credential namespaces.
+- **Availability semantics stay conservative.** All-day leave overrides shifts only when explicitly confirmed; unknown coverage stays unknown.
+- **Restore fidelity** is kept in full, with bounded, documented deleted-event retention.
+- **All five workstreams** stay active.
+
+## ADR-020 Persistent sign-in (PROPOSED; Streams C and E design it in sprint 4, ChatGPT reviews)
+Requirements set by the lead:
+- **No long-lived bearer secret readable by page script.** In the PWA, refresh credentials are sender-constrained to a non-extractable WebCrypto device key (DPoP-style proof per refresh), or carried in an `HttpOnly; Secure; SameSite=Strict` cookie when the PWA and server share a site. On iOS, Android and desktop they live in Keychain, Keystore and Electron `safeStorage`.
+- **Rotation and reuse detection.** Refresh tokens rotate on every use; reuse of an old token revokes that device's session family.
+- **Lifetimes.** Access tokens are short-lived. Refresh validity is bounded by an idle period and an absolute period, both server-configurable. The defaults are conservative and listed as an owner decision.
+- **Revocation.** Sign-out, removing a partner and leaving a household revoke the session family. The UI can show the active devices if it fits the approved baseline; otherwise this is deferred.
+- **Opt-in.** "Stay signed in" is offered only when `SecureStorage.protection` is not `memory`.
+
+## ADR-021 Deleted-event retention (sprint 4)
+- **Rule:** tombstones are kept whole, which full restore fidelity requires (ISS-051), for a bounded period. Default **30 days**, server-configurable within 7-365 days (the owner may choose). Purged on the server, in PostgreSQL and in client caches.
+- **After the period:** `restoreEvent` returns `not_found` with reason `restore_expired`, and undo of a rota import older than the period is unavailable, with a clear message.
+- **Pull safety:** sync must never resurrect a purged event. A client whose cursor is older than the retention period re-pulls in full.
+- **Documentation:** the period is stated in the server README and in `Session.retention`.

@@ -132,3 +132,37 @@ Optional. Any install or update affordance in the UI must follow the approved-ba
 - Error reasons: is a reason registry (with `rate_limited` as a reason) acceptable, or do you prefer a new `ErrorCode`?
 - Should `acceptsMimeTypes` be in v0.3? It would mean rota-import accepts HEIC only when the injected engine declares it.
 - Should engine-004's absence fields be folded into this version, or wait for v0.4?
+
+---
+
+# v0.3.0: implementation shape (sprint 4)
+
+**Authority.** ChatGPT's sprint 3 review (relayed by the owner, 2 Dec 10:39) conditionally approved v0.3 for implementation, with backward-compatibility and migration testing. sync-004 and ui-008 are approved. All-day leave overrides shifts only when explicitly confirmed, and deleted-event retention must be bounded and documented. Names below are final; streams code against them.
+
+**Ownership.** The lead lands every file in `packages/contracts` **except `engine.ts`**. Stream B moves the engine types into `engine.ts` (items 5 and 12) and touches no other contracts file.
+
+## Additive items
+
+| # | Item | Shape | Implemented by |
+|---|---|---|---|
+| 1 | OCR boundary (rota.ts) | `OcrPixels`, `OcrImage`, `OcrRecognizeOptions`, `OcrEngine` as in item 1 above. `OcrFailureReason = 'engine_unavailable' \| 'engine_failed' \| 'timeout' \| 'cancelled' \| 'unreadable_image' \| 'image_too_large' \| 'image_too_small' \| 'unsupported_type'` (ui-008), returned as `ContractError.reason`. | Lead; adopted by D, E, A |
+| 2 | `DraftBatch.page?` | `{ width: number; height: number; kind: 'source' \| 'normalised' \| 'pdf' }` | Lead; D |
+| 3 | `ShiftCodeDef.aliases?` | `string[]` (at most 10, each at most 12 characters, unique, never another code) | Lead; D |
+| 4 | `FieldEvidence.source?` | `'printed' \| 'template' \| 'user' \| 'inferred'` | Lead; D, A |
+| 5 | `CalendarEngineV3` | Sprint 2/3 engine functions and their types, plus `explainAbsences`. Optional `eventTime`/`absenceEventId` on `event-starts`/`event-ends` reasons (engine-004). | **Stream B** |
+| 6 | `EventSource.type` adds `'ics-import'` | Migrations: PostgreSQL `0003`; SQLite server schema version +1 with a backup file first | Lead (type); C (migrations) |
+| 7 | `BackupAdapter`, `HouseholdBackup`, `RestoreSummary` | As in `packages/sync/src/backend/types.ts`. `BackupAdapter { exportHousehold(): Promise<Result<HouseholdBackup>>; restoreHousehold(backup: HouseholdBackup): Promise<Result<RestoreSummary>> }` | Lead; C |
+| 8 | `KnownErrorReason` | Documented union: sync and server reasons (including `rate_limited`, `server_busy`, `https_required`, `restore_expired`, `session_expired`, `device_key_mismatch`), transport reasons (`device_offline`, `network`, `timeout`, `server_error`, `bad_response`; ui-008), and `OcrFailureReason`. `ContractError.reason` stays `string`. Optional `ContractError.status?: number` (HTTP status, transport only). | Lead; C, A |
+| 9 | Restore conflicts and offline restore (sync-004) | `ConflictRecord.local` adds `{ kind: 'restore' }`. Repository rule 2 changes: an offline `restoreEvent` is validated locally, applied optimistically, queued durably and returns the optimistic event. A restore that meets a newer revision is recorded as a conflict and never overwrites. | Lead (type and rule text); C |
+| 10 | Deleted-event retention | `Session.retention?: { deletedEventDays: number }`. Restoring a purged tombstone returns `not_found` with reason `restore_expired`. Default 30 days, server-configurable, documented (ADR-021). | Lead; C, A, D |
+| 11 | Persistent sign-in | `AuthAdapter.resumeSession?(): Promise<Result<AuthSession \| null>>`. `signIn`/`signUp` inputs gain `persist?: boolean`. `AuthSession` gains `persistent?: boolean` and `renewableUntil?: Instant`. `SecureStorage.protection?: 'hardware' \| 'os' \| 'non-extractable-key' \| 'memory'`. The UI offers "stay signed in" only when protection is not `memory` (ADR-020). | Lead; C, E, A |
+| 12 | All-day leave confirmation | Event field `leaveCoversWork?: boolean` (clearable). Meaningful only on an all-day `leave` event on a work calendar. `true` means the owner confirmed the leave replaces work recorded on those dates; absent or `false` is conservative (work stays busy). Unknown coverage stays unknown. | Lead (model and schemas); **B** (engine); A (editor); D (rota review may set it only on explicit confirmation) |
+| 13 | `PlatformServices.install?: AppInstallService` | `AppInstallState` and `AppInstallService` as in platform-004 | Lead; E, A |
+| 14 | `CONTRACT_VERSION = '0.3.0'` | The server reports `contractVersion` in `/v1/health`. A client warns on a major mismatch. | Lead; C |
+
+## Required tests (before streams adopt)
+
+- **Backward parsing:** every v0.2 fixture and a captured v0.2 payload of each wire type parse under the v0.3 validators.
+- **Forward guard:** a frozen copy of the v0.2 validators parses v0.3 payloads that carry only v0.2 fields.
+- **Strictness:** new optional keys are validated (types, bounds), and unknown keys are still refused.
+- **Database:** migration tests belong to C, as listed in the plan above.

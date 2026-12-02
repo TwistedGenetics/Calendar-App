@@ -88,3 +88,32 @@ No production deployment, cloud activation, paid service, public installer publi
 | E Platform | ADR-014 under its conditions (ISS-028): `'wasm-unsafe-eval'` opt-in for the PWA and desktop CSPs, OCR assets served from the app origin and loaded on first use, real OCR tested under the PWA and desktop shells. Native OCR registration prepared behind dependency approval (ISS-029). Installable builds prepared: zero-cost PWA hosting options, SideStore and free iOS signing, direct APK (ISS-045). Nothing published or run. |
 
 Cross-stream items: ISS-031 needs one shared test (C and D) and the UI path (A). Ownership is unchanged from sprint 2. `.github/workflows/ci.yml` is lead-owned; `platform-*.yml` stays with E.
+
+# Sprint 4 kickoff (2 December 2026, 10:39)
+
+**Authority.** The owner's message of 2 Dec 10:39, relaying ChatGPT's sprint 3 review of `0baf5ad`; rulings are in `docs/DECISIONS.md` under "Review 02". Every stream branch starts from `integration` at the kickoff commit.
+
+**Priorities:**
+1. v0.3 contract migration
+2. offline restore test
+3. secure persistent mobile and PWA sign-in
+4. mobile CSP
+5. native OCR ready for physical devices
+6. image preprocessing off the UI thread
+7. first build candidates (DMG, IPA, APK, PWA)
+8. real-world rota acceptance tests prepared
+9. accessibility and Safari testing
+10. approved Day/Night designs maintained
+
+**Still forbidden without owner approval:** paid services, an Apple Developer membership, production infrastructure, publishing installers.
+
+| Stream | Sprint 4 scope |
+| --- | --- |
+| Lead | v0.3 contracts (all files except `engine.ts`) with compatibility tests. CI: WebKit and real-Safari jobs (ISS-061); review of the candidate-build workflows. Integration, installation instructions, review request. |
+| A UI | ui-008 consolidation (C's transport reasons, D's OCR reasons, no inference); persistent sign-in UI and start-up with a cached household (ISS-058, ISS-055); offline restore UI (enable the ISS-031 todo); retention messages; `leaveCoversWork` and a leave kind in the editor, plus the reason wording (ISS-049, ISS-060); `FieldEvidence.source`; accessibility and Safari test suites (ISS-061). |
+| B Engine | `CalendarEngineV3` types moved into `contracts/src/engine.ts`; engine adopts them; `leaveCoversWork` semantics (ISS-060); `explainAbsences`; reason `eventTime` fields (engine-004). |
+| C Sync | sync-004 offline restore and restore conflicts; ui-008 transport reasons and per-server namespaces in `createRemoteConnection`; persistent sign-in server and client protocol (ADR-020); retention (ADR-021); v0.3 adoption (`BackupAdapter`, reasons, `ics-import` migrations PostgreSQL `0003` and SQLite with backup, `contractVersion` in health). |
+| D Rota import | v0.3 adoption (OCR types and reasons, `page`, `aliases`, `source`); preprocessing in a worker (ISS-050); acceptance-test harness and protocol (ISS-062); `leaveCoversWork` only on explicit confirmation. |
+| E Platform | Mobile CSP (ISS-053); persistent secure storage per platform (Keychain, Keystore, `safeStorage`, WebCrypto non-extractable key; ISS-058); native OCR ready for device tests (ISS-029); build candidates (ISS-063); PWA install service (v0.3 item 13); OCR types from contracts. |
+
+**Ownership exception (sprint 4 only):** Stream B may edit `packages/contracts/src/engine.ts` and add `packages/contracts/tests/engine-v03.test.ts`. Every other contracts file belongs to the lead.
