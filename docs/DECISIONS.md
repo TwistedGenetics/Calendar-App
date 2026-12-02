@@ -92,3 +92,17 @@ Each entry records a decision, why it was made and what would change it. Entries
   - e2e 172/172, with 58/58 screens matching `docs/design/approved`;
   - PWA 18/18.
 - **Consequence:** changing the renderer (a Chrome version, a font or this rule) is a deliberate change. It needs a recorded side-by-side review of all screens before any baseline is regenerated.
+
+## ADR-019 Server deployment modes fail closed; two new error reasons (sprint 3, Stream C)
+- **Decision:** the server has two modes.
+  - `local` (default): loopback, plain HTTP.
+  - `production`: exactly one HTTPS edge, either its own TLS or trusted proxy addresses.
+
+  Inconsistent configuration stops the process before it opens the database or binds a port. New `ContractError.reason` values:
+  - `server_busy` (503, password hashing saturated);
+  - `https_required` (403, plain HTTP in production).
+
+  Both use `code: 'unknown'`, so client queues are kept: a misconfigured proxy must never make a device drop edits.
+- **Breaking CLI change:** a non-loopback `--host` needs `--mode production`, or `--insecure-local-network` for testing. The old `--trust-proxy` and `--hsts` are refused, with their replacements named.
+- **Tombstones cached whole** for exact restores (SL-DATA-001). The privacy trade-off is ISS-051.
+- **Status:** implemented; for ChatGPT review with ISS-038..041.
