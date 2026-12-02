@@ -7,7 +7,31 @@ import { addDays, formatHuman, localDateOf, resolveLocal } from './dates';
 import { fingerprintBytes, fingerprintOcr } from './fingerprint';
 import { uuidFromSeed } from './ids';
 import { analyseLayout, rowIsCoherent, type Block, type TableRow } from './layout';
-import { checkImageHeader, encodePng, preprocessRota, type GrayImage, type ImageDecoder, type PreprocessOptions, type PreprocessReport, type RgbaImage } from './image/index';
+import {
+  checkImageHeader,
+  checkSize,
+  createCanvasImageDecoder,
+  defaultClock,
+  encodePng,
+  expired,
+  imageError,
+  preprocessRota,
+  resolveLimits,
+  type Clock,
+  type Deadline,
+  type GrayImage,
+  type ImageDecoder,
+  type ImageLimits,
+  type PreprocessOptions,
+  type PreprocessReport,
+  type RgbaImage,
+} from './image/index';
+
+/** The browser canvas decoder when this runtime can decode images itself. */
+export function autoImageDecoder(): ImageDecoder | undefined {
+  const g = globalThis as { createImageBitmap?: unknown; OffscreenCanvas?: unknown; document?: unknown };
+  return typeof g.createImageBitmap === 'function' && (g.OffscreenCanvas !== undefined || g.document !== undefined) ? createCanvasImageDecoder() : undefined;
+}
 import { findLegend, type LegendEntry } from './legend';
 import { isPdf, validateImage, validateOcrDocument, type OcrEngine, type OcrImage } from './ocr';
 import { pdfAttempts, type PdfSource } from './pdf';
@@ -18,8 +42,15 @@ import { evidenceBox, lineText, toWords, type Line } from './words';
 
 export interface ExtractOptions {
   ocrEngine?: OcrEngine;
-  /** Decodes images to pixels; with it, photos are preprocessed before OCR. */
-  imageDecoder?: ImageDecoder;
+  /**
+   * Decodes images to pixels; with it, photos are preprocessed before OCR. 'auto': the
+   * browser canvas decoder where the runtime has createImageBitmap, otherwise none.
+   */
+  imageDecoder?: ImageDecoder | 'auto';
+  /** Budgets for untrusted images (pixels, sides, decode and preparation time). */
+  limits?: Partial<ImageLimits>;
+  /** Clock for the time budgets (tests). */
+  clock?: Clock;
   /** false: send images to the engine as they are. Default: the passes in DEFAULT_PASSES. */
   preprocess?: false | { passes?: PreprocessPass[] };
   /** Reads PDFs (text layer, or rendered pages for OCR). */
@@ -102,7 +133,13 @@ async function prepareSource(input: RotaInput, opts: ExtractOptions): Promise<Re
       if (!engine) return err('invalid', 'Reading rota images is not available in this build yet.');
       const fingerprint = fingerprintBytes('image', input.bytes);
       const bytes = input.bytes;
-      if (!opts.imageDecoder || opts.preprocess === false) {
+      const limits = resolveLimits(opts.limits);
+      // Every path checks the header first: an engine that decodes the bytes itself (the
+      // WebAssembly worker, a native recogniser) never sees a decompression bomb either.
+      const header = checkImageHeader(bytes, checked.value, limits);
+      if (!header.ok) return header;
+      const decoder = opts.imageDecoder === 'auto' ? autoImageDecoder() : opts.imageDecoder;
+      if (!decoder || opts.preprocess === false) {
         return ok({
           fingerprint,
           attempts: [
@@ -113,21 +150,24 @@ async function prepareSource(input: RotaInput, opts: ExtractOptions): Promise<Re
           ],
         });
       }
-      const header = checkImageHeader(bytes, checked.value);
-      if (!header.ok) return header;
+      const clock = opts.clock ?? defaultClock;
+      const deadline: Deadline = { at: clock() + limits.prepareTimeoutMs, now: clock };
       let decoded: Result<RgbaImage>;
       try {
-        decoded = await opts.imageDecoder.decode(bytes, checked.value);
+        decoded = await decoder.decode(bytes, checked.value, { maxPixels: limits.maxDecodedPixels, timeoutMs: limits.decodeTimeoutMs, limits });
       } catch {
-        return err('invalid', 'The image could not be read.');
+        return imageError('image_unreadable', 'The image could not be read.');
       }
-      if (!decoded.ok) return err('invalid', 'The image could not be read.');
+      if (!decoded.ok) return decoded.error.reason ? decoded : imageError('image_unreadable', 'The image could not be read.');
+      const fits = checkSize(decoded.value.width, decoded.value.height, limits);
+      if (!fits.ok) return fits;
+      if (expired(deadline)) return imageError('image_timeout', 'Preparing the image took too long.');
       const rgba = decoded.value;
       const passes = opts.preprocess?.passes ?? DEFAULT_PASSES;
       return ok({
         fingerprint,
         attempts: passes.map((pass) => async () => {
-          const pre = preprocessRota(rgba, pass.options);
+          const pre = preprocessRota(rgba, { maxWorkingPixels: limits.maxDecodedPixels, ...pass.options, deadline });
           if (!pre.ok) return pre;
           const doc = await recognise(engine, preprocessedImage(pre.value.image), true);
           if (!doc.ok) return doc;

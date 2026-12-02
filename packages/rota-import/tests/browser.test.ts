@@ -8,11 +8,12 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import type { Browser } from 'playwright';
 import { FIXTURE_NOW, IDS } from '@synclife/contracts/fixtures';
 import type { DraftBatch } from '@synclife/contracts';
 import { PHOTO_PRESETS } from '../fixtures/photo';
 import { SAM_TEMPLATE } from '../fixtures/rotas';
-import { VENDORED_TESSERACT } from '../src/index';
+import { encodePng, VENDORED_TESSERACT } from '../src/index';
 import { BENCH_FORMATS } from '../bench/formats';
 import { score } from '../bench/metrics';
 import { renderPhoto } from '../bench/render';
@@ -24,9 +25,7 @@ after(closeChrome);
 
 const CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; img-src 'self' blob: data:";
 
-test('Chrome: photo -> canvas decode -> preprocessing -> WebAssembly OCR in a worker -> DraftBatch, under a strict CSP', async (t) => {
-  if (!(await needTools(t, 'chrome', 'wasm'))) return;
-  const browser = (await chrome())!;
+async function servedFiles(): Promise<Record<string, { body: Buffer | string; type: string }>> {
   const harness = (
     await build({ entryPoints: [join(here, 'browser', 'harness.ts')], bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent', tsconfig: join(here, '..', '..', '..', 'tsconfig.json') })
   ).outputFiles[0]!.text;
@@ -39,9 +38,10 @@ test('Chrome: photo -> canvas decode -> preprocessing -> WebAssembly OCR in a wo
   for (const name of Object.keys(VENDORED_TESSERACT.files)) {
     files[`/ocr/${name}`] = { body: await readFile(join(VENDOR, name)), type: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream' };
   }
-  const format = BENCH_FORMATS.find((f) => f.name === 'A-grid-two-week')!;
-  const photo = await renderPhoto(browser, format.spec, format.style, PHOTO_PRESETS.moderate, 1.5, 85);
+  return files;
+}
 
+async function openApp(browser: Browser, files: Record<string, { body: Buffer | string; type: string }>) {
   const context = await browser.newContext();
   const refused: string[] = [];
   await context.route('**/*', async (route) => {
@@ -60,6 +60,16 @@ test('Chrome: photo -> canvas decode -> preprocessing -> WebAssembly OCR in a wo
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => errors.push(`console: ${m.text()}`));
   await page.goto('https://rota.test/index.html');
+  return { context, page, refused, errors };
+}
+
+test('Chrome: photo -> canvas decode -> preprocessing -> WebAssembly OCR in a worker -> DraftBatch, under a strict CSP', async (t) => {
+  if (!(await needTools(t, 'chrome', 'wasm'))) return;
+  const browser = (await chrome())!;
+  const files = await servedFiles();
+  const format = BENCH_FORMATS.find((f) => f.name === 'A-grid-two-week')!;
+  const photo = await renderPhoto(browser, format.spec, format.style, PHOTO_PRESETS.moderate, 1.5, 85);
+  const { context, page, refused, errors } = await openApp(browser, files);
   const r = (await page.evaluate(
     ([b64, tpl, ctx]) => window.rotaTest(b64, 'image/jpeg', tpl, ctx),
     [Buffer.from(photo.bytes).toString('base64'), SAM_TEMPLATE, { calendarId: IDS.samWork, now: FIXTURE_NOW }] as const,
@@ -76,5 +86,30 @@ test('Chrome: photo -> canvas decode -> preprocessing -> WebAssembly OCR in a wo
   assert.deepEqual(refused, [], 'no request left the local origin');
   assert.deepEqual(errors, [], 'no page errors and no console output');
   t.diagnostic(`in-browser extract ${r.ms} ms, exact ${s.exactEntries}/14`);
+  await context.close();
+});
+
+test('Chrome: the real canvas decoder refuses bombs before decoding, scales big photos inside the browser, and times out', async (t) => {
+  if (!(await needTools(t, 'chrome', 'wasm'))) return;
+  const browser = (await chrome())!;
+  const { context, page, errors } = await openApp(browser, await servedFiles());
+  const decode = (source: { b64?: string; synthetic?: { width: number; height: number } }, mime: string, options: Record<string, unknown>) =>
+    page.evaluate(([s, m, o]) => window.rotaDecode(s, m, o), [source, mime, options] as const) as Promise<{ ok: boolean; reason?: string; width?: number; height?: number; calls: number }>;
+  // A PNG whose header claims 30000 x 30000 pixels (900 megapixels).
+  const small = encodePng({ width: 32, height: 32, data: new Uint8Array(32 * 32).fill(255) });
+  const bomb = small.slice();
+  new DataView(bomb.buffer).setUint32(16, 30_000);
+  new DataView(bomb.buffer).setUint32(20, 30_000);
+  const refused = await decode({ b64: Buffer.from(bomb).toString('base64') }, 'image/png', {});
+  assert.deepEqual([refused.ok, refused.reason, refused.calls], [false, 'image_too_large', 0]);
+  // A 24-megapixel photo with a 4-megapixel budget: decoded and reduced inside the browser.
+  const big = await decode({ synthetic: { width: 6000, height: 4000 } }, 'image/png', { maxPixels: 4_000_000 });
+  assert.ok(big.ok, JSON.stringify(big));
+  assert.ok(big.width! * big.height! <= 4_000_000 && Math.abs(big.width! / big.height! - 1.5) < 0.01, `${big.width}x${big.height}`);
+  assert.equal(big.calls, 2, 'decode, then a browser-side resize');
+  // The same photo with a 1 ms decode budget.
+  const slow = await decode({ synthetic: { width: 6000, height: 4000 } }, 'image/png', { maxPixels: 4_000_000, timeoutMs: 1 });
+  assert.deepEqual([slow.ok, slow.reason], [false, 'image_timeout']);
+  assert.deepEqual(errors, []);
   await context.close();
 });

@@ -5,15 +5,16 @@ import { inflateSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { err, ok } from '@synclife/contracts';
 import type { Result } from '@synclife/contracts';
-import { checkImageHeader, type ImageDecoder } from '../image/decode';
+import { checkImageHeader, type DecodeOptions, type ImageDecoder } from '../image/decode';
+import { decodeTarget } from '../image/limits';
 import { validateRgba, type RgbaImage } from '../image/raster';
 
 const be32 = (b: Uint8Array, o: number) => ((b[o]! << 24) | (b[o + 1]! << 16) | (b[o + 2]! << 8) | b[o + 3]!) >>> 0;
 
 /** Decodes non-interlaced 8/16-bit PNG (grey, RGB, palette, with or without alpha) to RGBA. */
-export function decodePng(bytes: Uint8Array): Result<RgbaImage> {
+export function decodePng(bytes: Uint8Array, limits?: DecodeOptions['limits']): Result<RgbaImage> {
   try {
-    const header = checkImageHeader(bytes, 'image/png');
+    const header = checkImageHeader(bytes, 'image/png', limits);
     if (!header.ok) return header;
     let o = 8;
     let width = 0;
@@ -106,7 +107,14 @@ export function decodePng(bytes: Uint8Array): Result<RgbaImage> {
 
 /** PNG via decodePng; JPEG and WebP via sharp when it can be loaded (`sharpPath`, SYNCLIFE_SHARP_PATH, 'sharp', SYNCLIFE_NPM_TOOLS). */
 export function createNodeImageDecoder(options: { sharpPath?: string } = {}): ImageDecoder {
-  let sharp: ((input: Uint8Array, o?: unknown) => { rotate(): { ensureAlpha(): { raw(): { toBuffer(o: { resolveWithObject: true }): Promise<{ data: Buffer; info: { width: number; height: number; channels: number } }> } } } }) | null | undefined;
+  type SharpPipeline = {
+    rotate(): SharpPipeline;
+    resize(o: { width: number; height: number; fit: 'inside' }): SharpPipeline;
+    ensureAlpha(): SharpPipeline;
+    raw(): SharpPipeline;
+    toBuffer(o: { resolveWithObject: true }): Promise<{ data: Buffer; info: { width: number; height: number; channels: number } }>;
+  };
+  let sharp: ((input: Uint8Array, o?: unknown) => SharpPipeline) | null | undefined;
   const loadSharp = () => {
     if (sharp !== undefined) return sharp;
     const require = createRequire(import.meta.url);
@@ -125,14 +133,17 @@ export function createNodeImageDecoder(options: { sharpPath?: string } = {}): Im
   };
   return {
     name: 'node',
-    async decode(bytes, mimeType) {
-      if (mimeType === 'image/png') return decodePng(bytes);
-      const header = checkImageHeader(bytes, mimeType);
+    async decode(bytes, mimeType, options: DecodeOptions = {}) {
+      if (mimeType === 'image/png') return decodePng(bytes, options.limits);
+      const header = checkImageHeader(bytes, mimeType, options.limits);
       if (!header.ok) return header;
       const s = loadSharp();
       if (!s) return err('invalid', 'This image type needs sharp in Node (tests and benchmark only).');
       try {
-        const { data, info } = await s(bytes, { limitInputPixels: 50_000_000 }).rotate().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+        const target = decodeTarget(header.value.width, header.value.height, options.maxPixels ?? Number.MAX_SAFE_INTEGER);
+        let pipeline = s(bytes, { limitInputPixels: options.limits?.maxInputPixels ?? 50_000_000 }).rotate();
+        if (target.scaled) pipeline = pipeline.resize({ width: target.width, height: target.height, fit: 'inside' });
+        const { data, info } = await pipeline.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
         if (info.channels !== 4) return err('invalid', 'The image could not be read.');
         return ok({ width: info.width, height: info.height, data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength) });
       } catch {

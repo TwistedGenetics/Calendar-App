@@ -1,5 +1,5 @@
 // Minimal image codecs for the OCR boundary, pure TypeScript:
-//  - `imageDimensions` reads width/height from PNG, JPEG and WebP headers so oversized
+//  - `imageDimensions` reads width/height from PNG, JPEG, WebP and TIFF headers so oversized
 //    images (decompression bombs) are refused before anything is decoded;
 //  - `encodePng` writes an 8-bit greyscale or RGBA PNG (zlib with fixed-Huffman LZ77),
 //    used to hand preprocessed pixels to engines that only accept encoded images.
@@ -41,6 +41,28 @@ export function imageDimensions(bytes: Uint8Array, mimeType: string): { width: n
         i += 2 + len;
       }
       return null;
+    }
+    if (mimeType === 'image/tiff') {
+      // First IFD: ImageWidth (256) and ImageLength (257), SHORT or LONG.
+      if (bytes.length < 8) return null;
+      const le = bytes[0] === 0x49;
+      const u16 = (o: number) => (le ? bytes[o]! | (bytes[o + 1]! << 8) : (bytes[o]! << 8) | bytes[o + 1]!);
+      const u32 = (o: number) => (le ? (bytes[o]! | (bytes[o + 1]! << 8) | (bytes[o + 2]! << 16) | (bytes[o + 3]! << 24)) >>> 0 : be32(bytes, o));
+      const ifd = u32(4);
+      if (ifd + 2 > bytes.length) return null;
+      const count = u16(ifd);
+      let width = 0;
+      let height = 0;
+      for (let i = 0; i < count && i < 512; i++) {
+        const e = ifd + 2 + i * 12;
+        if (e + 12 > bytes.length) return null;
+        const tag = u16(e);
+        const type = u16(e + 2);
+        const value = type === 3 ? u16(e + 8) : type === 4 ? u32(e + 8) : 0;
+        if (tag === 256) width = value;
+        if (tag === 257) height = value;
+      }
+      return width && height ? { width, height } : null;
     }
     if (mimeType === 'image/webp') {
       if (bytes.length < 30) return null;

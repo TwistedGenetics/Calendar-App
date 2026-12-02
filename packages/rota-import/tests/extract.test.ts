@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { encodePng } from '../src/image/index';
 import assert from 'node:assert/strict';
 import { parseDraftBatch } from '@synclife/contracts';
 import type { DraftBatch, OcrDocument, RotaInput } from '@synclife/contracts';
@@ -235,7 +236,9 @@ test('PDFs without an injected PDF reader are a typed "not available" error; non
   assert.ok(!notPdf.ok && /not a valid PDF/.test(notPdf.error.message));
 });
 
-const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
+/** A real (blank) PNG: the engine is faked, but the header must be readable. */
+const PNG = encodePng({ width: 64, height: 32, data: new Uint8Array(64 * 32).fill(255) });
+const HEADERLESS_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
 
 test('images: rejected without an engine, validated by magic bytes, and fed through an injected engine', async () => {
   const noEngine = await adapter().extract({ kind: 'image', name: 'r.png', mimeType: 'image/png', bytes: PNG }, SAM_TEMPLATE, SAM_CTX);
@@ -256,6 +259,8 @@ test('images: rejected without an engine, validated by magic bytes, and fed thro
   assert.ok(!empty.ok);
   const gif = await a.extract({ kind: 'image', name: 'r.gif', mimeType: 'image/gif', bytes: new TextEncoder().encode('GIF89a....') }, SAM_TEMPLATE, SAM_CTX);
   assert.ok(!gif.ok);
+  const headerless = await a.extract({ kind: 'image', name: 'r.png', mimeType: 'image/png', bytes: HEADERLESS_PNG }, SAM_TEMPLATE, SAM_CTX);
+  assert.ok(!headerless.ok && headerless.error.reason === 'image_unreadable', 'a PNG whose size cannot be read never reaches the engine');
   assert.equal(calls, 0, 'invalid files never reach the engine');
 
   const r = await a.extract({ kind: 'image', name: 'r.png', mimeType: 'image/png', bytes: PNG }, SAM_TEMPLATE, SAM_CTX);

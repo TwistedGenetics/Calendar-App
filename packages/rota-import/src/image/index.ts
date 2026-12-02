@@ -6,3 +6,4 @@ export * from './analysis';
 export * from './pipeline';
 export * from './codec';
 export * from './decode';
+export * from './limits';

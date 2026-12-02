@@ -4,7 +4,7 @@ import { approveProposal, undoReceipt } from './approve';
 import { DEFAULT_THRESHOLDS, type Thresholds } from './cells';
 import { compareBatch } from './compare';
 import { extractDetailed, extractDraftBatch, type ExtractDetails, type PreprocessPass } from './extract';
-import type { ImageDecoder } from './image/index';
+import type { ImageDecoder, ImageLimits } from './image/index';
 import { suggestFromLegend, type TemplateSuggestion } from './legend';
 import type { PdfSource } from './pdf';
 import { randomUuid } from './ids';
@@ -14,8 +14,14 @@ import { reviseDraft, type DraftChanges } from './revise';
 export interface RotaAdapterOptions {
   /** Engine used for `kind: 'image'` inputs (and scanned PDFs). Without one, images are rejected with a typed `invalid` error. */
   ocrEngine?: OcrEngine;
-  /** Decodes images to pixels so photos are preprocessed (straightened, flattened) before OCR. Browser: createCanvasImageDecoder(). */
-  imageDecoder?: ImageDecoder;
+  /**
+   * Decodes images to pixels so photos are preprocessed (straightened, flattened) before OCR.
+   * Browser: createCanvasImageDecoder(), or 'auto' to use it wherever the runtime can decode.
+   * Without a decoder, photos go to the engine as they are (far less accurate; see BENCHMARK.md).
+   */
+  imageDecoder?: ImageDecoder | 'auto';
+  /** Budgets for untrusted images (see DEFAULT_IMAGE_LIMITS). */
+  limits?: Partial<ImageLimits>;
   /** false: send images to the engine as they are. */
   preprocess?: false | { passes?: PreprocessPass[] };
   /** PDF reader (text layer; rendering for scans). Without one, PDFs are rejected with a typed `invalid` error. */
@@ -54,6 +60,7 @@ export function createRotaAdapter(options: RotaAdapterOptions = {}): RotaImportA
     ...(options.imageDecoder ? { imageDecoder: options.imageDecoder } : {}),
     ...(options.preprocess !== undefined ? { preprocess: options.preprocess } : {}),
     ...(options.pdf ? { pdf: options.pdf } : {}),
+    ...(options.limits ? { limits: options.limits } : {}),
   });
 
   return {
