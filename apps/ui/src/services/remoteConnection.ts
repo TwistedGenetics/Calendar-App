@@ -9,10 +9,14 @@
 // key and cache and queue in that server's own namespace, and moves a session saved under
 // the UI's sprint 3 key names once; the UI passes the platform's secure storage as it is.
 //
+// "Stay signed in" (ADR-020, docs/sync/SESSIONS.md §6) needs BOTH protected secure storage and a
+// durable device-key store. The UI creates the key store it passes (IndexedDB in browsers and
+// WebViews, the database @synclife/sync would choose; memory elsewhere), so it knows which it is.
+//
 // Failures are explained from the transport's reasons (ui-008, ISS-032): device_offline,
 // network (DNS, TLS, refused, or blocked by the page's connect-src), timeout, server_error and
 // bad_response (an answer that is not the protocol's JSON).
-import { createRemoteConnection } from '@synclife/sync';
+import { createIndexedDbDeviceKeyStore, createMemoryDeviceKeyStore, createRemoteConnection, normaliseBaseUrl, serverNamespace, type DeviceKeyStore } from '@synclife/sync';
 import { err, ok } from '@synclife/contracts';
 import type { AuthAdapter, ContractError, PairingAdapter, RepositoryAdapter, Result, SecureStorage } from '@synclife/contracts';
 import type { AppConnection, ConnectionProblem } from './connection';
@@ -21,6 +25,8 @@ import { upgradeRepository, type UiRepository } from './repositoryV2';
 export interface RemoteConnectionOptions {
   baseUrl: string;
   secureStorage: SecureStorage;
+  /** Where a persistent session's device key is kept (ADR-020). */
+  deviceKeys: DeviceKeyStore;
   fetch?: typeof fetch;
   now?: () => Date;
 }
@@ -44,6 +50,34 @@ export function setRemoteConnectionFactory(factory: RemoteConnectionFactory | nu
 
 function findFactory(): RemoteConnectionFactory {
   return override ?? defaultFactory;
+}
+
+/** This device's key store for a server: IndexedDB (durable) where the runtime has it, else memory. */
+export type DeviceKeyStoreFactory = (baseUrl: string) => DeviceKeyStore;
+
+const defaultDeviceKeys: DeviceKeyStoreFactory = (baseUrl) => {
+  if (!(globalThis as { indexedDB?: unknown }).indexedDB) return createMemoryDeviceKeyStore();
+  try {
+    // The same per-server database @synclife/sync uses when it is not given a store.
+    return createIndexedDbDeviceKeyStore(`synclife-keys-${serverNamespace(normaliseBaseUrl(baseUrl))}`);
+  } catch {
+    return createMemoryDeviceKeyStore();
+  }
+};
+let keysOverride: DeviceKeyStoreFactory | null = null;
+
+/** Tests can supply the device-key store (null restores the platform's). */
+export function setDeviceKeyStoreFactory(factory: DeviceKeyStoreFactory | null): void {
+  keysOverride = factory;
+}
+
+/**
+ * Whether a sign-in can be kept across restarts here (docs/sync/SESSIONS.md §6): protected secure
+ * storage, a device-key store that survives a restart, and WebCrypto to make the key.
+ */
+export function keepsSignIn(secureStorage: SecureStorage, deviceKeys: DeviceKeyStore): boolean {
+  const webCrypto = typeof (globalThis as { crypto?: { subtle?: unknown } }).crypto?.subtle === 'object';
+  return (secureStorage.protection ?? 'memory') !== 'memory' && deviceKeys.persistent === true && webCrypto;
 }
 
 /** Household servers are supported in this build (kept for the account form's hint). */
@@ -93,8 +127,10 @@ export function problemFromReason(error: Pick<ContractError, 'reason' | 'status'
 export function createServerConnection(baseUrl: string, secureStorage: SecureStorage, now: () => Date = () => new Date()): Result<AppConnection> {
   const factory = findFactory();
   let remote: RemoteConnection;
+  let deviceKeys: DeviceKeyStore;
   try {
-    remote = factory({ baseUrl, secureStorage, now });
+    deviceKeys = (keysOverride ?? defaultDeviceKeys)(baseUrl);
+    remote = factory({ baseUrl, secureStorage, deviceKeys, now });
   } catch {
     return err('invalid', 'That server address can’t be used.');
   }
@@ -109,6 +145,7 @@ export function createServerConnection(baseUrl: string, secureStorage: SecureSto
   return ok({
     mode: 'server',
     label: host,
+    keepsSignIn: keepsSignIn(secureStorage, deviceKeys),
     auth: remote.auth,
     pairing: remote.pairing,
     async openRepository() {

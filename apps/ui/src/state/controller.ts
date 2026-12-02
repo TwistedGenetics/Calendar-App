@@ -8,7 +8,6 @@
 import { err, ok } from '@synclife/contracts';
 import type {
   AccountInfo,
-  ApprovalDecisions,
   BatchOperation,
   BatchResult,
   CalendarEvent,
@@ -29,7 +28,7 @@ import type {
 } from '@synclife/contracts';
 import { randomUuid } from '../domain/ids';
 import { markerOperations, type ImportCounts, type MarkerPlan } from '../domain/rota';
-import type { ImageDecoder, ImagePreparer, RotaImportAdapter } from '@synclife/rota-import';
+import type { ImageDecoder, ImagePreparer, RotaApprovalDecisions, RotaImportAdapter } from '@synclife/rota-import';
 import { createUiRotaAdapter, platformImageDecoder, platformImagePreparer } from '../services/rota';
 import { createRotaReader, type RotaReader } from '../services/rotaReader';
 import type { CalendarId, UserId } from '../domain/types';
@@ -51,7 +50,8 @@ export type SaveOutcome =
 export interface ImportRequest {
   batch: DraftBatch;
   proposal: ImportProposal;
-  decisions: ApprovalDecisions;
+  /** rota-import's decisions: the contract's plus rota-004 leaveCoversWork. */
+  decisions: RotaApprovalDecisions;
   /** Rest-day markers added to the same atomic batch (domain/rota.ts, ui-004). */
   markers: MarkerPlan;
   counts: ImportCounts;
@@ -282,6 +282,8 @@ export function createController(deps: ControllerDeps): Controller {
         const session = opened.ok ? await opened.value.getSession() : null;
         if (session?.ok) return accountFromSession(session.value);
       }
+      // Removed from the household: Sign in says so (sessionEnded.removed); it is not an error to report.
+      if (reasonOf(r.error) === 'membership_revoked') return null;
       const text = problemText(conn, r.error);
       if (text && conn.diagnose?.(r.error) !== 'device-offline') dispatch({ type: 'toast', message: `Couldn’t check your account. ${text}`, tone: 'error' });
       else if (!text && r.error.code !== 'offline') dispatch({ type: 'toast', message: `Couldn’t check your account. ${messageOf(r.error)}`, tone: 'error' });
@@ -307,7 +309,8 @@ export function createController(deps: ControllerDeps): Controller {
     // The session ended under this account (expired or revoked; not a sign-out): say so on
     // sign-in. The sync client keeps this account's queued changes for its next sign-in.
     if (!account && before.account.info && before.account.status !== 'signed-out') {
-      dispatch({ type: 'sessionEnded', ended: { name: before.account.info.displayName, pending: before.sync.pendingOperations } });
+      const removed = before.sync.authProblem === 'membership_revoked';
+      dispatch({ type: 'sessionEnded', ended: { name: before.account.info.displayName, pending: before.sync.pendingOperations, ...(removed ? { removed } : {}) } });
     }
     dispatch({ type: 'account', status, info: account, demoHousehold: !!conn.demo?.isDemoHousehold(account?.householdId) });
     if (status !== 'ready') {
@@ -329,6 +332,10 @@ export function createController(deps: ControllerDeps): Controller {
         dispatch({ type: 'syncState', sync });
         dispatch({ type: 'connectionProblem', problem: syncProblem(sync.status) });
         if (sync.status !== 'offline') void retryPendingUndos();
+        // No longer in the household (left on another device, or removed by the partner): the server
+        // has ended this device's sessions (@synclife/sync wipes them). Re-read the account at once,
+        // which ends on Sign in with a note, instead of leaving the old calendar on screen.
+        if (sync.authProblem === 'membership_revoked' && current === repo && gen === generation) void connect();
       }),
     );
     const window = { start: toInstant(now().getTime() - 3 * YEAR_MS), end: toInstant(now().getTime() + 3 * YEAR_MS) };
@@ -608,7 +615,7 @@ export function createController(deps: ControllerDeps): Controller {
     const repo = requireRepo();
     const batch = getState().imports.find((b) => b.id === id);
     if (!repo || !batch || batch.undone || undoing.has(id)) return;
-    if (importUndoExpired(batch.at, now(), getState().retentionDays)) {
+    if (importUndoExpired(batch, now(), getState().retentionDays)) {
       dispatch({ type: 'importUndoCleared', id });
       return dispatch({ type: 'toast', message: importUndoExpiredText(getState().retentionDays), tone: 'error' });
     }
@@ -892,6 +899,9 @@ export function createController(deps: ControllerDeps): Controller {
     detach();
     current = null;
     const r = await conn.auth.signOut();
+    // Nothing of a sign-in stays on this device: the client deleted its session, refresh token and
+    // device key (ADR-020); clear() also removes any other saved sign-in (another server's, the demo's).
+    await deps.platform?.secureStorage?.clear().catch(() => undefined);
     dispatch({ type: 'signedOutData' });
     dispatch({ type: 'account', status: 'signed-out', info: null, demoHousehold: false });
     dispatch({ type: 'sessionEnded', ended: null });

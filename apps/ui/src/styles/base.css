@@ -561,6 +561,11 @@ ol {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+    /* No transitions at all. A near-zero duration still made every element transition every
+       property (transition-property defaults to all), so after a theme switch the computed text
+       colour stayed the previous theme's until the next frame: about a second in WebKit
+       (Browsers run 46879638219, .brand-name at 1.08:1). */
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
   }
 }

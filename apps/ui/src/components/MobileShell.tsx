@@ -270,7 +270,10 @@ function MobileMonth() {
       <div className="m-month">
         <div className="m-month-head" aria-hidden="true">
           {WEEKDAYS.map((d) => (
-            <div key={d}>{d}</div>
+            <div key={d}>
+              <span className="wd-long">{d}</span>
+              <span className="wd-short">{d[0]}</span>
+            </div>
           ))}
         </div>
         <div className="m-month-grid" role="grid" aria-label={periodTitle('month', state.cursor)}>

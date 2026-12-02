@@ -20,6 +20,7 @@ import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { decodePng } from './visual-lib.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (flag, fallback) => (process.argv.includes(flag) ? process.argv[process.argv.indexOf(flag) + 1] : fallback);
@@ -30,14 +31,35 @@ const dist = path.resolve(arg('--dist', path.join(root, 'dist')));
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'";
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 
-/** Records page errors, unhandled rejections, console.error and CSP violations in window.__smokeErrors (idempotent). */
+/**
+ * Records page errors, unhandled rejections, console.error and CSP violations (with directive,
+ * target, sample and source) in window.__smokeErrors (idempotent).
+ *
+ * Known WebKit bug 327212 ("Every <select> triggers a CSP style-src-attr violation from its UA
+ * shadow tree"; fixed upstream in 324283@main, not in Safari 27.2) is counted in
+ * window.__smokeKnown instead, matched as narrowly as the evidence allows (Browsers run
+ * 46879638219): effective directive style-src-attr, blocked URI 'inline', empty sample, and the
+ * target a SELECT with no style attribute of its own (raised at React's createElement("select"),
+ * app.js:8:87071 in that build). Every other violation still fails the run.
+ */
 const HOOK = `(() => {
   if (window.__smokeErrors) return;
   const errors = (window.__smokeErrors = []);
+  const known = (window.__smokeKnown = []);
   const add = (kind, text) => errors.push(kind + ': ' + String(text).slice(0, 300));
   addEventListener('error', (e) => add('error', e.message || (e.target && e.target.src) || e.type), true);
   addEventListener('unhandledrejection', (e) => add('unhandledrejection', e.reason && e.reason.message ? e.reason.message : e.reason));
-  addEventListener('securitypolicyviolation', (e) => add('csp', e.violatedDirective + ' ' + e.blockedURI));
+  addEventListener('securitypolicyviolation', (e) => {
+    const t = e.target;
+    const el = t && t.nodeType === 1 ? t.tagName + (t.id ? '#' + t.id : '') : '-';
+    const where = (e.sourceFile || '-') + ':' + e.lineNumber + ':' + e.columnNumber;
+    const directive = e.effectiveDirective || e.violatedDirective;
+    if (directive === 'style-src-attr' && e.blockedURI === 'inline' && !e.sample && t && t.nodeType === 1 && t.tagName === 'SELECT' && !t.hasAttribute('style')) {
+      known.push('WebKit bug 327212 (style-src-attr from <select>): ' + el + ' at ' + where);
+      return;
+    }
+    add('csp', directive + ' ' + e.blockedURI + ' target=' + el + ' sample=' + JSON.stringify(e.sample || '') + ' at ' + where);
+  });
   const original = console.error.bind(console);
   console.error = (...a) => { add('console.error', a.map(String).join(' ')); original(...a); };
 })();`;
@@ -100,6 +122,7 @@ const text = (s) => `normalize-space(.)=${JSON.stringify(s)}`;
 const button = (label) => `//button[${text(label)} or @aria-label=${JSON.stringify(label)}]`;
 const injectHook = () => exec(`${HOOK}; return true;`);
 const errorsSoFar = () => exec('return (window.__smokeErrors || []).slice();');
+const knownSoFar = () => exec('const k = (window.__smokeKnown || []).slice(); if (window.__smokeKnown) window.__smokeKnown.length = 0; return k;');
 
 const steps = [];
 async function step(name, fn) {
@@ -108,15 +131,43 @@ async function step(name, fn) {
     await fn();
     await injectHook();
     const errors = await errorsSoFar();
+    const known = await knownSoFar();
     if (errors.length) throw new Error(`page errors: ${errors.join(' | ')}`);
-    steps.push({ name, ok: true, ms: Date.now() - started });
+    steps.push({ name, ok: true, ms: Date.now() - started, ...(known.length ? { known } : {}) });
     console.log(`  ✓ ${name}`);
+    for (const k of known) console.log(`      known: ${k}`);
   } catch (e) {
     steps.push({ name, ok: false, ms: Date.now() - started, error: String(e.message ?? e).split('\n')[0] });
     console.log(`  ✗ ${name}\n      ${String(e.message ?? e).split('\n')[0]}`);
   }
 }
 const view = (label) => `//div[@role='group' and @aria-label='Calendar view']//button[${text(label)}]`;
+let knownBugStillThere = false;
+
+/**
+ * Right after a theme change (WebKit, Browsers run 46879638219: the text colour of the .app subtree
+ * was the previous theme's for about a second, caused by the reduced-motion rule's 0.01 ms
+ * transitions): the wordmark's computed colour, and that of its parent, equal the theme's --text at
+ * once, and its painted pixels include that colour.
+ */
+async function wordmark(choice) {
+  const now = await exec(`
+    const hex = (c) => '#' + c.match(/\\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('');
+    const probe = document.createElement('span');
+    probe.style.color = getComputedStyle(document.documentElement).getPropertyValue('--text').trim();
+    document.body.append(probe);
+    const expected = hex(getComputedStyle(probe).color);
+    probe.remove();
+    return { expected, brandName: hex(getComputedStyle(document.querySelector('.brand-name')).color), inherited: hex(getComputedStyle(document.querySelector('.brand')).color) };`);
+  if (now.inherited !== now.expected) throw new Error(`after "${choice}": .brand computed ${now.inherited}, the theme's --text is ${now.expected}`);
+  if (now.brandName !== now.expected) throw new Error(`after "${choice}": .brand-name computed ${now.brandName}, the theme's --text is ${now.expected}`);
+  const el = await find(`//span[contains(@class,'brand-name')]`, 'the wordmark');
+  const png = decodePng(Buffer.from(await wd('GET', `/session/${id}/element/${el}/screenshot`), 'base64'));
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(now.expected.slice(i, i + 2), 16));
+  let close = 0;
+  for (let i = 0; i < png.data.length; i += 4) if (Math.abs(png.data[i] - r) + Math.abs(png.data[i + 1] - g) + Math.abs(png.data[i + 2] - b) <= 48) close++;
+  if (close < 40) throw new Error(`after "${choice}": only ${close} wordmark pixels are painted near ${now.expected}`);
+}
 const nav = (label) => `//aside[contains(@class,'sidebar')]//button[contains(@class,'nav-item') and ${text(label)}]`;
 const theme = () => exec('return document.documentElement.dataset.theme;');
 
@@ -148,6 +199,13 @@ try {
     await exec('window.__smokeErrors && (window.__smokeErrors.length = 0); return true;');
     steps.push({ name: 'the error hook records page errors (self-test)', ok: !!caught, ms: 0, ...(caught ? {} : { error: 'a thrown error was not recorded' }) });
     console.log(`  ${caught ? '✓' : '✗'} the error hook records page errors (self-test)`);
+    // The known-bug exemption is narrow: an inline style attribute set by the page (here on a <div>)
+    // is still a CSP failure, with its target recorded.
+    await exec(`const d = document.createElement('div'); document.body.appendChild(d); d.setAttribute('style', 'color: red'); setTimeout(() => d.remove(), 500); return true;`);
+    const csp = await until(`return (window.__smokeErrors || []).find((x) => x.startsWith('csp: style-src-attr') && x.includes('target=DIV')) || ''`, 'the hook to record the violation', 5000).catch(() => '');
+    await exec('window.__smokeErrors && (window.__smokeErrors.length = 0); if (window.__smokeKnown) window.__smokeKnown.length = 0; return true;');
+    steps.push({ name: 'an inline style set by the page still fails, with its target (self-test)', ok: !!csp, ms: 0, ...(csp ? {} : { error: 'a style-src-attr violation on a <div> was not recorded as an error' }) });
+    console.log(`  ${csp ? '✓' : '✗'} an inline style set by the page still fails, with its target (self-test)${csp ? `\n      recorded: ${csp}` : ''}`);
   })();
   await step('Week view', async () => {
     await click(view('Week'), 'the Week button');
@@ -183,16 +241,26 @@ try {
     await click(button('Undo import'), 'Undo import');
     await until(`return /Import undone/.test(document.body.textContent)`, 'the undo to finish');
   });
-  await step('themes: Day, Night and System', async () => {
+  await step('themes: Day, Night and System; the wordmark is computed and painted in the theme colour at once', async () => {
     await click(nav('Settings'), 'Settings in the sidebar');
     const group = `//div[@role='group' and @aria-label='Theme']`;
     await click(`${group}//button[${text('Day')}]`, 'Day');
     if ((await theme()) !== 'light') throw new Error(`Day gave theme ${await theme()}`);
+    await wordmark('Day');
     await click(`${group}//button[${text('Night')}]`, 'Night');
     if ((await theme()) !== 'dark') throw new Error(`Night gave theme ${await theme()}`);
+    await wordmark('Night');
     await click(`${group}//button[${text('System')}]`, 'System');
     const sys = await exec(`return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'`);
     if ((await theme()) !== sys) throw new Error(`System gave ${await theme()}, the OS prefers ${sys}`);
+    await wordmark('System');
+  });
+  await step('self-check of the known WebKit bug 327212: does a <select> still raise style-src-attr here?', async () => {
+    await exec(`const s = document.createElement('select'); s.id = 'smoke-select-probe'; document.body.appendChild(s); setTimeout(() => s.remove(), 500); return true;`);
+    await sleep(300);
+    const k = await exec(`return (window.__smokeKnown || []).some((x) => x.includes('smoke-select-probe'));`);
+    knownBugStillThere ||= k;
+    console.log(`      ${k ? 'yes: bug 327212 is present in this browser; keep the exemption' : 'no: this browser does not raise it (in Safari: bug 327212 looks fixed, so the exemption can be removed)'}`);
   });
   await step('no page errors after a reload', async () => {
     await wd('POST', `/session/${id}/refresh`, {});
@@ -213,7 +281,9 @@ try {
   server.close();
 }
 failed ||= steps.some((s) => !s.ok) || steps.length === 0;
-const report = { ranAt: new Date().toISOString(), browser: session?.capabilities ? `${session.capabilities.browserName} ${session.capabilities.browserVersion}` : browserName, driver, passed: steps.filter((s) => s.ok).length, failed: steps.filter((s) => !s.ok).length, steps };
+const known = steps.flatMap((s) => s.known ?? []);
+if (known.length) console.log(`\nknown WebKit bug 327212: ${known.length}, from <select> (not failures; every other violation fails)`);
+const report = { ranAt: new Date().toISOString(), knownWebKitBug327212: { count: known.length, stillPresent: knownBugStillThere }, browser: session?.capabilities ? `${session.capabilities.browserName} ${session.capabilities.browserVersion}` : browserName, driver, passed: steps.filter((s) => s.ok).length, failed: steps.filter((s) => !s.ok).length, steps };
 await mkdir(path.join(root, 'test-results'), { recursive: true });
 await writeFile(path.join(root, 'test-results/safari-smoke.json'), JSON.stringify(report, null, 2));
 console.log(`\n${report.passed} passed, ${report.failed} failed`);

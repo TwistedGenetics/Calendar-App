@@ -645,6 +645,26 @@ for (const scheme of ['dark', 'light']) {
   });
   await page.locator('.rv-row.issue').first().scrollIntoViewIfNeeded();
   await shot(page, `${p}-11-rota-review-blocked`);
+  // rota-004: all-day leave asks whether it replaces the shifts that day; No until the owner says Yes.
+  const leaveChoice = page.getByRole('group', { name: /^Does the leave on .+ replace your shifts\?$/ });
+  await check(`[${scheme}] review (as Sam): the leave day asks whether it replaces the shifts that day, No by default`, async () => {
+    assert((await leaveChoice.count()) === 1, 'offered on the one all-day leave row');
+    assert((await leaveChoice.getAttribute('aria-label')) === 'Does the leave on Thu 7 Jan replace your shifts?', await leaveChoice.getAttribute('aria-label'));
+    assert((await leaveChoice.getByRole('button', { name: 'No' }).getAttribute('aria-pressed')) === 'true', 'No by default');
+    assert((await leaveChoice.getByRole('button', { name: 'Yes' }).getAttribute('aria-pressed')) === 'false', 'Yes only when chosen');
+    assert(!/will replace your shifts/.test(await page.locator('.rv-summary').innerText()), 'nothing said before the owner chooses');
+  });
+  await leaveChoice.scrollIntoViewIfNeeded();
+  await page.mouse.move(0, 0);
+  await shot(page, `${p}-24-rota-review-leave`);
+  await check(`[${scheme}] Yes and No answer the leave question; one is pressed at a time`, async () => {
+    const pressed = async () => [await leaveChoice.getByRole('button', { name: 'No' }).getAttribute('aria-pressed'), await leaveChoice.getByRole('button', { name: 'Yes' }).getAttribute('aria-pressed')].join('/');
+    await leaveChoice.getByRole('button', { name: 'Yes' }).click();
+    assert((await pressed()) === 'false/true', `after Yes: ${await pressed()}`);
+    await leaveChoice.getByRole('button', { name: 'No' }).click();
+    assert((await pressed()) === 'true/false', `after No: ${await pressed()}`);
+    await leaveChoice.getByRole('button', { name: 'Yes' }).click();
+  });
   await check(`[${scheme}] answering enables import; import and undo work`, async () => {
     const rows = page.locator('.rv-row');
     await rows.nth(5).getByRole('button', { name: 'Remove' }).click();
@@ -654,8 +674,12 @@ for (const scheme of ['dark', 'light']) {
     await rows.nth(13).getByLabel(/^Shift code for /).selectOption('N');
     const btn = page.getByRole('button', { name: /^Import/ });
     assert(await btn.isEnabled(), 'import enabled once answered');
+    const summary = await page.locator('.rv-summary').innerText();
+    assert(/1 leave day will replace your shifts\./.test(summary), `the leave confirmed above is in the summary: ${summary}`);
     await btn.click();
     await page.getByText(/Rota imported into Sam Work/).waitFor({ timeout: 5000 });
+    const undoLine = await page.locator('.done-body p.muted').innerText();
+    assert(/you can undo it in one step until 10:30 on Thursday 31 December\./.test(undoLine), `undo window from undoAvailableUntil(): ${undoLine}`);
     await page.getByRole('button', { name: 'Undo import' }).click();
     await page.locator('.toast').filter({ hasText: 'Import undone. Your calendar is back as it was.' }).waitFor({ timeout: 5000 });
   });
@@ -688,6 +712,38 @@ for (const scheme of ['dark', 'light']) {
     await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System' }).click();
     assert(applied === (other === 'Day' ? 'light' : 'dark'), applied);
   });
+  // WebKit (Browsers run 46879638219): right after a theme switch the text colour of the .app subtree
+  // was the previous theme's for about a second. Cause: the reduced-motion rule gave every element a
+  // 0.01 ms transition of every property (this run uses reduced motion, as that one did). This checks,
+  // at once and without waiting, the wordmark's computed colour and its painted pixels.
+  await check(`[${scheme}] right after a theme switch the wordmark is computed and painted in the theme's text colour`, async () => {
+    try {
+      await themeColourCheck();
+    } finally {
+      await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System' }).click();
+    }
+  });
+  async function themeColourCheck() {
+    for (const choice of [scheme === 'dark' ? 'Day' : 'Night', 'System']) {
+      await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: choice }).click();
+      const now = await page.evaluate(() => {
+        const hex = (c) => '#' + c.match(/\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('');
+        const probe = document.createElement('span');
+        probe.style.color = getComputedStyle(document.documentElement).getPropertyValue('--text').trim();
+        document.body.append(probe);
+        const expected = hex(getComputedStyle(probe).color);
+        probe.remove();
+        return { expected, brandName: hex(getComputedStyle(document.querySelector('.brand-name')).color), inherited: hex(getComputedStyle(document.querySelector('.brand')).color) };
+      });
+      assert(now.inherited === now.expected, `after "${choice}": .brand (inherited) computed ${now.inherited}, the theme's --text is ${now.expected}`);
+      assert(now.brandName === now.expected, `after "${choice}": .brand-name computed ${now.brandName}, the theme's --text is ${now.expected}`);
+      const png = decodePng(await page.locator('.brand-name').screenshot({ animations: 'disabled' }));
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(now.expected.slice(i, i + 2), 16));
+      let close = 0;
+      for (let i = 0; i < png.data.length; i += 4) if (Math.abs(png.data[i] - r) + Math.abs(png.data[i + 1] - g) + Math.abs(png.data[i + 2] - b) <= 48) close++;
+      assert(close >= 40, `after "${choice}": only ${close} wordmark pixels are painted near ${now.expected}`);
+    }
+  }
   await shot(page, `${p}-14-settings`);
 
   if (scheme === 'dark') {
@@ -1510,7 +1566,13 @@ if (runA11y) {
           if (el.parentElement && el.parentElement.getBoundingClientRect().right > limit + 1) continue;
           wide.push(`${el.tagName.toLowerCase()}${[...el.classList].slice(0, 2).map((c) => `.${c}`).join('')} (right edge ${Math.round(r.right)} px)`);
         }
-        return { scroll: document.documentElement.scrollWidth, width: limit, layoutViewport: window.innerWidth, wide: wide.slice(0, 6) };
+        // ISS-064: a main area that scrolls sideways inside itself is sideways scrolling too.
+        const scrollers = [];
+        for (const el of document.querySelectorAll('body *')) {
+          const x = getComputedStyle(el).overflowX;
+          if ((x === 'auto' || x === 'scroll') && el.scrollWidth > el.clientWidth + 1) scrollers.push(`${el.tagName.toLowerCase()}${[...el.classList].slice(0, 2).map((c) => `.${c}`).join('')} scrolls sideways (${el.scrollWidth} px in ${el.clientWidth})`);
+        }
+        return { scroll: document.documentElement.scrollWidth, width: limit, layoutViewport: window.innerWidth, wide: wide.slice(0, 6), scrollers };
       }, DEVICE_WIDTH);
     const screens = [
       ['month', async () => setView(page, 'Month')],
@@ -1529,8 +1591,9 @@ if (runA11y) {
         const o = await overflow();
         const k = knownA11y.reflow?.find((x) => x.screen === name);
         a11yReport.reflow.push({ screen: name, ...o, ...(k ? { known: k.reason } : {}) });
-        if (o.scroll > o.width && k) console.log(`      known (${k.reason}): ${o.scroll} px wide; ${o.wide.join('; ')}`);
-        assert(o.scroll <= o.width || k, `page is ${o.scroll} px wide on a ${o.width} px screen: ${o.wide.join('; ')}`);
+        const sideways = o.scroll > o.width || o.scrollers.length > 0;
+        if (sideways && k) console.log(`      known (${k.reason}): ${o.scroll} px wide; ${[...o.wide, ...o.scrollers].join('; ')}`);
+        assert(!sideways || k, `page is ${o.scroll} px wide on a ${o.width} px screen: ${[...o.wide, ...o.scrollers].join('; ')}`);
       });
     }
     await check('[reflow] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));

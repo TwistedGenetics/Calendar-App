@@ -90,18 +90,22 @@ export function describeReason(reason: WindowReason, w: EngineWindow, source: To
       const slot = reason.userId ? source.index.userSlots[reason.userId] : undefined;
       const name = slot ? source.index.members[slot].name : 'Partner';
       const travel = reason.travelMinutes;
-      // engine-004 (ISS-049): `eventTime` is when the event, or the piece of it that is left, starts or
-      // ends; `absenceEventId` when leave made that boundary. Without them (an engine before v0.3) the
-      // time comes from the window, never from the stored event: leave can cut an event short.
+      // engine-004 (ISS-049, contract v0.3): the engine gives `eventTime` (and `absenceEventId` when leave
+      // made the boundary) only where the boundary is NOT the occurrence's own start or end, such as an
+      // office day cut short by leave. Otherwise the boundary is the occurrence's own time: the stored
+      // time of a one-off timed event; for a series occurrence (whose own times the reason does not
+      // carry), the window, which ends `travel` before it starts or begins `travel + rest` after it ends.
       const extra = reason as { eventTime?: string; absenceEventId?: string };
       const absence = extra.absenceEventId ? source.records[extra.absenceEventId] : undefined;
+      const own = (which: 'start' | 'end', fromWindow: number): Date =>
+        record && record.timing === 'timed' && !record.recurrence ? new Date(record[which]) : new Date(fromWindow);
       if (reason.code === 'event-starts') {
-        const at = extra.eventTime ? new Date(extra.eventTime) : new Date(Date.parse(w.end) + travel * MS_MINUTE);
+        const at = extra.eventTime ? new Date(extra.eventTime) : own('start', Date.parse(w.end) + travel * MS_MINUTE);
         if (reason.userId === null) return `Family plan “${title}” at ${formatTime(at)}`;
         return `${name}’s ${title} starts ${formatTime(at)}${absence ? ` after ${absence.title}` : ''}${travel ? ` (−${travel} min travel)` : ''}`;
       }
       const rest = reason.restMinutes;
-      const at = extra.eventTime ? new Date(extra.eventTime) : new Date(Date.parse(w.start) - (travel + rest) * MS_MINUTE);
+      const at = extra.eventTime ? new Date(extra.eventTime) : own('end', Date.parse(w.start) - (travel + rest) * MS_MINUTE);
       if (reason.userId === null) return `After family plan “${title}” (${formatTime(at)})`;
       if (absence) return `${name}’s ${title} ends ${formatTime(at)} for ${absence.title}${travel ? ` (+${travel} min travel)` : ''}`;
       const after = rest
