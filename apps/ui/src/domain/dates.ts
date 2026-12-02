@@ -95,23 +95,34 @@ export function intersectsDay<T extends Interval>(items: T[], day: Date): T[] {
   );
 }
 
-const fmtTime = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-const fmtWeekdayShort = new Intl.DateTimeFormat('en-GB', { weekday: 'short' });
-const fmtWeekdayLong = new Intl.DateTimeFormat('en-GB', { weekday: 'long' });
-const fmtMonthYear = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' });
-const fmtDayMonth = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
-const fmtFull = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
-const fmtFullYear = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-const fmtShortDate = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+// Dates and times as the approved screens print them ("Tue 1 Dec", "Thursday 31 December",
+// "08:00"), built from the date's own fields in fixed patterns. Intl output differs between
+// engines (ICU/CLDR data): WebKit on an older ICU prints "Sun, 3 Jan" where Chromium prints
+// "Sun 3 Jan" (Browsers run 46879638219), and "Sep"/"Sept" also varies. The names below are
+// Chromium's en-GB output (checked against Chrome for Testing 158), so it is unchanged there.
+const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'] as const;
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sept', 'Oct', 'Nov', 'Dec'] as const;
+const two = (n: number): string => String(n).padStart(2, '0');
+const weekdayLong = (d: Date): string => WEEKDAY_NAMES[d.getDay()]!;
+const weekdayShort = (d: Date): string => weekdayLong(d).slice(0, 3);
 
-export const formatTime = (d: Date): string => fmtTime.format(d);
-export const formatWeekdayShort = (d: Date): string => fmtWeekdayShort.format(d);
-export const formatWeekdayLong = (d: Date): string => fmtWeekdayLong.format(d);
-export const formatMonthYear = (d: Date): string => fmtMonthYear.format(d);
-export const formatDayMonth = (d: Date): string => fmtDayMonth.format(d);
-export const formatFullDate = (d: Date): string => fmtFull.format(d);
-export const formatFullDateYear = (d: Date): string => fmtFullYear.format(d);
-export const formatShortDate = (d: Date): string => fmtShortDate.format(d);
+/** "08:05" (24-hour, local time). */
+export const formatTime = (d: Date): string => `${two(d.getHours())}:${two(d.getMinutes())}`;
+/** "Mon". */
+export const formatWeekdayShort = (d: Date): string => weekdayShort(d);
+/** "Monday". */
+export const formatWeekdayLong = (d: Date): string => weekdayLong(d);
+/** "December 2026". */
+export const formatMonthYear = (d: Date): string => `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
+/** "1 Dec". */
+export const formatDayMonth = (d: Date): string => `${d.getDate()} ${MONTH_SHORT[d.getMonth()]}`;
+/** "Thursday 31 December". */
+export const formatFullDate = (d: Date): string => `${weekdayLong(d)} ${d.getDate()} ${MONTH_NAMES[d.getMonth()]}`;
+/** "Saturday, 30 January 2027". */
+export const formatFullDateYear = (d: Date): string => `${weekdayLong(d)}, ${d.getDate()} ${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
+/** "Tue 1 Dec". */
+export const formatShortDate = (d: Date): string => `${weekdayShort(d)} ${d.getDate()} ${MONTH_SHORT[d.getMonth()]}`;
 
 export function formatDuration(minutes: number): string {
   const h = Math.floor(minutes / 60);
