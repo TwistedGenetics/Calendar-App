@@ -416,11 +416,13 @@ async function verifyInBrowser(variants) {
           const before = (await c.cspViolations(page)).length;
           const problemsBefore = watch.problems.length;
           const read = await c.readPhotoThroughUi(page, synthetic.png);
-          await checkAsync(`${tag} REAL OCR: a synthetic rota photo chosen in Rota Import is read by the WebAssembly worker under the desktop CSP`, async () => {
+          await checkAsync(`${tag} REAL OCR: a synthetic rota photo chosen in Rota Import is prepared and read by the WebAssembly workers under the desktop CSP`, async () => {
             assert.ok(read.ok && read.words, read.error);
             assert.deepEqual(c.missingWords(synthetic.words, read.words), []);
-            assert.deepEqual(await c.workerUrls(page), [`${server.base}/ocr/rota-ocr-worker.js`]);
-            return `all ${synthetic.words.length} printed words recognised in ${read.ms} ms`;
+            // ISS-050: one instance of the pinned worker prepares the photo, one recognises it.
+            const workers = await c.workerRecords(page);
+            assert.deepEqual(c.ocrWorkerProblems(workers, `${server.base}/ocr/rota-ocr-worker.js`, 'wasm'), []);
+            return `all ${synthetic.words.length} printed words recognised in ${read.ms} ms; workers: ${c.describeWorkers(workers)}`;
           });
           await checkAsync(`${tag} the UI turns the recognised photo into shifts for review`, async () => {
             assert.equal(read.outcome, 'review');

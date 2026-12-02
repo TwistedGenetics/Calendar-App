@@ -138,14 +138,79 @@ export async function installOcrSpy(page: Page): Promise<void> {
         options,
       );
     } as typeof NativeWorker.prototype.addEventListener;
+    // Per worker: its URL, the message types the page sent it (its role: 'prepare' for photo
+    // preparation, 'init'/'recognize' for OCR) and whether the page terminated it.
+    const info: { url: string; sent: string[]; terminated: boolean }[] = [];
+    (w as unknown as { __workerInfo: typeof info }).__workerInfo = info;
+    // Plain code only (no private fields or helpers): this function is serialised into the page.
+    const entries = new WeakMap<Worker, { url: string; sent: string[]; terminated: boolean }>();
+    const post = NativeWorker.prototype.postMessage;
+    const end = NativeWorker.prototype.terminate;
     window.Worker = class extends NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
-        w.__workers.push(String(new URL(String(url), document.baseURI)));
+        const href = String(new URL(String(url), document.baseURI));
+        w.__workers.push(href);
+        const entry = { url: href, sent: [] as string[], terminated: false };
+        entries.set(this, entry);
+        info.push(entry);
       }
+    };
+    NativeWorker.prototype.postMessage = function (this: Worker, message: unknown, ...rest: unknown[]) {
+      const entry = entries.get(this);
+      const type = (message as { type?: unknown } | null)?.type;
+      if (entry && typeof type === 'string' && !entry.sent.includes(type)) entry.sent.push(type);
+      return (post as (...a: unknown[]) => void).call(this, message, ...rest);
+    } as typeof NativeWorker.prototype.postMessage;
+    NativeWorker.prototype.terminate = function (this: Worker) {
+      const entry = entries.get(this);
+      if (entry) entry.terminated = true;
+      return end.call(this);
     };
   });
 }
+
+export interface WorkerRecord {
+  url: string;
+  /** Message types the page sent this worker, in first-use order. */
+  sent: string[];
+  terminated: boolean;
+}
+
+export const workerRecords = (page: Page) => page.evaluate(() => (window as unknown as { __workerInfo: WorkerRecord[] }).__workerInfo);
+
+/**
+ * The OCR workers a shell must have started after reading photos through the UI (ISS-050
+ * design: rota-import's createBrowserImagePreparer runs a second instance of the same
+ * rota-ocr-worker.js to prepare photos; both instances live on for the next photo and are
+ * terminated only on cancel, time-out or failure).
+ *   engine 'wasm':   exactly two, both the pinned worker URL: one only ever sent 'prepare',
+ *                    one sent 'init' and 'recognize' and never 'prepare'.
+ *   engine 'native': exactly one, the pinned URL, only ever sent 'prepare' (recognition is
+ *                    native; the WebAssembly engine never starts).
+ * Reading more photos on the same page must not start more workers, and none may be
+ * terminated after successful reads. Returns problems (empty = ok).
+ */
+export function ocrWorkerProblems(records: readonly WorkerRecord[], workerUrl: string, engine: 'wasm' | 'native'): string[] {
+  const problems: string[] = [];
+  const expected = engine === 'wasm' ? 2 : 1;
+  if (records.length !== expected) problems.push(`${records.length} workers started, expected ${expected} (${records.map((r) => `${r.url} [${r.sent.join(',')}]`).join(' ')})`);
+  for (const r of records) {
+    if (r.url !== workerUrl) problems.push(`worker from ${r.url}, expected only ${workerUrl}`);
+    if (r.terminated) problems.push(`a worker [${r.sent.join(',')}] was terminated after a successful read`);
+  }
+  const preparers = records.filter((r) => r.sent.length > 0 && r.sent.every((t) => t === 'prepare'));
+  const recognisers = records.filter((r) => r.sent.includes('init') && r.sent.includes('recognize') && !r.sent.includes('prepare'));
+  if (preparers.length !== 1) problems.push(`${preparers.length} preparation workers, expected 1`);
+  if (recognisers.length !== (engine === 'wasm' ? 1 : 0)) problems.push(`${recognisers.length} WebAssembly recognition workers, expected ${engine === 'wasm' ? 1 : 0}`);
+  const unexplained = records.filter((r) => !preparers.includes(r) && !recognisers.includes(r));
+  if (unexplained.length) problems.push(`workers with an unexpected role: ${unexplained.map((r) => `[${r.sent.join(',')}]`).join(' ')}`);
+  return problems;
+}
+
+/** One-line description of the workers for a check's detail. */
+export const describeWorkers = (records: readonly WorkerRecord[]) =>
+  records.map((r) => `${new URL(r.url).pathname} [${r.sent.join(',') || 'no messages'}]${r.terminated ? ' terminated' : ' alive'}`).join('; ');
 
 export const cspViolations = (page: Page) => page.evaluate(() => (window as unknown as { __csp: string[] }).__csp);
 export const workerUrls = (page: Page) => page.evaluate(() => (window as unknown as { __workers: string[] }).__workers);
