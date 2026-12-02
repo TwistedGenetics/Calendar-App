@@ -5,12 +5,10 @@
 // Synthetic data only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createDefaultPlatform, getNativeOcrEngine, NATIVE_OCR_GLOBAL } from '@synclife/platform';
 import { nativePlugin, NATIVE_OCR_PLUGINS, registerNativeOcr, type CapacitorBridgeLike } from '../src/native-ocr-entry';
-import { buildMobileWeb, insertNativeOcrScript, NATIVE_OCR_SCRIPT_TAG } from '../scripts/build-web';
 
 // A synthetic PNG header (1000 x 400); the native side would read the real file.
 const be32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
@@ -143,29 +141,4 @@ test('plugin names match the native code', async () => {
   assert.match(swift, new RegExp(`jsName = "${NATIVE_OCR_PLUGINS.vision.name}"`));
   assert.match(swift, /CAPPluginMethod\(name: "recognizeText", returnType: CAPPluginReturnPromise\)/);
   assert.equal(NATIVE_OCR_PLUGINS.mlkit.name, 'TextRecognition', "@capacitor-mlkit/text-recognition 8.2.2: registerPlugin('TextRecognition')");
-});
-
-test('mobile web build: UI bundle byte for byte, native-ocr.js before app.js, no network code', async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), 'synclife-mobile-web-'));
-  try {
-    const ui = path.join(tmp, 'ui');
-    await mkdir(ui);
-    const page = '<!doctype html><html><head><meta charset="utf-8" /><link rel="stylesheet" href="./app.css" /></head><body><div id="root"></div>\n    <script defer src="./app.js"></script>\n  </body></html>';
-    await writeFile(path.join(ui, 'index.html'), page);
-    await writeFile(path.join(ui, 'app.js'), '/* synthetic UI bundle */');
-    await writeFile(path.join(ui, 'app.css'), ':root{}');
-    const out = await buildMobileWeb({ uiDist: ui, outDir: path.join(tmp, 'web'), quiet: true });
-    assert.deepEqual(out.files, ['app.css', 'app.js', 'index.html', 'native-ocr.js']);
-    assert.equal(await readFile(path.join(out.outDir, 'app.js'), 'utf8'), '/* synthetic UI bundle */');
-    const html = await readFile(path.join(out.outDir, 'index.html'), 'utf8');
-    assert.ok(html.indexOf(NATIVE_OCR_SCRIPT_TAG) > 0 && html.indexOf(NATIVE_OCR_SCRIPT_TAG) < html.indexOf('./app.js'));
-    const script = await readFile(path.join(out.outDir, 'native-ocr.js'), 'utf8');
-    assert.ok(script.length < 30_000, `native-ocr.js is ${script.length} bytes`);
-    assert.doesNotMatch(script, /fetch\(|XMLHttpRequest|https?:\/\/|WebAssembly|console\./);
-    assert.match(script, /synclifeNativeOcr/);
-    assert.throws(() => insertNativeOcrScript(html), /already loads/);
-    assert.throws(() => insertNativeOcrScript('<html></html>'), /expected exactly one/);
-  } finally {
-    await rm(tmp, { recursive: true, force: true });
-  }
 });

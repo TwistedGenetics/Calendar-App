@@ -31,21 +31,23 @@ export function parseCsp(policy: string): Map<string, string[]> {
  * exactly 'self', no 'unsafe-eval' or 'unsafe-inline' token, no wildcard or http(s)
  * source in script-src/worker-src, default-src 'none'. Returns problems (empty = ok).
  */
-export function ocrPolicyProblems(policy: string, ocr: boolean): string[] {
+export function ocrPolicyProblems(policy: string, ocr: boolean, appOrigins: readonly string[] = []): string[] {
   const p = parseCsp(policy);
   const problems: string[] = [];
   const script = p.get('script-src') ?? [];
-  const expected = ocr ? ["'self'", "'wasm-unsafe-eval'"] : ["'self'"];
+  // appOrigins: the shell's own origin spelled out next to 'self' (mobile: capacitor://localhost).
+  const self = ["'self'", ...appOrigins];
+  const expected = ocr ? [...self, "'wasm-unsafe-eval'"] : self;
   if (script.join(' ') !== expected.join(' ')) problems.push(`script-src is "${script.join(' ')}", expected "${expected.join(' ')}"`);
   const worker = p.get('worker-src') ?? [];
-  if (worker.join(' ') !== "'self'") problems.push(`worker-src is "${worker.join(' ')}", expected "'self'"`);
+  if (worker.join(' ') !== self.join(' ')) problems.push(`worker-src is "${worker.join(' ')}", expected "${self.join(' ')}"`);
   if ((p.get('default-src') ?? []).join(' ') !== "'none'") problems.push('default-src is not none');
   for (const [name, values] of p) {
     if (values.includes("'unsafe-eval'")) problems.push(`${name} has 'unsafe-eval'`);
     if (values.includes("'unsafe-inline'")) problems.push(`${name} has 'unsafe-inline'`);
   }
   for (const name of ['script-src', 'worker-src', 'child-src']) {
-    if ((p.get(name) ?? []).some((v) => v === '*' || /^(https?:|data:|blob:)/.test(v))) problems.push(`${name} allows a remote, data: or blob: source`);
+    if ((p.get(name) ?? []).some((v) => !appOrigins.includes(v) && (v === '*' || /^([a-z][a-z0-9+.-]*:|data:|blob:)/.test(v)))) problems.push(`${name} allows a remote, data: or blob: source`);
   }
   return problems;
 }
@@ -187,6 +189,12 @@ export async function readPhotoThroughUi(page: Page, png: Buffer, timeoutMs = 90
   const r = result as { ok: boolean; value?: { words: { text: string }[] }; error?: { message: string } } | null;
   if (!r) return { words: null, ok: false, error: 'no OCR result from the worker', ms, outcome };
   return r.ok ? { words: r.value!.words.map((w) => w.text), ok: true, ms, outcome } : { words: null, ok: false, error: r.error?.message ?? 'error', ms, outcome };
+}
+
+/** The synthetic sample's words with boxes as fractions of the page (for native-engine stubs). */
+export function syntheticWordsNormalised(): { text: string; x0: number; y0: number; x1: number; y1: number }[] {
+  const doc = sampleRota(SYNTHETIC_NOW, 'first', 'Jamie').document;
+  return doc.words.map((w) => ({ text: w.text, x0: w.bbox.x0 / doc.width, y0: w.bbox.y0 / doc.height, x1: w.bbox.x1 / doc.width, y1: w.bbox.y1 / doc.height }));
 }
 
 /** Expected words that the OCR result is missing (exact tokens, case-sensitive). */
