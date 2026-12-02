@@ -16,12 +16,22 @@ const engine = createBrowserOcrEngine({
 const adapter = createRotaAdapter({ ocrEngine: engine, imageDecoder: createCanvasImageDecoder() });
 // ISS-050: the same reading with decode + preprocessing in a worker.
 const workerAdapter = createRotaAdapter({ ocrEngine: engine, imagePreparer: createBrowserImagePreparer({ assetBase: '/ocr/' }) });
+// No worker can start (no Worker, or a policy refuses it): the browser preparer falls back to the main thread.
+const blockedAdapter = createRotaAdapter({
+  ocrEngine: engine,
+  imagePreparer: createBrowserImagePreparer({
+    assetBase: '/ocr/',
+    createWorker: () => {
+      throw new Error('workers refused');
+    },
+  }),
+});
 
 declare global {
   interface Window {
     rotaTest: (b64: string, mimeType: string, template: RotaTemplate, ctx: { calendarId: string; now: string }) => Promise<unknown>;
     rotaCdnRefused: () => Promise<unknown>;
-    rotaMeasure: (b64: string, mimeType: string, mode: 'main' | 'worker', template: RotaTemplate, ctx: { calendarId: string; now: string }, cancelAfterMs?: number) => Promise<unknown>;
+    rotaMeasure: (b64: string, mimeType: string, mode: 'main' | 'worker' | 'blocked', template: RotaTemplate, ctx: { calendarId: string; now: string }, cancelAfterMs?: number) => Promise<unknown>;
     rotaDecode: (source: { b64?: string; synthetic?: { width: number; height: number } }, mimeType: string, options: DecodeOptions) => Promise<unknown>;
   }
 }
@@ -92,7 +102,7 @@ window.rotaMeasure = async (b64, mimeType, mode, template, ctx, cancelAfterMs) =
       controller.abort();
     }, cancelAfterMs);
   }
-  const a = mode === 'worker' ? workerAdapter : adapter;
+  const a = mode === 'worker' ? workerAdapter : mode === 'blocked' ? blockedAdapter : adapter;
   const r = await a.extractDetailed({ kind: 'image', name: 'photo', mimeType, bytes }, template, ctx, { signal: controller.signal });
   const end = performance.now();
   await new Promise((resolve) => setTimeout(resolve, 150));

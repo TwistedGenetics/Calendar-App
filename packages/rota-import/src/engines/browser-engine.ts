@@ -9,7 +9,14 @@ import { wasmSimdSupported } from './tesseract-wasm';
 import { createTesseractWorkerEngine, type WorkerLike } from './tesseract-worker-client';
 import { vendoredCoreFiles } from './vendor-manifest';
 import { createWorkerPreparer } from './prepare-client';
-import type { ImagePreparer } from '../image/preparer';
+import { createInThreadPreparer, type ImagePreparer } from '../image/preparer';
+import { createCanvasImageDecoder } from '../image/decode';
+
+/** The page itself can decode images (createImageBitmap plus a canvas). */
+const canDecodeOnPage = () => {
+  const g = globalThis as { createImageBitmap?: unknown; OffscreenCanvas?: unknown; document?: unknown };
+  return typeof g.createImageBitmap === 'function' && (g.OffscreenCanvas !== undefined || g.document !== undefined);
+};
 
 export const OCR_WORKER_FILE = 'rota-ocr-worker.js';
 
@@ -71,5 +78,9 @@ export function createBrowserImagePreparer(options: BrowserImagePreparerOptions)
       if (!W) throw new Error('Web Workers are not available');
       return new W(url);
     });
-  return createWorkerPreparer({ createWorker: () => makeWorker(`${base}${OCR_WORKER_FILE}`) });
+  return createWorkerPreparer({
+    createWorker: () => makeWorker(`${base}${OCR_WORKER_FILE}`),
+    // No worker here (or its script cannot load): prepare on the main thread in short steps.
+    fallback: () => (canDecodeOnPage() ? createInThreadPreparer(createCanvasImageDecoder()) : undefined),
+  });
 }

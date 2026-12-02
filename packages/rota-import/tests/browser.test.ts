@@ -135,7 +135,7 @@ test('Chrome (ISS-050): a phone-sized photo is prepared in a worker; main-thread
   assert.deepEqual([photo.width, photo.height], [4032, 3024]);
   const { context, page, refused, errors } = await openApp(browser, await servedFiles());
   const b64 = Buffer.from(photo.bytes).toString('base64');
-  const measure = (mode: 'main' | 'worker', cancelAfterMs?: number) =>
+  const measure = (mode: 'main' | 'worker' | 'blocked', cancelAfterMs?: number) =>
     page.evaluate(([b, m, tpl, ctx, c]) => window.rotaMeasure(b, 'image/jpeg', m, tpl, ctx, c ?? undefined), [b64, mode, SAM_TEMPLATE, { calendarId: IDS.samWork, now: FIXTURE_NOW }, cancelAfterMs ?? null] as const) as Promise<Measured>;
   await measure('worker'); // warm-up: worker start, WebAssembly and language data
   const main = await measure('main');
@@ -153,11 +153,16 @@ test('Chrome (ISS-050): a phone-sized photo is prepared in a worker; main-thread
   assert.ok(cancel.cancelLatency! <= 100, `cancel took ${cancel.cancelLatency} ms`);
   const cancelMain = await measure('main', 150);
   assert.equal(cancelMain.reason, 'cancelled');
+  // No worker allowed: the browser preparer falls back to the main thread and reads the same.
+  const blocked = await measure('blocked');
+  assert.ok(blocked.ok, String(blocked.reason));
+  assert.deepEqual([score(blocked.batch!, format.truth).exactEntries, score(blocked.batch!, format.truth).wrongValues], [sMain.exactEntries, 0]);
   t.diagnostic(
     `ISS-050 12 MP photo: main thread ${main.ms} ms total, ${main.longTasks} long tasks, longest ${main.maxLongTask} ms, sum ${main.totalLongTask} ms; ` +
       `worker ${worker.ms} ms total, ${worker.longTasks} long tasks, longest ${worker.maxLongTask} ms, sum ${worker.totalLongTask} ms; ` +
       `exact ${sWorker.exactEntries}/${sWorker.truthEntries} both ways; cancel (worker) ${cancel.cancelLatency} ms after abort(), ${cancel.cancelFromRequest} ms after the requested time; ` +
-      `cancel (main) ${cancelMain.cancelLatency} ms after abort(), ${cancelMain.cancelFromRequest} ms after the requested time`,
+      `cancel (main) ${cancelMain.cancelLatency} ms after abort(), ${cancelMain.cancelFromRequest} ms after the requested time; ` +
+      `no worker allowed: fell back to the main thread, ${blocked.ms} ms, longest task ${blocked.maxLongTask} ms`,
   );
   assert.deepEqual(refused, []);
   assert.deepEqual(errors, []);
