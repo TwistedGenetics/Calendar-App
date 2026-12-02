@@ -87,7 +87,8 @@ export interface InProcessTransportOptions {
 
 const wire = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
 
-async function dispatch(api: BackendApi, token: AccessToken, method: TransportMethod, args: unknown[]): Promise<Result<unknown>> {
+/** Calls the backend method behind a transport method (used by the in-process transport and the HTTP server). */
+export async function dispatchToBackend(api: BackendApi, token: AccessToken, method: TransportMethod, args: unknown[]): Promise<Result<unknown>> {
   switch (method) {
     case 'getSession':
       return api.getSession(token);
@@ -157,7 +158,7 @@ export function createInProcessTransport(backend: MemoryBackend, options: InProc
       if (token === null) return err('unauthorized', 'Sign in again', { reason: 'invalid_token', issues: [{ path: 'auth', message: 'invalid_token' }] });
       if (token) lastToken = token;
       delivered[method] = (delivered[method] ?? 0) + 1;
-      const result = wire(await dispatch(backend, token, method, wire(args)));
+      const result = wire(await dispatchToBackend(backend, token, method, wire(args)));
       if (fault === 'drop-response') return err('offline', 'Connection lost');
       return result;
     },

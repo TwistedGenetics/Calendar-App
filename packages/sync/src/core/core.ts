@@ -190,7 +190,7 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
     return m ? (store.getHousehold(m.householdId) ?? null) : null;
   }
 
-  function requireMember(token: unknown): Result<Actor> {
+  function requireMember(token: unknown, allowPending = false): Result<Actor> {
     const who = identify(token);
     if (!who.ok) return who;
     const user = who.value.user;
@@ -200,7 +200,7 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
         ? authFail('membership_revoked', 'Your access to this household has been removed')
         : authFail('not_a_member', 'You are not a member of a household');
     }
-    if (household.status !== 'active') return authFail('household_not_paired', 'Your household is waiting for your partner to join');
+    if (household.status !== 'active' && !allowPending) return authFail('household_not_paired', 'Your household is waiting for your partner to join');
     return ok({ user, household, members: store.listMembers(household.id) });
   }
 
@@ -512,7 +512,8 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
     },
 
     feedPosition(token) {
-      const actor = requireMember(token);
+      // Streams are allowed while waiting for the partner, so the first member hears when they join.
+      const actor = requireMember(token, true);
       if (!actor.ok) return actor;
       const who = identify(token);
       if (!who.ok) return who;
@@ -544,7 +545,7 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
       const issues: { path: string; message: string }[] = [];
       const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
       if (email.length > 254 || !EMAIL.test(email)) issues.push({ path: 'email', message: 'Enter a valid e-mail address' });
-      const password = typeof input.password === 'string' ? input.password : '';
+      const password = typeof input.password === 'string' ? input.password.normalize('NFC') : '';
       const length = [...password].length;
       if (length < PASSWORD_MIN_LENGTH) issues.push({ path: 'password', message: `Use at least ${PASSWORD_MIN_LENGTH} characters` });
       if (length > MAX_PASSWORD_LENGTH) issues.push({ path: 'password', message: `Use at most ${MAX_PASSWORD_LENGTH} characters` });
@@ -573,7 +574,7 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
       if (!isPlainObject(input) || Object.keys(input).some((k) => k !== 'email' && k !== 'password')) return invalid('Sign-in details must be e-mail and password');
       if (typeof input.email !== 'string' || typeof input.password !== 'string') return invalid('Sign-in details must be e-mail and password');
       const email = input.email.trim().toLowerCase();
-      const password = input.password;
+      const password = input.password.normalize('NFC');
       if (email.length > 254 || password.length > MAX_PASSWORD_LENGTH * 4) return fail;
       const user = store.getUserByEmail(email);
       if (!user || user.passwordHash === null) {

@@ -10,6 +10,9 @@
 //    createSyncClient({ transport, store })  -> SyncClient
 //    createInProcessTransport(backend, { getToken })
 //    createMemoryKeyValueStore()
+//  Connections (AuthAdapter + PairingAdapter + RepositoryAdapterV2, token in SecureStorage):
+//    createRemoteConnection({ baseUrl, secureStorage, fetch?, now? }) -> self-hosted server (HTTP + SSE)
+//    createLocalConnection(backend, { secureStorage })                -> in-process backend (demo)
 //  Convenience:
 //    connectLocalClient(backend, userId)     -> { client, transport, store, token }
 import type { UserId } from '@synclife/contracts';
@@ -61,9 +64,18 @@ export type { PasswordHasher } from './core/crypto';
 export { createSyncClient } from './client/sync-client';
 export type { QueuedOperationKind, RejectedOperation, SyncClient, SyncClientOptions } from './client/sync-client';
 export { createInProcessTransport } from './client/transport';
-export { UNAUTHENTICATED_METHODS } from './client/transport';
+export { UNAUTHENTICATED_METHODS, dispatchToBackend } from './client/transport';
+export { HEALTH_PATH, PROTOCOL_VERSION, ROUTES, STREAM_PATH, decodeArgs, encodeRequest, statusFor } from './http/protocol';
+export type { EncodedRequest, HttpVerb, RouteSpec } from './http/protocol';
 export type { InProcessTransport, InProcessTransportOptions, SyncTransport, TransportFault, TransportMethod, TransportMethods } from './client/transport';
 export { createMemoryKeyValueStore } from './client/kv';
+export { createIndexedDbKeyValueStore } from './client/kv-indexeddb';
+export { createHttpTransport, normaliseBaseUrl } from './client/http-transport';
+export type { HttpTransport, HttpTransportOptions } from './client/http-transport';
+export { createEventStream } from './client/event-stream';
+export type { EventStream, EventStreamOptions } from './client/event-stream';
+export { SESSION_KEY, createLocalConnection, createMemorySecureStorage, createRemoteConnection } from './client/connection';
+export type { Connection, LocalConnectionOptions, RemoteConnectionOptions } from './client/connection';
 export type { KeyValueStore, MemoryKeyValueStore } from './client/kv';
 
 export { CLEARABLE_KEYS, PATCHABLE_KEYS, decodePatch, encodePatch } from './validation';
