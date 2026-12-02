@@ -713,6 +713,48 @@
   aspect-ratio: 1;
 }
 
+/* First-run and account screens (welcome, connect, create account, sign in, household, invite), and
+   any button on a phone: a label that doesn't fit wraps inside its button instead of widening it.
+   This also holds with a wider fallback font where Inter is missing (ISS-054). */
+.app[data-layout='mobile'] .btn,
+.app[data-layout='mobile'] .link-btn,
+.app[data-layout='mobile'] .segmented button {
+  white-space: normal;
+}
+/* A single word wider than the screen (a large title, an address) breaks instead of sticking out. */
+.app[data-layout='mobile'] .welcome-body,
+.app[data-layout='mobile'] .acct-body {
+  overflow-wrap: break-word;
+}
+.app[data-layout='mobile'] .acct-body > * {
+  max-width: 100%;
+}
+/* The welcome list is a little wider than its column at the standard size (as approved), so it is
+   only held to the column at very large text. */
+.app[data-layout='mobile'] .welcome-body {
+  container-type: inline-size;
+}
+@container (max-width: 16rem) {
+  .app[data-layout='mobile'] .welcome-body > * {
+    max-width: 100%;
+  }
+}
+.app[data-layout='mobile'] .welcome-tile {
+  flex: none;
+}
+.app[data-layout='mobile'] .welcome-list li {
+  flex-wrap: wrap;
+}
+.app[data-layout='mobile'] .segmented.acct-choice {
+  flex-wrap: wrap;
+}
+.app[data-layout='mobile'] .field,
+.app[data-layout='mobile'] .acct-panel,
+.app[data-layout='mobile'] .acct-card,
+.app[data-layout='mobile'] .acct-actions {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 /* ---------- Sub-pages (Calendars, Settings) on mobile ---------- */
 .m-page .page {
   overflow: visible;

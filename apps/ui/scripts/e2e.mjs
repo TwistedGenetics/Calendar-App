@@ -14,6 +14,7 @@
 import { chromium, webkit } from 'playwright';
 import * as esbuild from 'esbuild';
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import { copyFile, readFile, mkdir, writeFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -93,20 +94,29 @@ await esbuild.build({
 }
 // As the PWA and desktop OCR builds: workers only from the app's own origin.
 const OCR_CSP = `${CSP}; worker-src 'self'`;
+// WebKit only: for every screenshot Playwright's WebKit driver appends its own <style>body {}</style>
+// to sync animations (playwright-core screenshotter, shouldToggleStyleSheetToSyncAnimations; no
+// option turns it off), and WebKit applies the page's CSP to it. So the one check that needs painted
+// pixels in WebKit takes them from the same shipped bundle served under /__e2e-paint/, whose CSP
+// allows exactly that stylesheet by its hash and nothing else. The main pages stay strict.
+const PLAYWRIGHT_SYNC_STYLE = 'body {}';
+const PAINT_CSP = CSP.replace("style-src 'self'", `style-src 'self' 'sha256-${createHash('sha256').update(PLAYWRIGHT_SYNC_STYLE).digest('base64')}'`);
+const paintOnSecondPage = !onChromium || process.env.E2E_PAINT_PAGE === '1';
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://x');
   // ISS-032: a "household server" on this origin that answers every request with a server error.
   if (url.pathname.startsWith('/__e2e/http-500/')) return res.writeHead(500, { 'content-type': 'text/plain' }).end('Internal error');
-  const prefix = Object.keys(testBuilds).find((p) => url.pathname === p || url.pathname.startsWith(`${p}/`));
-  const dir = prefix ? path.join(root, testBuilds[prefix][1]) : dist;
+  const paint = url.pathname.startsWith('/__e2e-paint/');
+  const prefix = paint ? '/__e2e-paint' : Object.keys(testBuilds).find((p) => url.pathname === p || url.pathname.startsWith(`${p}/`));
+  const dir = prefix && !paint ? path.join(root, testBuilds[prefix][1]) : dist;
   const rel = prefix ? url.pathname.slice(prefix.length) || '/' : url.pathname;
   const file = path.join(dir, rel === '/' ? 'index.html' : path.normalize(rel));
   if (!file.startsWith(dir)) return res.writeHead(403).end();
   try {
     const body = await readFile(file);
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'content-security-policy': prefix === '/__e2e-ocr' ? OCR_CSP : CSP }).end(body);
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'content-security-policy': prefix === '/__e2e-ocr' ? OCR_CSP : paint ? PAINT_CSP : CSP }).end(body);
   } catch {
     res.writeHead(404).end('not found');
   }
@@ -724,8 +734,20 @@ for (const scheme of ['dark', 'light']) {
     }
   });
   async function themeColourCheck() {
+    // In WebKit the painted pixels come from a second page of the same bundle (see PAINT_CSP).
+    const second = paintOnSecondPage ? await newPage({ width: 1440, height: 900, scheme, at: '/__e2e-paint/' }) : null;
+    if (second) await nav(second.page, 'Settings');
+    try {
+      await themeColours(second);
+      if (second) assert(second.errors.length === 0, `the paint page logged: ${second.errors.join(' | ')}`);
+    } finally {
+      await second?.context.close();
+    }
+  }
+  async function themeColours(second) {
     for (const choice of [scheme === 'dark' ? 'Day' : 'Night', 'System']) {
       await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: choice }).click();
+      if (second) await second.page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: choice }).click();
       const now = await page.evaluate(() => {
         const hex = (c) => '#' + c.match(/\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('');
         const probe = document.createElement('span');
@@ -737,7 +759,7 @@ for (const scheme of ['dark', 'light']) {
       });
       assert(now.inherited === now.expected, `after "${choice}": .brand (inherited) computed ${now.inherited}, the theme's --text is ${now.expected}`);
       assert(now.brandName === now.expected, `after "${choice}": .brand-name computed ${now.brandName}, the theme's --text is ${now.expected}`);
-      const png = decodePng(await page.locator('.brand-name').screenshot({ animations: 'disabled' }));
+      const png = decodePng(await (second?.page ?? page).locator('.brand-name').screenshot({ animations: 'disabled' }));
       const [r, g, b] = [1, 3, 5].map((i) => parseInt(now.expected.slice(i, i + 2), 16));
       let close = 0;
       for (let i = 0; i < png.data.length; i += 4) if (Math.abs(png.data[i] - r) + Math.abs(png.data[i + 1] - g) + Math.abs(png.data[i + 2] - b) <= 48) close++;
@@ -1550,9 +1572,37 @@ if (runA11y) {
       await page.getByRole('dialog', { name: 'Menu' }).waitFor({ state: 'hidden' });
       assert((await focusInfo(page)).label === 'Menu', 'focus back on Menu');
     });
-    // 200 % text (the operating system's largest text sizes) at a phone width: every rem doubles.
-    const sheet = await page.evaluateHandle(() => [...document.styleSheets].find((s) => s.href?.endsWith('app.css')));
-    await page.evaluate((s) => s.insertRule(':root, :root[data-text-size] { font-size: 200% !important; }', s.cssRules.length), sheet);
+    await check('[keyboard mobile] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));
+    await context.close();
+  }
+  // 200 % text (the operating system's largest text sizes) at a phone width: every rem doubles.
+  // Every phone screen from first run on, with the app's font and, in Chromium, again with a wider
+  // fallback forced (phones and the WebKit CI job have no Inter, ISS-054; a wider font found a
+  // button that didn't fit). The fallback must really resolve, or the run fails saying so.
+  const FALLBACK_FONT = 'DejaVu Sans';
+  for (const font of onChromium ? [null, FALLBACK_FONT] : [null]) {
+    const tagR = `[reflow 200% text, 390 px${font ? `, ${font}` : ''}]`;
+    const { page, context, errors } = await newPage({ width: 390, height: 844, scheme: 'light', mobile: true });
+    await page.getByRole('button', { name: 'Sign in or Create Account' }).waitFor();
+    await page.evaluate((f) => {
+      const s = [...document.styleSheets].find((x) => x.href?.endsWith('app.css'));
+      s.insertRule(':root, :root[data-text-size] { font-size: 200% !important; }', s.cssRules.length);
+      if (f) s.insertRule(`*, *::before, *::after { font-family: "${f}" !important; }`, s.cssRules.length);
+    }, font);
+    if (font) {
+      await check(`${tagR} the fallback font resolves on this machine and is wider than the app's`, async () => {
+        const w = await page.evaluate((f) => {
+          const width = (family) => {
+            const c = document.createElement('canvas').getContext('2d');
+            c.font = `40px ${family}`;
+            return c.measureText('Simulate conflict Household server').width;
+          };
+          return { forced: width(`"${f}", monospace`), missing: width('"No Such Font 0", monospace'), inter: width('Inter, monospace') };
+        }, font);
+        assert(w.forced !== w.missing, `"${font}" is not installed here (text measures as the generic fallback, ${w.missing} px): the wider-font reflow run would prove nothing`);
+        assert(w.forced > w.inter, `"${font}" (${w.forced} px) is not wider than the app's font (${w.inter} px)`);
+      });
+    }
     // Against the device width: with mobile emulation an overflowing page widens the layout viewport
     // (innerWidth grows with it), so scrollWidth <= innerWidth would always hold.
     const DEVICE_WIDTH = 390;
@@ -1574,8 +1624,33 @@ if (runA11y) {
         }
         return { scroll: document.documentElement.scrollWidth, width: limit, layoutViewport: window.innerWidth, wide: wide.slice(0, 6), scrollers };
       }, DEVICE_WIDTH);
+    const connectTo = (label) => page.getByRole('group', { name: 'Connect to' }).getByRole('button', { name: label }).click();
     const screens = [
-      ['month', async () => setView(page, 'Month')],
+      ['welcome', async () => {}],
+      ['connect', async () => { await page.getByRole('button', { name: 'Sign in or Create Account' }).click(); await page.getByRole('heading', { name: 'Sign in or create an account' }).waitFor(); }],
+      ['connect to a household server', async () => connectTo('Household server')],
+      ['create account', async () => { await connectTo('Demo (on this device)'); await page.getByRole('button', { name: 'Create Account' }).click(); await page.getByLabel('Your name').waitFor(); }],
+      ['set up your household', async () => {
+        await page.getByLabel('Your name').fill('Alex');
+        await page.getByLabel('Email').fill('alex@example.test');
+        await page.getByLabel(/^Password/).first().fill('correct horse battery staple');
+        await page.locator('form[aria-label="Create account"] button[type=submit]').click();
+        await page.locator('[aria-label="Create a household"]').waitFor({ timeout: 5000 });
+      }],
+      ['invite code', async () => {
+        const form = page.locator('[aria-label="Create a household"]');
+        const inputs = form.locator('input');
+        for (let i = 0; i < (await inputs.count()); i++) if (!(await inputs.nth(i).inputValue())) await inputs.nth(i).fill('Alex Home');
+        await form.locator('button[type=submit]').click();
+        await page.getByRole('button', { name: 'Create Invite Code' }).click();
+        await page.locator('.acct-code').waitFor({ timeout: 5000 });
+      }],
+      ['sign in', async () => {
+        await page.locator('button.acct-signout').click();
+        await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+        await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+      }],
+      ['month', async () => { await page.getByRole('button', { name: 'Continue as Jamie' }).click(); await page.locator('.m-topbar-title').waitFor({ timeout: 5000 }); }],
       ['agenda', async () => setView(page, 'Agenda')],
       ['availability', async () => setView(page, 'Availability')],
       ['menu', async () => page.getByRole('button', { name: 'Menu' }).click()],
@@ -1585,18 +1660,18 @@ if (runA11y) {
       ['calendars', async () => { await page.getByRole('button', { name: 'Back to calendar' }).click(); await mnav(page, 'Calendars'); }],
     ];
     for (const [name, go] of screens) {
-      await check(`[reflow 200% text, 390 px] ${name}: no sideways scrolling`, async () => {
+      await check(`${tagR} ${name}: no sideways scrolling`, async () => {
         await go();
         await page.waitForTimeout(100);
         const o = await overflow();
         const k = knownA11y.reflow?.find((x) => x.screen === name);
-        a11yReport.reflow.push({ screen: name, ...o, ...(k ? { known: k.reason } : {}) });
+        a11yReport.reflow.push({ screen: name, font: font ?? 'app font', ...o, ...(k ? { known: k.reason } : {}) });
         const sideways = o.scroll > o.width || o.scrollers.length > 0;
         if (sideways && k) console.log(`      known (${k.reason}): ${o.scroll} px wide; ${[...o.wide, ...o.scrollers].join('; ')}`);
         assert(!sideways || k, `page is ${o.scroll} px wide on a ${o.width} px screen: ${[...o.wide, ...o.scrollers].join('; ')}`);
       });
     }
-    await check('[reflow] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));
+    await check(`${tagR} no console or page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
     await context.close();
   }
 }
