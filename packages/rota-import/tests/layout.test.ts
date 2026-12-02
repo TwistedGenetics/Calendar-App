@@ -188,3 +188,43 @@ test('cells: split shifts, several codes, separator codes and suspicious text', 
   assert.equal(inj[0]!.code.value, null);
   assert.ok(inj[0]!.suspicious);
 });
+
+test('personal multi-week grid (one row per week, labelled w/c): read only when the sheet names the user', async () => {
+  const { buildOcrDocument } = await import('../fixtures/builder');
+  const { adapter: mk, extractDoc: ex } = await import('./helpers/setup');
+  const grid = (owner: string) =>
+    buildOcrDocument({
+      title: [`Personal rota: ${owner}`, 'Ward 7 (synthetic)'],
+      blocks: [
+        {
+          header: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+          headerLabel: 'Week',
+          rows: [
+            { label: 'w/c 21/12/2026', cells: ['E', 'E', 'L', 'OFF', 'OFF', 'N', 'N'] },
+            { label: 'w/c 28/12/2026', cells: ['OFF', 'LD', 'LD', 'OFF', 'AL', 'AL', 'OFF'] },
+            { label: 'w/c 04/01/2027', cells: ['L', 'L', 'OFF', 'E', 'E', '', 'OFF'] },
+          ],
+        },
+      ],
+    });
+  const b = await ex(mk(), grid('Sam Roberts'));
+  assert.equal(b.shifts.length, 20);
+  assert.deepEqual(b.dateRange, { start: '2026-12-21', end: '2027-01-10' });
+  assert.equal(b.coveredDates!.length, 21, 'the blank Saturday is covered (a trusted blank)');
+  const at = (d: string) => b.shifts.filter((s) => s.date.value === d).map((s) => s.code.value);
+  assert.deepEqual([at('2026-12-21'), at('2026-12-27'), at('2027-01-01'), at('2027-01-07'), at('2027-01-09')], [['E'], ['N'], ['AL'], ['E'], []]);
+  assert.ok(b.warnings.some((w) => w.code === 'year_rollover'));
+  assert.ok(b.shifts.every((s) => s.unresolved.length === 0));
+  const other = await ex(mk(), grid('Alex Price'));
+  assert.deepEqual(other.shifts, [], 'someone else\'s personal rota is never imported');
+  assert.ok(other.warnings.some((w) => w.code === 'person_not_found'));
+});
+
+test('week-commencing anchors: two-digit years, hyphens and day/month after a w/c marker', async () => {
+  const { parseContext } = await import('../src/header');
+  assert.deepEqual(parseContext('W/C 07/12/26', false), { anchor: { d: 7, m: 12, y: 2026 } });
+  assert.deepEqual(parseContext('w/c 07/12', false), { anchor: { d: 7, m: 12 } });
+  assert.deepEqual(parseContext('Rota from 07-12-2026', false), { anchor: { d: 7, m: 12, y: 2026 } });
+  assert.deepEqual(parseContext('wc 12/7', true), { anchor: { d: 7, m: 12 } });
+  assert.equal(parseContext('E 07/12 swap agreed', false), null, 'a bare day/month is not an anchor');
+});

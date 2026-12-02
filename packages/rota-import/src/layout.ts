@@ -3,8 +3,8 @@
 // header into rows (a label in the left-hand column starts a row; lines without
 // a label continue the previous row, e.g. stacked times in one cell).
 import type { BoundingBox, LocalDate, RotaWarning } from '@synclife/contracts';
-import { addDays, diffDays, formatHuman } from './dates';
-import { cellX, headerLineKind, monthWord, parseContext, parseHeaderCells, resolveHeaderDates, weekdayWord, type DateContext, type HeaderCell } from './header';
+import { addDays, diffDays, formatHuman, isValidYmd, parseLocalDate, toLocalDate, weekdayOf } from './dates';
+import { cellX, headerLineKind, monthWord, nearestYear, parseContext, parseHeaderCells, resolveHeaderDates, weekdayWord, type DateContext, type HeaderCell } from './header';
 import { estimateWordSkew, evidenceBox, groupLines, lineText, median, rotateWords, type Line, type Word } from './words';
 import { evidenceText } from './text';
 
@@ -267,6 +267,43 @@ export function analyseLayout(allWords: Word[], opts: LayoutOptions): Layout {
       current = row;
       lastLine = line;
     }
+    // A personal multi-week grid: weekday columns (Mon..Sun) and one row per week labelled with
+    // its date ("w/c 07/12/2026", "7 Dec"). Each week becomes a block whose only row is labelled
+    // with the sheet's title lines, so the user's name must be printed there to be read at all.
+    const weekdayOnly = h.cells.every((c) => c.day === null && c.numeric === null && c.weekday !== null);
+    const weekRows = weekdayOnly ? rows.map((r) => ({ r, anchor: parseContext(r.label, opts.preferMDY)?.anchor })).filter((x) => x.anchor) : [];
+    if (weekRows.length && weekRows.length >= 0.6 * rows.length) {
+      const owner = above.slice(-3);
+      const ownerWords = owner.flatMap((l) => l.words);
+      const weekdayAt = (cx: number) => h.cells.find((c) => Math.abs(cellX(c).cx - cx) < 0.3 * pitch)?.weekday ?? null;
+      const firstWeekday = weekdayAt(columns[0]!.cx);
+      const todayYmd = parseLocalDate(opts.today);
+      for (let i = warnings.length - 1; i >= 0; i--) if (/weekdays but no dates/.test(warnings[i]!.message)) warnings.splice(i, 1);
+      for (const { r, anchor } of weekRows) {
+        const a = anchor!;
+        const y = a.y ?? context?.year ?? nearestYear(a.m, a.d, todayYmd);
+        const start = isValidYmd({ y, m: a.m, d: a.d }) ? toLocalDate({ y, m: a.m, d: a.d }) : null;
+        const ok = start !== null && (firstWeekday === null || weekdayOf(start) === firstWeekday);
+        if (!ok) warnings.push({ code: 'ambiguous_date', message: 'A week in the rota starts on a date that does not match its first weekday. Enter those dates.' });
+        const weekCols: Column[] = columns.map((c) => {
+          const wd = weekdayAt(c.cx);
+          if (!ok || wd === null) return { cx: c.cx, date: null, confidence: 0, note: 'Date unclear for this week. Enter the date from the source.', placeholder: c.placeholder };
+          const date = addDays(start!, (wd - weekdayOf(start!) + 7) % 7);
+          const col: Column = { cx: c.cx, date, confidence: a.y !== undefined || context?.year !== undefined ? 0.95 : 0.8, evidence: { bbox: evidenceBox(r.labelWords), text: evidenceText(r.label) }, placeholder: false };
+          if (a.y === undefined && context?.year === undefined) col.note = 'Year not printed; taken as the nearest matching year';
+          return col;
+        });
+        const row: TableRow = { label: owner.map(lineText).join(' '), labelWords: ownerWords, lines: r.lines, cells: r.cells };
+        blocks.push({ headerLines: h.lines, columns: weekCols, pitch, labelRight, rows: ownerWords.length ? [row] : [], otherLines: [] });
+      }
+      const dates = blocks.flatMap((b) => b.columns.map((c) => c.date)).filter((d): d is LocalDate => d !== null).sort();
+      if (dates.length && parseLocalDate(dates[0]!).y !== parseLocalDate(dates[dates.length - 1]!).y) {
+        warnings.push({ code: 'year_rollover', message: `The rota runs into ${parseLocalDate(dates[dates.length - 1]!).y}. Check the year on the later dates.` });
+      }
+      if (dates.length) previousLast = dates[dates.length - 1]!;
+      return;
+    }
+
     const known = columns.map((c) => c.date).filter((d): d is LocalDate => d !== null).sort();
     if (known.length) previousLast = known[known.length - 1]!;
     blocks.push({ headerLines: h.lines, columns, pitch, labelRight, rows, otherLines });

@@ -201,13 +201,21 @@ export function parseContext(text: string, preferMDY: boolean): DateContext | nu
   const candidates: { index: number; ctx: DateContext }[] = [];
   const iso = /\b(\d{4})-(\d{2})-(\d{2})\b/g;
   while ((m = iso.exec(t))) candidates.push({ index: m.index, ctx: { anchor: { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) } } });
-  const num = /\b(\d{1,2})[/.](\d{1,2})[/.](\d{4})\b/g;
+  const num = /\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})\b/g;
   while ((m = num.exec(t))) {
     const a = Number(m[1]);
     const b = Number(m[2]);
-    const y = Number(m[3]);
+    const y = m[3]!.length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
     const dmy = a > 12 || (b <= 12 && !preferMDY);
     candidates.push({ index: m.index, ctx: { anchor: dmy ? { d: a, m: b, y } : { d: b, m: a, y } } });
+  }
+  // "w/c 07/12": a day/month without a year only counts after a week-commencing marker.
+  const wc = /\b(?:w\s*\/\s*[cb]|wc|wb|week\s+(?:commencing|beginning|starting)|from)\s*:?\s*(?:mon(?:day)?\s+)?(\d{1,2})[/.\-](\d{1,2})\b(?![/.\-]\d)/gi;
+  while ((m = wc.exec(t))) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    const dmy = a > 12 || (b <= 12 && !preferMDY);
+    candidates.push({ index: m.index, ctx: { anchor: dmy ? { d: a, m: b } : { d: b, m: a } } });
   }
   const dMonth = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?[\\s\\-]+${monthRe}\\.?(?:,?[\\s\\-]+(\\d{4}))?\\b`, 'gi');
   while ((m = dMonth.exec(t))) {
@@ -529,7 +537,7 @@ function withRollover(out: ResolvedColumnDate[], warnings: RotaWarning[]): RotaW
   return warnings;
 }
 
-function nearestYear(m: number, d: number, today: Ymd): number {
+export function nearestYear(m: number, d: number, today: Ymd): number {
   let best = today.y;
   let bestScore = Infinity;
   for (const y of [today.y - 1, today.y, today.y + 1]) {
