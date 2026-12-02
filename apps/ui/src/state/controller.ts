@@ -38,7 +38,7 @@ import { describeError, type ErrorContext } from '../model/errors';
 import { importUndoExpired, importUndoExpiredText, restoreExpiredText, undoConflicts, undoConflictText, undoDifferences, undoDifferenceText, undoExpiredText, undoWaitingText } from '../model/importUndo';
 import { copyAsDraft, draftFromEditor, patchFromEditor, type EditorValues } from '../model/mapping';
 import { engine } from '../services/engine';
-import { accountStatus, connectionProblemText, parseServerUrl, type AppConnection, type ConnectionConfig } from '../services/connection';
+import { accountFromSession, accountStatus, offersPersistentSignIn, connectionProblemText, parseServerUrl, type AppConnection, type ConnectionConfig } from '../services/connection';
 import { createDemoConnection } from '../services/demoConnection';
 import { createServerConnection } from '../services/remoteConnection';
 import { reasonOf, type UiRepository } from '../services/repositoryV2';
@@ -94,8 +94,9 @@ export interface Commands {
   useConnection(config: ConnectionConfig): Promise<FormOutcome>;
   /** Backs out of "Connect to": forgets the pending connection; the current one was never touched. */
   cancelConnection(): void;
-  signIn(email: string, password: string): Promise<FormOutcome>;
-  signUp(displayName: string, email: string, password: string): Promise<FormOutcome>;
+  /** `persist`: "Stay signed in" (ADR-020), honoured only where offersPersistentSignIn() is true. */
+  signIn(email: string, password: string, persist?: boolean): Promise<FormOutcome>;
+  signUp(displayName: string, email: string, password: string, persist?: boolean): Promise<FormOutcome>;
   signOut(): Promise<void>;
   createHousehold(name: string, workCalendarName: string): Promise<FormOutcome>;
   createInvite(): Promise<FormOutcome>;
@@ -259,9 +260,25 @@ export function createController(deps: ControllerDeps): Controller {
 
   const explain = (error: ContractError, context: ErrorContext): string => describeError(error, context, getState().household, problemText(conn, error));
 
+  /** The server could not be asked (device offline or server unreachable), as opposed to an answer. */
+  const cannotReach = (c: AppConnection, error: ContractError): boolean => {
+    const problem = c.diagnose?.(error) ?? null;
+    return error.code === 'offline' || problem === 'device-offline' || problem === 'unreachable';
+  };
+
+  /**
+   * The signed-in account. When the server can't be reached at start-up, this device's cached
+   * household (its saved session) is used instead of showing sign-in (ISS-055); the existing
+   * offline status shows, and queued changes sync when the server is back.
+   */
   async function readAccount(): Promise<AccountInfo | null> {
     const r = await conn.auth.currentAccount();
     if (!r.ok) {
+      if (conn.mode === 'server' && cannotReach(conn, r.error)) {
+        const opened = await conn.openRepository();
+        const session = opened.ok ? await opened.value.getSession() : null;
+        if (session?.ok) return accountFromSession(session.value);
+      }
       const text = problemText(conn, r.error);
       if (text && conn.diagnose?.(r.error) !== 'device-offline') dispatch({ type: 'toast', message: `Couldn’t check your account. ${text}`, tone: 'error' });
       else if (!text && r.error.code !== 'offline') dispatch({ type: 'toast', message: `Couldn’t check your account. ${messageOf(r.error)}`, tone: 'error' });
@@ -277,9 +294,15 @@ export function createController(deps: ControllerDeps): Controller {
     detach();
     current = null;
     const gen = ++generation;
+    const before = getState();
     const account = await readAccount();
     if (gen !== generation) return;
     const status = accountStatus(account);
+    // The session ended under this account (expired or revoked; not a sign-out): say so on
+    // sign-in. The sync client keeps this account's queued changes for its next sign-in.
+    if (!account && before.account.info && before.account.status !== 'signed-out') {
+      dispatch({ type: 'sessionEnded', ended: { name: before.account.info.displayName, pending: before.sync.pendingOperations } });
+    }
     dispatch({ type: 'account', status, info: account, demoHousehold: !!conn.demo?.isDemoHousehold(account?.householdId) });
     if (status !== 'ready') {
       dispatch({ type: 'signedOutData' });
@@ -327,6 +350,12 @@ export function createController(deps: ControllerDeps): Controller {
       } else dispatch({ type: 'toast', message: messageOf(r.error), tone: 'error' });
     }
     publishConnection(conn.mode === 'server' ? config : { mode: 'demo' });
+    // ADR-020: a session this device was asked to keep is resumed (renewed) first. A server that
+    // can't be reached leaves it in place; the cached household then opens (readAccount).
+    if (conn.auth.resumeSession) {
+      const resumed = await conn.auth.resumeSession().catch(() => null);
+      if (resumed && !resumed.ok && !cannotReach(conn, resumed.error)) dispatch({ type: 'toast', message: `Couldn’t resume your sign-in. ${messageOf(resumed.error)}`, tone: 'error' });
+    }
     if (conn.demo) {
       const member = conn.demo.members[demoUser === 'sam' ? 1 : 0];
       if (member) await conn.demo.signInAsMember(member.userId);
@@ -829,12 +858,19 @@ export function createController(deps: ControllerDeps): Controller {
     return done;
   }
 
-  async function signIn(email: string, password: string): Promise<FormOutcome> {
-    return authenticate((c) => c.auth.signIn({ email, password }), { email: 'email', password: 'password' });
+  /** ADR-020: `persist` is sent only where the platform can keep it protected (offersPersistentSignIn). */
+  const persistFlag = (c: AppConnection, persist: boolean | undefined) => (persist && offersPersistentSignIn(deps.platform?.secureStorage?.protection, c) ? { persist: true } : {});
+
+  async function signIn(email: string, password: string, persist?: boolean): Promise<FormOutcome> {
+    const r = await authenticate((c) => c.auth.signIn({ email, password, ...persistFlag(c, persist) }), { email: 'email', password: 'password' });
+    if (r.ok) dispatch({ type: 'sessionEnded', ended: null });
+    return r;
   }
 
-  async function signUp(displayName: string, email: string, password: string): Promise<FormOutcome> {
-    return authenticate((c) => c.auth.signUp({ displayName, email, password }), { displayName: 'displayName', email: 'email', password: 'password' });
+  async function signUp(displayName: string, email: string, password: string, persist?: boolean): Promise<FormOutcome> {
+    const r = await authenticate((c) => c.auth.signUp({ displayName, email, password, ...persistFlag(c, persist) }), { displayName: 'displayName', email: 'email', password: 'password' });
+    if (r.ok) dispatch({ type: 'sessionEnded', ended: null });
+    return r;
   }
 
   async function signOut(): Promise<void> {
@@ -844,6 +880,7 @@ export function createController(deps: ControllerDeps): Controller {
     const r = await conn.auth.signOut();
     dispatch({ type: 'signedOutData' });
     dispatch({ type: 'account', status: 'signed-out', info: null, demoHousehold: false });
+    dispatch({ type: 'sessionEnded', ended: null });
     if (!r.ok) toastError(r.error, 'load');
     else dispatch({ type: 'toast', message: pending ? `Signed out. ${pending} unsynced change${pending === 1 ? ' was' : 's were'} removed from this device.` : 'Signed out. This device’s copy of your calendars was removed.' });
   }

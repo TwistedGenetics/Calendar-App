@@ -118,6 +118,11 @@ export interface State {
   /** Household server mode: why sync is offline (device offline or server unreachable), for the status badge. */
   connectionProblem: ConnectionProblem | null;
   authScreen: AuthScreen | null;
+  /**
+   * The session on this device ended (expired or revoked) while this account was in use: sign-in
+   * says so, and that changes waiting on this device are kept for this account (ISS-058).
+   */
+  sessionEnded: { name: string; pending: number } | null;
   /** True until the adapter has answered for the first time. */
   loading: boolean;
   household: HouseholdIndex;
@@ -193,6 +198,7 @@ export type Action =
   | { type: 'resetDemo' }
   | { type: 'connection'; connection: ConnectionView }
   | { type: 'pendingConnection'; connection: ConnectionView | null }
+  | { type: 'sessionEnded'; ended: { name: string; pending: number } | null }
   | { type: 'connectionProblem'; problem: ConnectionProblem | null }
   | { type: 'account'; status: AccountStatus; info: AccountInfo | null; demoHousehold: boolean }
   | { type: 'invite'; invite: { code: string; expiresAt: string } }
@@ -281,6 +287,7 @@ export function initialState(now: Date, hash = '', ignoreStored = false): State 
     pendingConnection: null,
     connectionProblem: null,
     authScreen: null,
+    sessionEnded: null,
     loading: true,
     household: demoHouseholdIndex(DEMO_USER_IDS[currentUser]),
     records: {},
@@ -464,6 +471,8 @@ export function reducer(state: State, action: Action): State {
       return { ...state, connection: action.connection, connectionProblem: null };
     case 'pendingConnection':
       return { ...state, pendingConnection: action.connection };
+    case 'sessionEnded':
+      return { ...state, sessionEnded: action.ended, ...(action.ended ? { authScreen: 'sign-in' as const } : {}) };
     case 'connectionProblem':
       return state.connectionProblem === action.problem ? state : { ...state, connectionProblem: action.problem };
     case 'account': {

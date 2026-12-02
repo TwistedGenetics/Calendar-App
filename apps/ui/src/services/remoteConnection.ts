@@ -73,6 +73,8 @@ export function namespacedSecureStorage(inner: SecureStorage, namespace: string)
   const written = new Set<string>();
   const k = (key: string) => `${key}:${namespace}`;
   return {
+    // The same protection as the platform storage underneath (ADR-020 decides on it).
+    ...(inner.protection !== undefined ? { protection: inner.protection } : {}),
     get: (key) => inner.get(k(key)),
     async set(key, value) {
       written.add(key);
