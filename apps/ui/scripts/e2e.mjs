@@ -1,7 +1,10 @@
-// End-to-end smoke tests + screenshot capture for the Phase 1 prototype.
+// End-to-end checks + screenshot capture for the UI prototype.
 //   npm run build && npm run test:e2e        -> runs interaction checks
 //   npm run build && npm run screenshots     -> also writes docs/ui/screenshots/*.png
 // The clock is frozen at Tue 1 Dec 2026 10:30 Europe/London so output is reproducible.
+// The bundle is served with a strict Content-Security-Policy (no 'unsafe-inline', no
+// style hash), as the desktop shell does, to prove the static token stylesheet
+// (platform-002) works: any violation fails the "no console errors" checks.
 import { chromium } from 'playwright';
 import http from 'node:http';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
@@ -15,6 +18,7 @@ const dist = path.join(root, 'dist');
 const shotsDir = path.resolve(root, '../../docs/ui/screenshots');
 const takeShots = process.argv.includes('--screenshots');
 const FIXED_NOW = new Date('2026-12-01T10:30:00Z'); // GMT in December, so 10:30 London time
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'";
 
 if (!existsSync(path.join(dist, 'index.html'))) {
   console.error('dist/ missing - run `npm run build` first.');
@@ -28,7 +32,7 @@ const server = http.createServer(async (req, res) => {
   if (!file.startsWith(dist)) return res.writeHead(403).end();
   try {
     const body = await readFile(file);
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream' }).end(body);
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'content-security-policy': CSP }).end(body);
   } catch {
     res.writeHead(404).end('not found');
   }
@@ -93,18 +97,29 @@ async function shot(page, name) {
   await page.waitForTimeout(120);
   const file = path.join(shotsDir, `${name}.png`);
   // Toasts are transient confirmations from earlier test steps; keep them out of the reference images.
-  await page.screenshot({ path: file, style: '.toast { display: none !important; }' });
+  // Hidden through the CSSOM: Playwright's `style` option injects a <style>, which the strict CSP blocks.
+  await page.evaluate(() => document.querySelectorAll('.toast').forEach((t) => (t.style.visibility = 'hidden')));
+  await page.screenshot({ path: file });
   shots.push(path.relative(root, file));
 }
 
-async function nav(page, label, mobile) {
-  if (mobile) await page.locator('.bottom-nav button', { hasText: label }).click();
-  else await page.locator('.sidebar .nav-item', { hasText: label }).click();
+async function nav(page, label) {
+  await page.locator('.sidebar .nav-item', { hasText: label }).click();
 }
-
+async function mnav(page, label) {
+  await page.getByRole('button', { name: 'Menu' }).click();
+  await page.getByRole('dialog', { name: 'Menu' }).getByRole('button', { name: label, exact: true }).click();
+}
 async function setView(page, label) {
   await page.getByRole('group', { name: 'Calendar view' }).getByRole('button', { name: label, exact: true }).click();
 }
+async function viewAs(page, name, mobile = false) {
+  if (mobile) await mnav(page, 'Settings');
+  else await nav(page, 'Settings');
+  await page.getByRole('group', { name: 'Viewing as' }).getByRole('button', { name }).click();
+}
+const noOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+const cellTexts = (page, date) => page.locator(`.day-cell[data-date="${date}"] .pill`).allInnerTexts();
 
 if (takeShots) await mkdir(shotsDir, { recursive: true });
 
@@ -121,18 +136,61 @@ for (const scheme of ['dark', 'light']) {
     assert(heads[0] === 'Mon' && heads[6] === 'Sun', `weekday header ${heads.join(',')}`);
     assert((await page.locator('.day-cell.today').count()) === 1, 'exactly one today cell');
     assert((await page.locator('.day-cell.today').getAttribute('data-date')) === '2026-12-01', 'today is 1 Dec');
+    assert((await page.getByRole('group', { name: 'Calendar view' }).getByRole('button', { name: 'Month', pressed: true }).count()) === 1, 'Month segment pressed');
   });
-  await check(`[${scheme}] three calendars with ownership indicators`, async () => {
+  await check(`[${scheme}] December matches the mockup: filled two-line blocks, OFF days, empty outside days`, async () => {
+    const one = await cellTexts(page, '2026-12-01');
+    assert(one[0]?.replace(/\s+/g, ' ') === 'Jamie – Day 08:00 – 16:00', `1 Dec: ${one.join(' | ')}`);
+    assert((await cellTexts(page, '2026-12-06'))[0]?.replace(/\s+/g, ' ') === 'Family Cinema 19:00', '6 Dec cinema');
+    assert((await cellTexts(page, '2026-12-14')).join('|') === 'Sam – OFF', '14 Dec OFF');
+    assert((await cellTexts(page, '2026-12-31'))[0]?.replace(/\s+/g, ' ') === 'Family NYE @ Home', '31 Dec');
+    assert((await page.locator('.day-cell.outside .pill').count()) === 0, 'outside days have no events');
+    const bg = await page.locator('.day-cell[data-date="2026-12-01"] .pill').first().evaluate((el) => getComputedStyle(el).backgroundColor);
+    assert(bg === 'rgb(8, 102, 238)', `Jamie fill ${bg}`);
+  });
+  await check(`[${scheme}] title bar, sidebar and header follow the mockup`, async () => {
+    assert((await page.locator('.titlebar-title').innerText()).trim() === 'SYNC LIFE', 'title bar');
+    assert((await page.locator('.titlebar-title svg').count()) === 1, 'app icon in the title bar');
+    const navs = await page.locator('.sidebar .nav-item').allInnerTexts();
+    assert(navs.join('|') === 'Calendar|Together Time|Rota Import|Availability|Settings', navs.join('|'));
+    assert((await page.locator('.sidebar input[type=search]').count()) === 0, 'no sidebar search');
+    assert((await page.locator('.sidebar').getByRole('group', { name: /demo user/i }).count()) === 0, 'no demo-user switch');
+    for (const name of ['New Event', 'Scan Rota', 'Search events']) assert(await page.getByRole('button', { name, exact: true }).isVisible(), name);
+    assert((await page.locator('.tb-dot').count()) === 1, 'bell has a red dot');
+  });
+  await check(`[${scheme}] three calendars with ownership subtitles and access`, async () => {
     const names = await page.locator('.cal-toggle-name').allInnerTexts();
     assert(names.join('|') === 'Jamie Work|Sam Work|Family', names.join('|'));
-    const meta = await page.locator('.cal-toggle-meta').allInnerTexts();
-    assert(/Owner/.test(meta[0]) && /View only/.test(meta[1]) && /Shared/.test(meta[2]), meta.join(' / '));
+    const meta = await page.locator('.cal-toggle-meta').allTextContents();
+    assert(/^Owned by Jamie\. You: Owner$/.test(meta[0]) && /^Owned by Sam\. You: View only$/.test(meta[1]) && /^Shared \(Jamie & Sam\)\. You: Can edit$/.test(meta[2]), meta.join(' / '));
   });
-  await check(`[${scheme}] right rail shows Upcoming and Together Time`, async () => {
-    assert(await page.locator('#up-title').isVisible(), 'Upcoming visible');
-    assert(await page.locator('#tt-title').isVisible(), 'Together visible');
-    assert((await page.locator('.tt-window').count()) > 0, 'at least one free window');
+  await check(`[${scheme}] right rail: Upcoming (Next 7 Days) as in the mockup, Together Time card, no stat tiles`, async () => {
+    assert(/Upcoming\s*\(Next 7 Days\)/.test(await page.locator('#up-title').innerText()), 'Upcoming heading');
+    const items = await page.locator('.up-item .title').allInnerTexts();
+    assert(items.join('|') === 'Jamie – Day Shift|Sam – Late Shift|Jamie – Day Shift|Family – Cinema', items.join('|'));
+    const dates = await page.locator('.up-date').allInnerTexts();
+    assert(dates.join('|') === 'Tue 1 Dec|Thu 3 Dec|Fri 4 Dec|Sun 6 Dec', dates.join('|'));
+    assert(await page.locator('#tt-title').isVisible(), 'Together Time');
+    assert(/Next shared availability/.test(await page.locator('.tt-card').innerText()), 'subtitle');
+    assert((await page.locator('.stat').count()) === 0, 'no stat tiles');
   });
+  await check(`[${scheme}] Together Time suggestion comes from the engine and Find Next cycles it`, async () => {
+    const slot = page.locator('.tt-card .tt-slot');
+    assert(/Tue 1 Dec\s*16:30 – 22:30 \(6 h\)/.test(await slot.innerText()), await slot.innerText());
+    assert((await page.locator('.day-cell[data-date="2026-12-01"] .tt-block').innerText()).replace(/\s+/g, ' ') === 'Together Time 16:30 – 22:30', 'month block');
+    await page.getByRole('button', { name: 'Find Next Together Time' }).click();
+    assert(/Wed 2 Dec\s*08:00 – 22:30/.test(await slot.innerText()), await slot.innerText());
+    assert((await page.locator('.day-cell[data-date="2026-12-02"] .tt-block').count()) === 1, 'block moved to 2 Dec');
+    assert((await page.locator('.day-cell[data-date="2026-12-01"] .tt-block').count()) === 0, 'and left 1 Dec');
+  });
+  await page.getByRole('button', { name: 'Find Next Together Time' }).click();
+  for (let i = 0; i < 40 && !(await page.locator('.tt-card .tt-slot', { hasText: 'Tue 1 Dec' }).count()); i++) {
+    await page.getByRole('button', { name: 'Find Next Together Time' }).click();
+  }
+  await check(`[${scheme}] Find Next wraps back to the first window at the end of the known rota`, async () => {
+    assert(/Tue 1 Dec/.test(await page.locator('.tt-card .tt-slot').innerText()), 'back to today');
+  });
+  await page.mouse.move(0, 0);
   await shot(page, `${p}-01-month`);
 
   await check(`[${scheme}] calendar filter hides Sam Work events`, async () => {
@@ -151,14 +209,91 @@ for (const scheme of ['dark', 'light']) {
     assert(sel === '2026-12-02', `selected ${sel}`);
   });
 
+  await check(`[${scheme}] notifications: sample list opens from the bell and clears the dot`, async () => {
+    await page.getByRole('button', { name: /^Notifications/ }).click();
+    const pop = page.getByRole('dialog', { name: 'Notifications' });
+    assert((await pop.locator('.notif-item').count()) === 3, 'three samples');
+    assert((await page.locator('.tb-dot').count()) === 0, 'dot cleared');
+  });
+  await shot(page, `${p}-02-notifications`);
+  await page.keyboard.press('Escape');
+
+  await check(`[${scheme}] permissions: Jamie cannot edit Sam's shift`, async () => {
+    await page.locator('.month-grid .pill', { hasText: 'Sam – Late' }).first().click();
+    await page.waitForSelector('dialog.sheet[open]');
+    assert((await page.locator('#sheet-title').innerText()) === 'Sam – Late Shift', 'mockup wording in the title');
+    const banner = await page.locator('.perm-banner').innerText();
+    assert(/View only/.test(banner), banner);
+    assert(await page.getByRole('button', { name: 'Edit', exact: true }).isDisabled(), 'Edit disabled');
+    assert(await page.getByRole('button', { name: 'Delete', exact: true }).isDisabled(), 'Delete disabled');
+  });
+  await shot(page, `${p}-05-event-readonly`);
+  await page.keyboard.press('Escape');
+
+  await check(`[${scheme}] new event: validation then save to Family`, async () => {
+    await page.getByRole('button', { name: 'New Event' }).click();
+    await page.waitForSelector('dialog.sheet[open]');
+    const opts = await page.locator('dialog select option').evaluateAll((os) => os.map((o) => `${o.textContent}:${o.disabled}`));
+    assert(opts.some((o) => o.startsWith('Sam Work (view only):true')), opts.join(','));
+    await page.getByRole('button', { name: 'Add event' }).click();
+    assert(await page.getByText('Give the event a title.').isVisible(), 'title validation shown');
+    await page.getByLabel('Title').fill('Prototype test dinner');
+    await page.getByLabel('Starts (24-hour)').fill('19:00');
+    await page.getByLabel('Ends (24-hour)').fill('19:00');
+    await page.getByRole('button', { name: 'Add event' }).click();
+    assert(await page.getByText('End must follow start.').isVisible(), 'end-after-start validation');
+    await page.getByLabel('Ends (24-hour)').fill('21:00');
+    await page.getByRole('button', { name: 'Add event' }).click();
+    await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+    assert(await page.getByRole('status').filter({ hasText: 'Added “Prototype test dinner” in Family' }).isVisible(), 'confirmation toast');
+    assert((await cellTexts(page, '2026-12-01')).some((t) => /Prototype test dinner 19:00/.test(t.replace(/\s+/g, ' '))), 'shown in the month');
+  });
+
+  await check(`[${scheme}] search opens from the header and shows results in the Agenda`, async () => {
+    await page.getByRole('button', { name: 'Search events' }).click();
+    await page.locator('[data-shortcut="search"]').fill('cinema');
+    const titles = await page.locator('.event-row .title').allInnerTexts();
+    assert(titles.length >= 1 && titles.every((t) => /cinema/i.test(t)), titles.join(','));
+    assert(/Showing events matching/.test(await page.locator('.agenda-status').innerText()), 'status line');
+  });
+  await shot(page, `${p}-13-search`);
+  await check(`[${scheme}] closing search returns to the previous view`, async () => {
+    await page.getByRole('button', { name: 'Close search' }).click();
+    assert((await page.locator('.period-title').innerText()) === 'December 2026', 'back to Month');
+    await page.keyboard.press('/');
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-shortcut') === 'search', null, { timeout: 3000 });
+    await page.keyboard.press('Escape');
+  });
+
+  if (scheme === 'dark') {
+    await check(`[${scheme}] event date is typed day-first (DD/MM/YYYY) and read back in words`, async () => {
+      await page.getByRole('button', { name: 'New Event' }).click();
+      await page.waitForSelector('dialog.sheet[open]');
+      const date = page.getByLabel('Date (DD/MM/YYYY)');
+      const check = page.locator('#editor-date-check');
+      assert((await date.inputValue()) === '01/12/2026', await date.inputValue());
+      assert(/^Tuesday,? 1 December 2026$/.test(await check.innerText()), await check.innerText());
+      await date.fill('7/12/2026');
+      assert(/^Monday,? 7 December 2026$/.test(await check.innerText()), await check.innerText());
+      await page.getByLabel('Title').fill('Date entry check');
+      await date.fill('31/02/2026');
+      await page.getByRole('button', { name: 'Add event' }).click();
+      assert(/Enter a real date as DD\/MM\/YYYY/.test(await check.innerText()), await check.innerText());
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+    });
+  }
+
   await setView(page, 'Week');
   await check(`[${scheme}] week view shows Mon 30 Nov - Sun 6 Dec`, async () => {
     const title = await page.locator('.period-title').innerText();
     assert(title.includes('30 Nov') && title.includes('6 Dec 2026'), title);
-    assert((await page.locator('.tg-event').count()) > 5, 'timed events drawn');
+    assert((await page.locator('.tg-event').count()) >= 5, 'timed events drawn');
     assert(await page.locator('.now-line').isVisible(), 'current-time line visible');
+    const bg = await page.locator('.tg-event').first().evaluate((el) => getComputedStyle(el).color);
+    assert(bg === 'rgb(255, 255, 255)', `white text on filled events: ${bg}`);
   });
-  await shot(page, `${p}-02-week`);
+  await shot(page, `${p}-03-week`);
 
   if (scheme === 'dark') {
     await check(`[${scheme}] keyboard: arrow keys move between time slots and events in Week view`, async () => {
@@ -182,6 +317,7 @@ for (const scheme of ['dark', 'light']) {
           const a = document.activeElement;
           return { event: !!a?.classList.contains('tg-event'), col: [...document.querySelectorAll('.tg-col')].indexOf(a?.closest('.tg-col')), label: a?.getAttribute('aria-label') ?? '' };
         });
+      // Tuesday has Jamie's Day shift and the dinner added above.
       await page.locator('.tg-col').nth(1).locator('.tg-event').first().focus();
       const start = await where();
       await page.keyboard.press('ArrowDown');
@@ -189,7 +325,7 @@ for (const scheme of ['dark', 'light']) {
       assert(down.event && down.col === 1 && down.label !== start.label, `next event the same day: ${JSON.stringify(down)}`);
       await page.keyboard.press('ArrowRight');
       const right = await where();
-      assert(right.event && right.col === 2, `nearest event the next day: ${JSON.stringify(right)}`);
+      assert(right.event && right.col === 3, `nearest event in the next day that has one (Thu): ${JSON.stringify(right)}`);
     });
   }
 
@@ -198,118 +334,115 @@ for (const scheme of ['dark', 'light']) {
     const lanes = await page.locator('.tg-lane-head .name').allInnerTexts();
     assert(lanes.join('|') === 'Jamie Work|Sam Work|Family', lanes.join('|'));
   });
-  await shot(page, `${p}-03-day`);
-
-  await setView(page, 'Agenda');
-  await check(`[${scheme}] agenda lists upcoming days`, async () => {
-    assert((await page.locator('.agenda-day').count()) >= 10, 'agenda days');
-    assert((await page.locator('.agenda-day.today').count()) === 1, 'today group');
-  });
-  await shot(page, `${p}-04-agenda`);
-
-  await check(`[${scheme}] search filters events`, async () => {
-    await page.locator('[data-shortcut="search"]').fill('dentist');
-    const titles = await page.locator('.event-row .title').allInnerTexts();
-    await page.locator('[data-shortcut="search"]').fill('');
-    assert(titles.length >= 1 && titles.every((t) => /dentist/i.test(t)), titles.join(','));
-  });
+  await shot(page, `${p}-04-day`);
 
   await setView(page, 'Month');
-  await check(`[${scheme}] permissions: Jamie cannot edit Sam's shift`, async () => {
-    await page.locator('.month-grid .pill', { hasText: 'Late' }).first().click();
-    await page.waitForSelector('dialog.sheet[open]');
-    const banner = await page.locator('.perm-banner').innerText();
-    assert(/View only/.test(banner), banner);
-    assert(await page.getByRole('button', { name: 'Edit' }).isDisabled(), 'Edit disabled');
-    assert(await page.getByRole('button', { name: 'Delete' }).isDisabled(), 'Delete disabled');
+  await check(`[${scheme}] "Upcoming (Next 7 Days)" opens the Agenda with filled cards`, async () => {
+    await page.locator('#up-title button').click();
+    assert((await page.locator('.period-title').innerText()) === 'Agenda', 'Agenda view');
+    assert((await page.locator('.agenda-day').count()) >= 10, 'agenda days');
+    assert((await page.locator('.agenda-day.today').count()) === 1, 'today group');
+    assert(/^Today\s*•\s*Tue 1 Dec$/.test(await page.locator('.agenda-day.today .agenda-heading').innerText()), 'today heading');
+    const first = await page.locator('.event-row .title').first().innerText();
+    assert(first === 'Jamie – Day Shift', first);
   });
-  await shot(page, `${p}-05-event-readonly`);
-  await page.keyboard.press('Escape');
-
-  await check(`[${scheme}] new event: validation then save to Family`, async () => {
-    await page.getByRole('button', { name: 'New Event' }).click();
-    await page.waitForSelector('dialog.sheet[open]');
-    const opts = await page.locator('dialog select option').evaluateAll((os) => os.map((o) => `${o.textContent}:${o.disabled}`));
-    assert(opts.some((o) => o.startsWith('Sam Work (view only):true')), opts.join(','));
-    await page.getByRole('button', { name: 'Add event' }).click();
-    assert(await page.getByText('Give the event a title.').isVisible(), 'title validation shown');
-    await page.getByLabel('Title').fill('Prototype test dinner');
-    await page.getByLabel('Starts (24-hour)').fill('19:00');
-    await page.getByLabel('Ends (24-hour)').fill('19:00');
-    await page.getByRole('button', { name: 'Add event' }).click();
-    assert(await page.getByText('End must follow start.').isVisible(), 'end-after-start validation');
-    await page.getByLabel('Ends (24-hour)').fill('21:00');
-    await page.getByRole('button', { name: 'Add event' }).click();
-    await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
-    assert(await page.getByRole('status').filter({ hasText: 'Added “Prototype test dinner” in Family' }).isVisible(), 'confirmation toast');
-    await page.locator('[data-shortcut="search"]').fill('Prototype test dinner');
-    const found = await page.locator('.event-row .title').allInnerTexts();
-    await page.locator('[data-shortcut="search"]').fill('');
-    await setView(page, 'Month');
-    assert(found.length === 1 && found[0] === 'Prototype test dinner', `search found ${found.join(',')}`);
-  });
-
-  if (scheme === 'dark') {
-    await check(`[${scheme}] event date is typed day-first (DD/MM/YYYY) and read back in words`, async () => {
-      await page.getByRole('button', { name: 'New Event' }).click();
-      await page.waitForSelector('dialog.sheet[open]');
-      const date = page.getByLabel('Date (DD/MM/YYYY)');
-      const check = page.locator('#editor-date-check');
-      assert((await date.inputValue()) === '01/12/2026', await date.inputValue());
-      assert(/^Tuesday,? 1 December 2026$/.test(await check.innerText()), await check.innerText());
-      await date.fill('7/12/2026');
-      assert(/^Monday,? 7 December 2026$/.test(await check.innerText()), await check.innerText());
-      await page.getByLabel('Title').fill('Date entry check');
-      await date.fill('31/02/2026');
-      await page.getByRole('button', { name: 'Add event' }).click();
-      assert(/Enter a real date as DD\/MM\/YYYY/.test(await check.innerText()), await check.innerText());
-      await page.keyboard.press('Escape');
-      await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
-    });
-  }
+  await shot(page, `${p}-06-agenda`);
+  await setView(page, 'Month');
 
   await nav(page, 'Together Time');
-  await check(`[${scheme}] Together Time: 14-day timeline, unknown (not free) after rota coverage`, async () => {
+  await check(`[${scheme}] Together Time: 14-day timeline; days after Sam's rota are unknown, not free`, async () => {
     assert((await page.locator('.tl-row').count()) === 14, 'fourteen rows');
-    const unknown = await page.locator('.tl-unknown').count();
-    assert(unknown === 1, `expected Mon 14 Dec unknown, got ${unknown} unknown rows`);
-    assert(await page.locator('#best-title').isVisible(), 'best windows');
+    assert((await page.locator('.tl-unknown').count()) === 0, 'all known this fortnight');
+    assert(await page.locator('#best-title').isVisible(), 'longest windows');
   });
-  await shot(page, `${p}-06-together`);
+  await shot(page, `${p}-07-together`);
+  await check(`[${scheme}] paging forward reaches the unknown days from Mon 4 Jan`, async () => {
+    await page.getByRole('button', { name: 'Next 14 days' }).click();
+    await page.getByRole('button', { name: 'Next 14 days' }).click();
+    const unknown = await page.locator('.tl-unknown').count();
+    assert(unknown === 8, `29 Dec - 11 Jan: 4 Jan onwards unknown, got ${unknown}`);
+    assert(/Sam’s rota isn’t known/.test(await page.locator('.notice.warn').innerText()), 'explained');
+  });
 
-  await nav(page, 'Scan Rota');
-  await check(`[${scheme}] rota upload offers camera, file and sample`, async () => {
+  await nav(page, 'Availability');
+  await check(`[${scheme}] Availability: week strips per partner with the mockup's legend`, async () => {
+    assert(/This Week/.test(await page.locator('.week-select').innerText()), 'week selector');
+    assert((await page.locator('ul.strip').count()) === 2, 'two partners');
+    assert((await page.locator('ul.strip .seg').count()) === 14, 'seven segments each');
+    const legend = await page.locator('.legend-row li').allInnerTexts();
+    assert(legend.slice(0, 3).join('|') === 'Both available|One busy|Both busy', legend.join('|'));
+    assert(/Tue 1 Dec/.test(await page.locator('.suggested .tt-slot').innerText()), 'suggestion');
+  });
+  await shot(page, `${p}-08-availability`);
+  await check(`[${scheme}] Find Next Slot moves on; weeks past Sam's rota show as unknown`, async () => {
+    const before = await page.locator('.suggested .tt-slot').innerText();
+    await page.getByRole('button', { name: 'Find Next Slot' }).click();
+    const after = await page.locator('.suggested .tt-slot').innerText();
+    assert(after !== before, `moved on: ${before} -> ${after}`);
+    for (let i = 0; i < 5; i++) await page.getByRole('button', { name: 'Next week' }).click();
+    assert((await page.locator('ul.strip .seg-unknown').count()) === 14, 'w/c 4 Jan unknown for both rows');
+    assert(/isn’t known after Sun 3 Jan/.test(await page.locator('.suggested').innerText()), 'no suggestion, explained');
+    for (let i = 0; i < 5; i++) await page.getByRole('button', { name: 'Previous week' }).click();
+  });
+
+  await nav(page, 'Rota Import');
+  await check(`[${scheme}] rota import: camera viewfinder with photo, file and sample`, async () => {
     assert(await page.getByRole('button', { name: 'Take photo' }).isVisible(), 'camera button');
     assert(await page.getByRole('button', { name: 'Choose file' }).isVisible(), 'file button');
+    assert((await page.locator('.vf-corner').count()) === 4, 'corner brackets');
     const accept = await page.locator('input[type=file]').first().getAttribute('accept');
     assert(accept === 'image/*,application/pdf', accept);
+    assert((await page.locator('input[capture="environment"]').count()) === 1, 'camera capture input');
   });
-  await shot(page, `${p}-07-rota-upload`);
+  await shot(page, `${p}-09-rota-upload`);
 
   await check(`[${scheme}] rejects unsupported file types`, async () => {
-    await page.locator('input[type=file]').first().setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('E L N') });
+    await page.locator('input[type=file]').first().setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('D L N') });
     assert(await page.getByRole('alert').isVisible(), 'error alert');
   });
 
-  await page.getByRole('group', { name: 'Switch demo user' }).getByRole('button', { name: 'Sam' }).click();
-  await page.getByRole('button', { name: 'Try the synthetic sample rota' }).click();
-  await page.waitForSelector('.review-table', { timeout: 10_000 });
-  await check(`[${scheme}] review (as Sam): additions, change, cancellation and blockers`, async () => {
-    const head = await page.locator('.review-head').innerText();
-    assert(/14 days found/.test(head), head);
-    assert(/1 changed/.test(head), head);
-    assert(/1 not on new rota/.test(head), head);
-    assert(/3 need your answer/.test(head), head);
+  await page.getByRole('button', { name: 'Try the sample rota' }).click();
+  await page.waitForSelector('.rv-list', { timeout: 10_000 });
+  await check(`[${scheme}] Review Shifts (Jamie, mockup sample): five rows, uncertain time at 67%`, async () => {
+    assert(/We found 5 shifts in your rota\./.test(await page.locator('.rv-intro').innerText()), 'intro');
+    assert((await page.locator('.rv-row').count()) === 5, 'five rows');
+    assert((await page.locator('.rv-row.warn').count()) === 1 && (await page.locator('.rv-icon.ok').count()) === 4, 'one amber, four green');
+    assert(/Fri 11 Dec may be incorrect \(67% confidence\)/.test(await page.locator('.rv-uncertain').innerText()), 'uncertain card');
+    assert(await page.getByRole('button', { name: 'Import 5 Shifts' }).isEnabled(), 'import ready');
+    assert(/already in your calendar/.test(await page.locator('.rv-summary').innerText()), 'duplicate explained');
+  });
+  await shot(page, `${p}-10-rota-review`);
+  await check(`[${scheme}] Edit Time confirms the uncertain time; import and undo work`, async () => {
+    await page.getByRole('button', { name: 'Edit Time' }).click();
+    const start = page.getByLabel('Start for Fri 11 Dec');
+    await start.fill('08:00');
+    await start.press('Enter');
+    assert((await page.locator('.rv-uncertain').count()) === 0, 'uncertainty resolved');
+    await page.getByRole('button', { name: 'Import 5 Shifts' }).click();
+    await page.getByText(/Rota imported into Jamie Work/).waitFor({ timeout: 5000 });
+    assert(/\+3 added/.test(await page.locator('.review-head').innerText()), 'counts');
+    await page.getByRole('button', { name: 'Undo import' }).click();
+    await page.getByText('Import undone').first().waitFor({ timeout: 5000 });
+  });
+
+  await viewAs(page, 'Sam');
+  await nav(page, 'Rota Import');
+  await page.getByRole('button', { name: 'Try the sample rota' }).click();
+  await page.waitForSelector('.rv-list', { timeout: 10_000 });
+  await check(`[${scheme}] review (as Sam): change, missing shift and blockers stop the import`, async () => {
+    assert((await page.locator('.rv-row').count()) === 14, 'fourteen rows');
+    assert((await page.locator('.rv-status', { hasText: 'Changed' }).count()) === 1, 'one change');
+    assert((await page.locator('.rv-status', { hasText: 'Not on new rota' }).count()) === 1, 'one missing shift');
+    assert(/Answer 3 questions/.test(await page.locator('.rv-summary').innerText()), 'three answers needed');
     assert(await page.getByRole('button', { name: /^Import/ }).isDisabled(), 'import blocked');
   });
-  await page.locator('.review-table tbody tr:not(.note-row)').nth(4).click();
-  await shot(page, `${p}-08-rota-review`);
-
-  await check(`[${scheme}] resolving answers enables import, import and undo work`, async () => {
-    const rows = page.locator('.review-table tbody tr:not(.note-row)');
+  await page.locator('.rv-row.issue').first().scrollIntoViewIfNeeded();
+  await shot(page, `${p}-11-rota-review-blocked`);
+  await check(`[${scheme}] answering enables import; import and undo work`, async () => {
+    const rows = page.locator('.rv-row');
     await rows.nth(5).getByRole('button', { name: 'Remove' }).click();
     const endInput = rows.nth(8).getByLabel(/^End for /);
-    await endInput.fill('15:00');
+    await endInput.fill('16:00');
     await endInput.press('Enter');
     await rows.nth(13).getByLabel(/^Shift code for /).selectOption('N');
     const btn = page.getByRole('button', { name: /^Import/ });
@@ -320,19 +453,23 @@ for (const scheme of ['dark', 'light']) {
     await page.getByText('Import undone').first().waitFor({ timeout: 5000 });
   });
 
-  await page.getByRole('group', { name: 'Switch demo user' }).getByRole('button', { name: 'Jamie' }).click();
-  await nav(page, 'Calendars');
-  await check(`[${scheme}] calendars: ownership matrix and colour customisation`, async () => {
+  await viewAs(page, 'Jamie');
+  await page.locator('.side-add').click();
+  await check(`[${scheme}] calendars (sidebar "+"): ownership matrix and colour customisation`, async () => {
     const card = page.locator('.cal-card', { hasText: 'Sam Work' });
     assert(/You: View only/.test(await card.locator('.cal-card-head .badge').innerText()), 'Jamie is view-only on Sam Work');
     assert(await card.getByLabel('Name').isDisabled(), 'rename disabled for non-owner');
     const famCard = page.locator('.cal-card', { hasText: 'Shared household calendar' });
     await famCard.getByRole('button', { name: 'Use #E2A336' }).click();
-    const colour = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--cal-family').trim());
-    assert(colour.toUpperCase() === '#E2A336', colour);
+    const vars = await page.evaluate(() => {
+      const s = getComputedStyle(document.documentElement);
+      return [s.getPropertyValue('--cal-family').trim(), s.getPropertyValue('--cal-family-fill').trim()];
+    });
+    assert(vars[0].toUpperCase() === '#E2A336', vars[0]);
+    assert(/^#[0-9A-F]{6}$/i.test(vars[1]) && vars[1].toUpperCase() !== '#E2A336', `AA fill derived: ${vars[1]}`);
     await famCard.getByRole('button', { name: 'Default' }).click();
   });
-  await shot(page, `${p}-09-calendars`);
+  await shot(page, `${p}-12-calendars`);
 
   await nav(page, 'Settings');
   await check(`[${scheme}] settings: explicit theme override`, async () => {
@@ -342,7 +479,7 @@ for (const scheme of ['dark', 'light']) {
     await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System' }).click();
     assert(applied === other.toLowerCase(), applied);
   });
-  await shot(page, `${p}-10-settings`);
+  await shot(page, `${p}-14-settings`);
 
   if (scheme === 'dark') {
     await check(`[${scheme}] sync status: offline edits wait as pending, then sync on reconnect`, async () => {
@@ -358,24 +495,23 @@ for (const scheme of ['dark', 'light']) {
       await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
       await status.getByText('1 change waiting to sync').waitFor({ timeout: 5000 });
     });
-    await shot(page, `${p}-11-sync-offline`);
+    await shot(page, `${p}-15-sync-offline`);
     await check(`[${scheme}] rota import while offline is refused with an accessible message`, async () => {
       // Each demo user is a separate device: take Sam's offline too, then try an import.
-      await page.getByRole('group', { name: 'Switch demo user' }).getByRole('button', { name: 'Sam' }).click();
-      await nav(page, 'Settings');
+      await viewAs(page, 'Sam');
       await page.getByRole('switch', { name: 'Simulate offline' }).click();
-      await nav(page, 'Scan Rota');
-      await page.getByRole('button', { name: 'Try the synthetic sample rota' }).click();
-      await page.waitForSelector('.review-table', { timeout: 10_000 });
-      const rows = page.locator('.review-table tbody tr:not(.note-row)');
+      await nav(page, 'Rota Import');
+      await page.getByRole('button', { name: 'Try the sample rota' }).click();
+      await page.waitForSelector('.rv-list', { timeout: 10_000 });
+      const rows = page.locator('.rv-row');
       for (const i of [5, 8, 13]) await rows.nth(i).getByLabel(/^Include /).uncheck();
       await page.getByRole('button', { name: /^Import/ }).click();
-      const alert = page.locator('.review-foot [role="alert"]');
+      const alert = page.locator('.rv-summary [role="alert"]');
       await alert.waitFor({ timeout: 5000 });
       assert(/offline/i.test(await alert.innerText()), await alert.innerText());
       await nav(page, 'Settings');
       await page.getByRole('switch', { name: 'Simulate offline' }).click();
-      await page.getByRole('group', { name: 'Switch demo user' }).getByRole('button', { name: 'Jamie' }).click();
+      await page.getByRole('group', { name: 'Viewing as' }).getByRole('button', { name: 'Jamie' }).click();
     });
     await check(`[${scheme}] reconnecting replays the queued change`, async () => {
       await nav(page, 'Settings');
@@ -395,7 +531,7 @@ for (const scheme of ['dark', 'light']) {
       assert(/Sam changed/.test(await when.locator('th').innerText()), 'their change marked');
       assert(/1 conflict/.test(await page.locator('.sidebar .sync-status').innerText()), 'status shows the conflict');
     });
-    await shot(page, `${p}-12-conflict`);
+    await shot(page, `${p}-16-conflict`);
     await check(`[${scheme}] keeping their version resolves the conflict`, async () => {
       await page.getByRole('button', { name: 'Keep Sam’s' }).click();
       await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
@@ -404,7 +540,13 @@ for (const scheme of ['dark', 'light']) {
     });
   }
 
-  await check(`[${scheme}] no console or page errors`, async () => {
+  await check(`[${scheme}] design tokens are a static stylesheet: no <style> elements under a strict CSP`, async () => {
+    const r = await page.evaluate(() => ({ styles: document.querySelectorAll('style').length, canvas: getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim() }));
+    assert(r.styles === 0, `${r.styles} <style> elements`);
+    assert(r.canvas === (scheme === 'dark' ? '#101622' : '#F3F5F9'), r.canvas);
+  });
+  await check(`[${scheme}] no horizontal overflow`, async () => assert(await noOverflow(page), 'overflow'));
+  await check(`[${scheme}] no console or page errors (including CSP violations)`, async () => {
     assert(errors.length === 0, errors.join(' | '));
   });
   await context.close();
@@ -416,56 +558,110 @@ for (const scheme of ['dark', 'light']) {
   const { page, context, errors } = await newPage({ width: 390, height: 844, scheme, mobile: true });
   const p = `mobile-${scheme}`;
 
-  await check(`[${scheme}] mobile month with selected-day agenda and bottom nav`, async () => {
-    assert(await page.locator('.bottom-nav').isVisible(), 'bottom nav');
-    assert((await page.locator('.m-day').count()) >= 35, 'month cells');
-    assert((await page.locator('.m-event').count()) > 0, 'selected-day events');
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-    assert(!overflow, 'no horizontal overflow');
+  await check(`[${scheme}] first launch shows the welcome screen`, async () => {
+    assert((await page.locator('.welcome-title').innerText()) === 'SYNC LIFE', 'title');
+    const rows = await page.locator('.welcome-list li').allInnerTexts();
+    assert(rows.map((r) => r.trim()).join('|') === 'Work (your own)|Family (shared)|Together Time', rows.join('|'));
+    await page.getByRole('button', { name: 'Sign in or Create Account' }).click();
+    assert(/Phase 3/.test(await page.locator('.welcome-note').innerText()), 'accounts explained');
   });
-  await shot(page, `${p}-01-month`);
+  await page.getByRole('button', { name: 'Sign in or Create Account' }).click();
+  await shot(page, `${p}-01-welcome`);
+  await page.getByRole('button', { name: 'Get Started' }).click();
 
-  await setView(page, 'Agenda');
-  await shot(page, `${p}-02-agenda`);
-  await setView(page, 'Day');
-  await check(`[${scheme}] mobile day view lanes`, async () => {
-    assert((await page.locator('.tg-lane-head').count()) === 3, 'three lanes');
+  await check(`[${scheme}] month: top bar, Month | Agenda | Availability, dots and calendar list; no bottom tab bar`, async () => {
+    assert((await page.locator('.bottom-nav').count()) === 0, 'no bottom tab bar');
+    assert((await page.locator('.m-topbar-title').innerText()) === 'December 2026', 'title');
+    const tabs = await page.getByRole('group', { name: 'Calendar view' }).getByRole('button').allInnerTexts();
+    assert(tabs.join('|') === 'Month|Agenda|Availability', tabs.join('|'));
+    assert((await page.locator('button.m-day').count()) === 31, 'December days only');
+    assert((await page.locator('.m-day.selected').innerText()).startsWith('1'), 'selected date');
+    assert((await page.locator('.m-day .m-dots span').count()) >= 15, 'calendar dots');
+    const cals = await page.locator('.m-cal-name').allInnerTexts();
+    assert(cals.join('|') === 'Jamie Work (mine)|Sam Work (Sam’s)|Family (shared)', cals.join('|'));
+    assert(await noOverflow(page), 'no horizontal overflow');
   });
-  await shot(page, `${p}-03-day`);
-  await setView(page, 'Month');
+  await shot(page, `${p}-02-month`);
 
-  await page.locator('.m-event').first().click();
+  await page.locator('.m-dayhead .event-row').first().click();
   await page.waitForSelector('dialog.sheet[open]');
-  await shot(page, `${p}-04-event`);
+  await shot(page, `${p}-09-event`);
   await page.getByRole('button', { name: 'Close' }).last().click();
 
-  await nav(page, 'Together', true);
-  await check(`[${scheme}] mobile together time`, async () => {
-    assert((await page.locator('.tl-row').count()) === 14, 'timeline rows');
+  await setView(page, 'Agenda');
+  await check(`[${scheme}] agenda: filled cards under day headings, as in the mockup`, async () => {
+    const heads = await page.locator('.agenda-heading').allInnerTexts();
+    assert(/^Today\s*•\s*Tue 1 Dec$/.test(heads[0]) && heads.slice(1, 4).join('|') === 'Thu 3 Dec|Fri 4 Dec|Sun 6 Dec', heads.slice(0, 4).join('|'));
+    const titles = await page.locator('.event-row .title').allInnerTexts();
+    assert(titles.slice(0, 4).join('|') === 'Jamie – Day Shift|Sam – Late Shift|Jamie – Day Shift|Family – Cinema', titles.slice(0, 4).join('|'));
+    assert(await noOverflow(page), 'no horizontal overflow');
   });
-  await shot(page, `${p}-05-together`);
+  await shot(page, `${p}-03-agenda`);
 
-  await nav(page, 'Scan', true);
-  await check(`[${scheme}] mobile scan offers camera capture`, async () => {
+  await setView(page, 'Availability');
+  await check(`[${scheme}] availability tab: strips, legend and Find Next Slot`, async () => {
+    assert((await page.locator('ul.strip').count()) === 2 && (await page.locator('ul.strip .seg').count()) === 14, 'strips');
+    assert(await page.getByRole('button', { name: 'Find Next Slot' }).isVisible(), 'button');
+    assert(await noOverflow(page), 'no horizontal overflow');
+  });
+  await shot(page, `${p}-07-availability`);
+  await setView(page, 'Month');
+
+  await check(`[${scheme}] calendar icon opens navigation`, async () => {
+    await page.getByRole('button', { name: 'Menu' }).click();
+    const items = await page.getByRole('dialog', { name: 'Menu' }).locator('.m-menu-item').allInnerTexts();
+    assert(items.join('|') === 'Calendar|Together Time|Rota Import|Calendars|Settings', items.join('|'));
+  });
+  await shot(page, `${p}-08-menu`);
+  await page.keyboard.press('Escape');
+
+  await mnav(page, 'Together Time');
+  await check(`[${scheme}] Together Time screen (mockup 6)`, async () => {
+    assert((await page.locator('.m-topbar-title').innerText()) === 'Together Time', 'title');
+    assert(/This Week\s*Mon 30 Nov – Sun 6 Dec/.test(await page.locator('.week-select').innerText()), 'week selector');
+    assert(/Suggested Together Time/.test(await page.locator('.suggested').innerText()), 'suggestion');
+    assert(await noOverflow(page), 'no horizontal overflow');
+  });
+  await shot(page, `${p}-06-together-time`);
+  await page.getByRole('button', { name: 'Back to calendar' }).click();
+
+  await mnav(page, 'Rota Import');
+  await check(`[${scheme}] Import Rota: viewfinder, shutter = camera capture, gallery = file picker, flash disabled`, async () => {
+    assert((await page.locator('.m-topbar-title').innerText()) === 'Import Rota', 'title');
     const capture = await page.locator('input[capture]').getAttribute('capture');
     assert(capture === 'environment', `capture=${capture}`);
-    assert(await page.getByRole('button', { name: 'Take photo' }).isVisible(), 'take photo');
+    assert(await page.getByRole('button', { name: 'Take photo' }).isVisible(), 'shutter');
+    assert(await page.getByRole('button', { name: 'Choose from library' }).isVisible(), 'gallery');
+    assert(await page.getByRole('button', { name: /^Flash/ }).isDisabled(), 'flash decorative');
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Take photo' }).click()]);
+    assert(chooser && (await chooser.element().getAttribute('capture')) === 'environment', 'shutter opens the camera input');
+    assert(await noOverflow(page), 'no horizontal overflow');
   });
-  await shot(page, `${p}-06-rota-upload`);
-  await page.getByRole('button', { name: 'Try the synthetic sample rota' }).click();
-  await page.waitForSelector('.rv-card', { timeout: 10_000 });
-  await check(`[${scheme}] mobile review uses editable cards`, async () => {
-    assert((await page.locator('.rv-card').count()) === 14, 'fourteen cards');
+  await shot(page, `${p}-04-import-rota`);
+  await page.getByRole('button', { name: 'Try the sample rota' }).click();
+  await page.waitForSelector('.rv-list', { timeout: 10_000 });
+  await check(`[${scheme}] Review Shifts (mockup 5): checkbox rows, uncertain card, Edit Time + Import 5 Shifts`, async () => {
+    assert((await page.locator('.m-topbar-title').innerText()) === 'Review Shifts', 'title');
+    assert((await page.locator('.rv-row').count()) === 5, 'five rows');
+    assert(await page.getByRole('button', { name: 'Edit Time' }).isVisible(), 'Edit Time');
+    assert(await page.getByRole('button', { name: 'Import 5 Shifts' }).isEnabled(), 'Import');
+    assert(await noOverflow(page), 'no horizontal overflow');
   });
-  await page.locator('#rows-title').scrollIntoViewIfNeeded();
-  await shot(page, `${p}-07-rota-review`);
+  await shot(page, `${p}-05-review-shifts`);
+  await page.getByRole('button', { name: 'Back to Import Rota' }).click();
+  await page.getByRole('button', { name: 'Back to calendar' }).click();
 
-  await nav(page, 'Calendars', true);
-  await shot(page, `${p}-08-calendars`);
-  await nav(page, 'Settings', true);
-  await shot(page, `${p}-09-settings`);
+  await mnav(page, 'Calendars');
+  await shot(page, `${p}-10-calendars`);
+  await page.getByRole('button', { name: 'Back to calendar' }).click();
+  await mnav(page, 'Settings');
+  await check(`[${scheme}] mobile settings keep the prototype controls`, async () => {
+    assert(await page.getByRole('group', { name: 'Viewing as' }).isVisible(), 'Viewing as');
+    assert(await noOverflow(page), 'no horizontal overflow');
+  });
+  await shot(page, `${p}-11-settings`);
 
-  await check(`[${scheme}] mobile: no console or page errors`, async () => {
+  await check(`[${scheme}] mobile: no console or page errors (including CSP violations)`, async () => {
     assert(errors.length === 0, errors.join(' | '));
   });
   await context.close();
@@ -478,8 +674,7 @@ for (const scheme of ['dark', 'light']) {
   await check('[tablet] desktop layout without right rail, no overflow', async () => {
     assert(await page.locator('.sidebar').isVisible(), 'sidebar');
     assert((await page.locator('.rail').count()) === 0, 'rail hidden');
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-    assert(!overflow, 'no horizontal overflow');
+    assert(await noOverflow(page), 'no horizontal overflow');
   });
   await shot(page, 'tablet-light-01-month');
   await check('[tablet] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));
