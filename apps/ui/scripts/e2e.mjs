@@ -58,20 +58,26 @@ if (!existsSync(path.join(dist, 'index.html'))) {
 // ISS-028: a TEST build of the app with a fake on-device OCR engine (tests/e2e/ocr-entry.ts),
 // built here into test-results/ and served only by this script under /__e2e-ocr/. The shipped
 // dist/ bundle is never changed, and a check below proves it contains no test hook.
-const ocrDist = path.join(root, 'test-results/e2e-ocr');
-await rm(ocrDist, { recursive: true, force: true });
-await mkdir(ocrDist, { recursive: true });
-await esbuild.build(buildOptions({ entryPoints: [path.join(root, 'tests/e2e/ocr-entry.ts')], outdir: ocrDist, logLevel: 'warning' }));
-await copyFile(path.join(dist, 'index.html'), path.join(ocrDist, 'index.html'));
+// A second test build (tests/e2e/states-entry.tsx, ISS-058) renders account states that need a
+// protected platform storage and resumable server sessions, for baseline proposals.
+const testBuilds = { '/__e2e-ocr': ['tests/e2e/ocr-entry.ts', 'test-results/e2e-ocr'], '/__e2e-states': ['tests/e2e/states-entry.tsx', 'test-results/e2e-states'] };
+for (const [entry, out] of Object.values(testBuilds)) {
+  const dir = path.join(root, out);
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  await esbuild.build(buildOptions({ entryPoints: [path.join(root, entry)], outdir: dir, logLevel: 'warning' }));
+  await copyFile(path.join(dist, 'index.html'), path.join(dir, 'index.html'));
+}
+const ocrDist = path.join(root, testBuilds['/__e2e-ocr'][1]);
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://x');
   // ISS-032: a "household server" on this origin that answers every request with a server error.
   if (url.pathname.startsWith('/__e2e/http-500/')) return res.writeHead(500, { 'content-type': 'text/plain' }).end('Internal error');
-  const ocrBuild = url.pathname === '/__e2e-ocr' || url.pathname.startsWith('/__e2e-ocr/');
-  const dir = ocrBuild ? ocrDist : dist;
-  const rel = ocrBuild ? url.pathname.slice('/__e2e-ocr'.length) || '/' : url.pathname;
+  const prefix = Object.keys(testBuilds).find((p) => url.pathname === p || url.pathname.startsWith(`${p}/`));
+  const dir = prefix ? path.join(root, testBuilds[prefix][1]) : dist;
+  const rel = prefix ? url.pathname.slice(prefix.length) || '/' : url.pathname;
   const file = path.join(dir, rel === '/' ? 'index.html' : path.normalize(rel));
   if (!file.startsWith(dir)) return res.writeHead(403).end();
   try {
@@ -1239,6 +1245,72 @@ for (const scheme of ['dark', 'light']) {
   await context.close();
 }
 
+// ---------------------------------------------------------------- New screen states (sprint 4; baseline proposals)
+for (const scheme of ['dark', 'light']) {
+  console.log(`\nNew screen states (${scheme}): stay signed in, session ended, leave in the editor`);
+  const { page, context, errors } = await newPage({ width: 1440, height: 900, scheme, at: '/__e2e-states/' });
+  const tag = `[states ${scheme}]`;
+  const field = (label) => page.getByLabel(label, { exact: true });
+  const account = () => page.getByRole('region', { name: 'Account and household' });
+  await check(`${tag} a household server on protected storage offers "Stay signed in", off by default`, async () => {
+    await nav(page, 'Settings');
+    await account().getByRole('button', { name: 'Change' }).click();
+    await page.getByRole('group', { name: 'Connect to' }).getByRole('button', { name: 'Household server' }).click();
+    await field('Server address').fill('https://calendar.example.invalid');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByText('Household server: calendar.example.invalid').waitFor({ timeout: 5000 });
+    const sw = page.getByRole('switch', { name: 'Stay signed in on this device' });
+    assert((await sw.getAttribute('aria-checked')) === 'false', 'off by default');
+    assert(/secure storage/.test(await page.locator('#stay-signed-in-hint').innerText()), 'says where it is kept');
+  });
+  await page.mouse.move(0, 0);
+  await shot(page, `desktop-${scheme}-21-server-sign-in`);
+  await check(`${tag} the demo never offers it`, async () => {
+    await page.getByRole('button', { name: 'Back' }).click();
+    await page.getByRole('group', { name: 'Connect to' }).getByRole('button', { name: 'Demo' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+    assert((await page.getByRole('switch', { name: 'Stay signed in on this device' }).count()) === 0, 'not in the demo');
+    await page.getByRole('button', { name: 'Back' }).click();
+    await page.getByRole('button', { name: 'Back' }).click();
+    await account().waitFor();
+  });
+  await check(`${tag} an ended session opens Sign in with what happened and what is kept`, async () => {
+    await page.evaluate(() => window.__synclifeE2E.dispatch({ type: 'sessionEnded', ended: { name: 'Jamie', pending: 1 } }));
+    const note = page.getByRole('status').filter({ hasText: 'Your session on this device has ended.' });
+    await note.waitFor({ timeout: 5000 });
+    assert(/Sign in again as Jamie to carry on\. 1 change waiting on this device is kept and will sync after you sign in\./.test(await note.innerText()), await note.innerText());
+  });
+  await page.mouse.move(0, 0);
+  await shot(page, `desktop-${scheme}-22-session-ended`);
+  await page.evaluate(() => {
+    window.__synclifeE2E.dispatch({ type: 'sessionEnded', ended: null });
+    window.__synclifeE2E.dispatch({ type: 'showAuth', screen: null });
+  });
+  await check(`${tag} the editor offers Work or Leave on my work calendar, and the confirmation only for all-day leave`, async () => {
+    await nav(page, 'Calendar');
+    await page.getByRole('button', { name: 'New Event' }).click();
+    await page.waitForSelector('dialog.sheet[open]');
+    assert((await page.getByRole('group', { name: 'Type' }).count()) === 0, 'not for Family');
+    await page.getByLabel('Title').fill('Annual leave');
+    await page.locator('dialog.sheet select').selectOption({ label: 'Jamie Work' });
+    await page.getByRole('group', { name: 'Type' }).getByRole('button', { name: 'Leave' }).click();
+    assert((await page.getByRole('switch', { name: 'This leave replaces my shifts on these days' }).count()) === 0, 'timed leave: no confirmation');
+    await page.getByRole('switch', { name: 'All day' }).click();
+    const covers = page.getByRole('switch', { name: 'This leave replaces my shifts on these days' });
+    assert((await covers.getAttribute('aria-checked')) === 'false', 'never assumed');
+  });
+  await shot(page, `desktop-${scheme}-23-editor-leave`);
+  await check(`${tag} confirmed all-day leave is saved to my work calendar`, async () => {
+    await page.getByRole('switch', { name: 'This leave replaces my shifts on these days' }).click();
+    await page.getByRole('button', { name: 'Add event' }).click();
+    await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+    await page.locator('.toast').filter({ hasText: 'Added “Annual leave” in Jamie Work' }).waitFor({ timeout: 5000 });
+  });
+  await check(`${tag} no console or page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
+  await context.close();
+}
+
 // ---------------------------------------------------------------- Accessibility: keyboard, dialogs, reflow (ISS-061)
 if (runA11y) {
   console.log('\nAccessibility: auditor self-test, keyboard, dialogs, reflow');
@@ -1290,6 +1362,7 @@ if (runA11y) {
     assert(f.label === 'Skip to main content', f.label);
     const box = await page.locator('.skip-link').boundingBox();
     assert(box && box.width > 40 && box.height > 20 && box.x >= 0 && box.y >= 0, `visible while focused: ${JSON.stringify(box)}`);
+    await shot(page, 'desktop-dark-20-skip-link');
     await page.keyboard.press('Enter');
     assert((await page.evaluate(() => document.activeElement?.id)) === 'main', 'focus moved to main');
     assert((await page.evaluate(() => location.hash)) === '#/calendar/month', 'the route is unchanged');
