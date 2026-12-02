@@ -6,95 +6,19 @@ import {
   DEFAULT_ZONE,
   type AvailabilityInput,
   type DayAvailability,
+  type FindNextOptions,
   type FreeWindow,
-  type IanaZone,
   type Instant,
   type LocalDate,
-  type LocalTime,
-  type UserId,
+  type NextTogetherResult,
+  type RankedWindow,
+  type TogetherPreferences,
+  type TogetherReason,
   type Weekday,
 } from '@synclife/contracts';
 import { calculateAvailability } from './availability';
 import { MS_DAY, MS_MINUTE, WEEKDAY_CODES, dayOfWall, formatInstant, formatLocalDate, parseInstant, parseLocalDate, parseLocalTime, wallAtDay, weekdayOf } from './civil';
 import { isKnownZone, toWall, wallToInstantCompatible } from './tz';
-
-/** Preferences for ranking windows. Every field is optional. */
-export interface TogetherPreferences {
-  /** Zone used to judge evenings. Defaults to DEFAULT_ZONE; pass AvailabilityInput.zone. */
-  zone?: IanaZone;
-  /** Windows shorter than this are never suggested (default 60). */
-  minMinutes?: number;
-  /** Per-weekday overrides of `minMinutes`, for example `{ SA: 180, SU: 180 }`. */
-  minMinutesByWeekday?: Partial<Record<Weekday, number>>;
-  /** The length bonus grows linearly up to this many minutes (default 240). */
-  idealMinutes?: number;
-  /** Evening band, local wall clock (default 17:00 to 22:30; an end at or before the start is next day). */
-  eveningStart?: LocalTime;
-  eveningEnd?: LocalTime;
-  /** Free evening minutes that earn the full evening bonus (default 120). */
-  eveningFullMinutes?: number;
-  /** Days that count as the weekend (default SA, SU). */
-  weekendDays?: Weekday[];
-  /** Points for each preference (defaults: length 40, evening 25, weekend 25, soon 0). */
-  weights?: { length?: number; evening?: number; weekend?: number; soon?: number };
-  /** `soon` points fall linearly to zero over this many days after `from` (default 14). */
-  soonDays?: number;
-  /** Reference date for `soon` (default: the first day given). */
-  from?: LocalDate;
-  /** Return at most this many windows (default: all). */
-  limit?: number;
-}
-
-/** Structured explanation of a ranked window; the UI turns these into words. */
-export type TogetherReason =
-  | { code: 'length'; minutes: number; points: number }
-  | { code: 'evening'; minutes: number; points: number }
-  | { code: 'weekend'; weekday: Weekday; points: number }
-  | { code: 'soon'; daysAhead: number; points: number }
-  /** The window was already open at the search instant and has been shortened to start then. */
-  | { code: 'in-progress'; originalStart: Instant; originalMinutes: number };
-
-/** A free window with its local date, score and reasons. `startReason`/`endReason` are the engine's own. */
-export interface RankedWindow extends FreeWindow {
-  date: LocalDate;
-  weekday: Weekday;
-  /** Whole points: the sum of the reasons' points. Higher is better. */
-  score: number;
-  reasons: TogetherReason[];
-}
-
-export interface FindNextOptions {
-  /** Ranking preferences (used for the minimums and to explain the result). `zone` defaults to the input zone. */
-  preferences?: TogetherPreferences;
-  /** Stop after this many local days from the day of `after` (default: the end of `input.range`). */
-  maxDays?: number;
-  /** Offer a window that is already open at `after`, shortened to start then (default true). */
-  allowInProgress?: boolean;
-}
-
-export type NextTogetherResult =
-  | {
-      status: 'found';
-      window: RankedWindow;
-      /** Unknown days passed over before the window (empty when coverage is a simple cut-off). */
-      skippedUnknown: LocalDate[];
-    }
-  | {
-      /** No window on known days; the search reached days where someone's rota is unknown. Never treated as free. */
-      status: 'unknown';
-      unknownFrom: LocalDate;
-      unknownFor: UserId[];
-      searchedFrom: LocalDate;
-      /** Exclusive. */
-      searchedUntil: LocalDate;
-    }
-  | {
-      /** Every day searched is known and none has a qualifying window. */
-      status: 'none';
-      searchedFrom: LocalDate;
-      /** Exclusive. */
-      searchedUntil: LocalDate;
-    };
 
 const DEFAULTS = {
   minMinutes: 60,

@@ -2,11 +2,13 @@
 // Ported from the Phase 1 prototype (apps/ui/src/domain/together.ts) onto UTC
 // instants, IANA zones and structured reasons. Sprint 3 (ISS-043): timed
 // absences count as free only inside confirmed coverage, and only where they
-// overlap the absent person's own work.
-import type { AvailabilityInput, BusyBlock, Calendar, CalendarId, DayAvailability, EventId, EventKind, FreeWindow, Instant, Occurrence, UserId, WindowReason } from '@synclife/contracts';
+// overlap the absent person's own work. Sprint 4 (ISS-060): an all-day leave
+// frees work only when the owner confirmed it (`leaveCoversWork: true`).
+import type { AbsenceEffect, AvailabilityInput, BusyBlock, Calendar, CalendarId, DayAvailability, FreeWindow, Occurrence, UserId, WindowReason } from '@synclife/contracts';
 import { MS_MINUTE, dayOfWall, formatInstant, formatLocalDate, parseLocalDate, parseLocalTime, wallAtDay } from './civil';
 import { type Interval, intersectIntervals, mergeIntervals, subtractIntervals } from './intervals';
 import { ABSENCE_KINDS, WORK_KINDS } from './kinds';
+import { leaveCoversWork } from './leaveFlag';
 import { isKnownZone, toWall, wallToInstantCompatible } from './tz';
 
 /** Longest range accepted in one call (about ten years). */
@@ -34,7 +36,8 @@ interface Block {
  *    `unknown` for them: no windows, never free, whatever else it contains. Busy
  *    blocks are still listed.
  * 3. Busy time. Only timed occurrences on calendars in `calendars` count;
- *    all-day occurrences (including rota day markers) never block and never free.
+ *    all-day occurrences (including rota day markers) never block and, except
+ *    for confirmed leave (below), never free.
  *    - An explicit absence is a timed `rest` or `leave` (ABSENCE_KINDS) on a work
  *      calendar. Its part inside the owner's confirmed coverage never blocks and
  *      removes its overlap from `shift`/`work` occurrences on the SAME calendar
@@ -50,6 +53,16 @@ interface Block {
  *    - Every other timed occurrence (family plans, meetings, a `holiday` or
  *      `other` event coded "AL", `rest`/`leave` on the family calendar) is busy as
  *      it stands, with no buffers.
+ *    - Exception to "all-day never frees" (v0.3, ISS-060): an all-day `leave` on a
+ *      work calendar with `leaveCoversWork: true` replaces every `shift`/`work`
+ *      occurrence on the same calendar recorded on (starting on, in its own zone)
+ *      one of the leave's dates (in the leave's zone) that the owner's coverage
+ *      confirms (date <= knownUntil). Replaced work is removed whole, with its
+ *      travel and rest; work recorded on other dates keeps all its buffers.
+ *    - v0.3 reasons: a boundary that is not the occurrence's own start/end (cut
+ *      by an absence, or an absence's busy part starting at a coverage cut-off)
+ *      carries `eventTime` (before buffers) and, when an absence made it,
+ *      `absenceEventId`. Other reasons are exactly as in v0.2.
  * 4. Busy blocks (buffers included) are subtracted from waking hours; free
  *    windows shorter than `minWindowMinutes` are dropped. Status: good (>= 180
  *    free minutes), limited (> 0) or none.
@@ -65,8 +78,9 @@ export function calculateAvailability(input: AvailabilityInput): DayAvailability
   if (checked === null) return [];
   const { firstDay, endDay, wakeStartMin, wakeEndMin } = checked;
 
-  const cuts = coverageCuts(input);
-  const { blocks } = analyse(input, cuts);
+  const coverage = coverageOf(input);
+  const cuts = coverage.cuts;
+  const { blocks } = analyse(input, coverage);
 
   const days: DayAvailability[] = [];
   for (let d = firstDay; d < endDay; d++) {
@@ -158,18 +172,27 @@ function coverageMap(coverage: AvailabilityInput['coverage'], calendars: Calenda
 }
 
 /**
- * userId -> the instant from which that partner's rota is UNKNOWN: local
- * midnight (in `zone`) at the end of `knownUntil`; +Infinity when always known;
- * -Infinity when never known. Order: coverage entries, then work-calendar owners
- * without one (the order of `unknownFor`).
+ * Coverage per partner, from `coverageMap`:
+ * - `cuts`: userId -> the instant from which that partner's rota is UNKNOWN: local
+ *   midnight (in `zone`) at the end of `knownUntil`; +Infinity when always known;
+ *   -Infinity when never known. Order: coverage entries, then work-calendar owners
+ *   without one (the order of `unknownFor`).
+ * - `lastDays`: userId -> last confirmed epoch day (null = always), for date-based
+ *   rules (all-day leave).
  */
-function coverageCuts(input: AvailabilityInput): Map<UserId, number> {
+interface Coverage {
+  cuts: Map<UserId, number>;
+  lastDays: Map<UserId, number | null>;
+}
+
+function coverageOf(input: AvailabilityInput): Coverage {
+  const lastDays = coverageMap(input.coverage ?? [], input.calendars ?? []);
   const cuts = new Map<UserId, number>();
-  for (const [userId, last] of coverageMap(input.coverage ?? [], input.calendars ?? [])) {
+  for (const [userId, last] of lastDays) {
     const cut = last === null ? Number.POSITIVE_INFINITY : last === Number.NEGATIVE_INFINITY ? last : wallToInstantCompatible(input.zone, wallAtDay(last + 1));
     cuts.set(userId, cut);
   }
-  return cuts;
+  return { cuts, lastDays };
 }
 
 interface Timed {
@@ -181,31 +204,50 @@ interface Timed {
 
 interface Absence extends Timed {
   ownerId: UserId;
+  /** false: timed rest/leave. true: all-day leave with leaveCoversWork (ISS-060). */
+  allDay: boolean;
   /** Part inside the owner's confirmed coverage (null when none). */
   trusted: Interval | null;
+  /** All-day only: the confirmed local dates (epoch days, in the leave's own zone). */
+  days: Set<number>;
+}
+
+/** A trusted timed absence interval, with the event it came from. */
+interface Cut extends Interval {
+  eventId: string;
 }
 
 interface Analysis {
   blocks: Block[];
   absences: Absence[];
   works: Timed[];
+  /** Local start date of each work occurrence (epoch day, in its own zone). */
+  workDay: Map<Timed, number>;
 }
 
-function plainBlock(t: Timed, start: number, end: number, travel: number, rest: number): Block {
+/** Reason extras for a boundary that is not the occurrence's own (v0.3 eventTime / absenceEventId). */
+type Extra = { eventTime?: string; absenceEventId?: string };
+
+function plainBlock(t: Timed, start: number, end: number, travel: number, rest: number, startExtra: Extra = {}, endExtra: Extra = {}): Block {
   const { o, cal } = t;
   const userId = cal.kind === 'work' ? cal.ownerId : null;
   return {
     start,
     end,
     busy: { start: formatInstant(start), end: formatInstant(end), userId, eventId: o.eventId, calendarId: o.calendarId },
-    startsReason: { code: 'event-starts', eventId: o.eventId, calendarId: o.calendarId, userId, travelMinutes: travel },
-    endsReason: { code: 'event-ends', eventId: o.eventId, calendarId: o.calendarId, userId, travelMinutes: travel, restMinutes: rest },
+    startsReason: { code: 'event-starts', eventId: o.eventId, calendarId: o.calendarId, userId, travelMinutes: travel, ...startExtra },
+    endsReason: { code: 'event-ends', eventId: o.eventId, calendarId: o.calendarId, userId, travelMinutes: travel, restMinutes: rest, ...endExtra },
   };
 }
 
+const extra = (t: number, by: Cut | undefined): Extra => (by ? { eventTime: formatInstant(t), absenceEventId: by.eventId } : { eventTime: formatInstant(t) });
+const zoneOf = (o: Occurrence, fallback: string): string => (isKnownZone(o.zone) ? o.zone : fallback);
+const byEventId = (a: Cut, b: Cut) => (a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0);
+
 /** Classifies occurrences and builds busy blocks (see calculateAvailability, step 3). */
-function analyse(input: AvailabilityInput, cuts: Map<UserId, number>): Analysis {
+function analyse(input: AvailabilityInput, coverage: Coverage): Analysis {
   const { zone, rules } = input;
+  const { cuts, lastDays } = coverage;
   const byId = new Map((input.calendars ?? []).map((c) => [c.id, c]));
   let exempt: RegExp | null = null;
   if (rules.travelExemptPattern) {
@@ -219,12 +261,15 @@ function analyse(input: AvailabilityInput, cuts: Map<UserId, number>): Analysis 
   const blocks: Block[] = [];
   const absences: Absence[] = [];
   const works: Timed[] = [];
-  const trustedByCal = new Map<CalendarId, Interval[]>();
+  const cutsByCal = new Map<CalendarId, Cut[]>();
+  /** calendarId -> confirmed leave dates whose recorded work is replaced (ISS-060). */
+  const leaveDaysByCal = new Map<CalendarId, Set<number>>();
 
   for (const o of input.occurrences ?? []) {
-    if (o.allDay) continue;
     const cal = byId.get(o.calendarId);
     if (!cal) continue;
+    // All-day occurrences never block. Only a confirmed all-day leave on a work calendar frees work.
+    if (o.allDay && !(cal.kind === 'work' && o.kind === 'leave' && leaveCoversWork(o))) continue;
     const s = Date.parse(o.start);
     const e = Date.parse(o.end);
     if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) continue;
@@ -233,17 +278,33 @@ function analyse(input: AvailabilityInput, cuts: Map<UserId, number>): Analysis 
     seen.add(key);
     const t: Timed = { o, cal, s, e };
 
+    if (o.allDay && cal.kind === 'work') {
+      // Its dates are the event's own local dates; each must be confirmed for the owner.
+      const lz = zoneOf(o, zone);
+      const first = dayOfWall(toWall(lz, s));
+      const last = dayOfWall(toWall(lz, e - 1));
+      const confirmedLast = lastDays.get(cal.ownerId);
+      const upTo = confirmedLast === undefined ? Number.NEGATIVE_INFINITY : confirmedLast === null ? last : Math.min(last, confirmedLast);
+      const days = new Set<number>();
+      for (let d = first; d <= upTo; d++) days.add(d);
+      const trusted = days.size > 0 ? { start: s, end: upTo >= last ? e : wallToInstantCompatible(lz, wallAtDay(upTo + 1)) } : null;
+      absences.push({ ...t, ownerId: cal.ownerId, allDay: true, trusted, days });
+      const set = leaveDaysByCal.get(cal.id) ?? new Set<number>();
+      for (const d of days) set.add(d);
+      leaveDaysByCal.set(cal.id, set);
+      continue;
+    }
     if (cal.kind === 'work' && ABSENCE_KINDS.has(o.kind)) {
       const cut = cuts.get(cal.ownerId) ?? Number.NEGATIVE_INFINITY;
       const trusted = s < cut ? { start: s, end: Math.min(e, cut) } : null;
-      absences.push({ ...t, ownerId: cal.ownerId, trusted });
+      absences.push({ ...t, ownerId: cal.ownerId, allDay: false, trusted, days: new Set() });
       if (trusted) {
-        const list = trustedByCal.get(cal.id) ?? [];
-        list.push(trusted);
-        trustedByCal.set(cal.id, list);
+        const list = cutsByCal.get(cal.id) ?? [];
+        list.push({ ...trusted, eventId: o.eventId });
+        cutsByCal.set(cal.id, list);
       }
       // Outside confirmed coverage an absence is an ordinary event: busy, no buffers.
-      if (e > cut) blocks.push(plainBlock(t, Math.max(s, cut), e, 0, 0));
+      if (e > cut) blocks.push(plainBlock(t, Math.max(s, cut), e, 0, 0, s < cut ? { eventTime: formatInstant(cut) } : {}));
       continue;
     }
     if (cal.kind === 'work' && WORK_KINDS.has(o.kind)) {
@@ -253,62 +314,51 @@ function analyse(input: AvailabilityInput, cuts: Map<UserId, number>): Analysis 
     blocks.push(plainBlock(t, s, e, 0, 0));
   }
 
-  // calendarId -> sorted, disjoint union of trusted absence time on that calendar.
+  // calendarId -> sorted, disjoint union of trusted timed absence time on that calendar.
   const freeing = new Map<CalendarId, Interval[]>();
-  for (const [id, list] of trustedByCal) freeing.set(id, mergeIntervals(list));
+  for (const [id, list] of cutsByCal) freeing.set(id, mergeIntervals(list));
+  // The absence that made a boundary: the trusted interval starting (for a piece end) or
+  // ending (for a piece start) there; ties go to the smallest event id.
+  const startingAt = (cal: CalendarId, t: number) => (cutsByCal.get(cal) ?? []).filter((c) => c.start === t).sort(byEventId)[0];
+  const endingAt = (cal: CalendarId, t: number) => (cutsByCal.get(cal) ?? []).filter((c) => c.end === t).sort(byEventId)[0];
 
+  const workDay = new Map<Timed, number>();
   for (const w of works) {
+    const day = dayOfWall(toWall(zoneOf(w.o, zone), w.s));
+    workDay.set(w, day);
+    // Recorded on a confirmed date of a confirmed all-day leave: replaced whole, no buffers.
+    if (leaveDaysByCal.get(w.cal.id)?.has(day)) continue;
     const travel = !(exempt && typeof w.o.location === 'string' && exempt.test(w.o.location)) ? rules.travelMinutes : 0;
     const startDay = dayOfWall(toWall(zone, w.s));
     for (const piece of subtractIntervals(w.s, w.e, freeing.get(w.cal.id) ?? [])) {
       const rest = dayOfWall(toWall(zone, piece.end - 1)) > startDay ? rules.restAfterNightMinutes : 0;
-      blocks.push(plainBlock(w, piece.start - travel * MS_MINUTE, piece.end + (travel + rest) * MS_MINUTE, travel, rest));
+      const startExtra = piece.start === w.s ? {} : extra(piece.start, endingAt(w.cal.id, piece.start));
+      const endExtra = piece.end === w.e ? {} : extra(piece.end, startingAt(w.cal.id, piece.end));
+      blocks.push(plainBlock(w, piece.start - travel * MS_MINUTE, piece.end + (travel + rest) * MS_MINUTE, travel, rest, startExtra, endExtra));
     }
   }
 
   blocks.sort((a, b) => a.start - b.start || a.end - b.end || (a.busy.eventId < b.busy.eventId ? -1 : a.busy.eventId > b.busy.eventId ? 1 : 0));
-  return { blocks, absences, works };
-}
-
-/** Engine-local (proposal engine-004): what one explicit absence did in calculateAvailability. */
-export interface AbsenceEffect {
-  eventId: EventId;
-  calendarId: CalendarId;
-  /** Owner of the work calendar: the person who is absent. */
-  userId: UserId;
-  kind: EventKind;
-  start: Instant;
-  end: Instant;
-  /**
-   * `applied`: wholly inside the owner's confirmed coverage. `partly-applied`: the
-   * part after the coverage cut-off is an ordinary busy event. `not-applied`: the
-   * owner's rota is unknown for all of it, so all of it is busy.
-   */
-  status: 'applied' | 'partly-applied' | 'not-applied';
-  /** The part treated as an absence (inside confirmed coverage), or null. */
-  trusted: { start: Instant; end: Instant } | null;
-  /**
-   * Work time this absence removes, per `shift`/`work` occurrence on the same
-   * calendar, before buffers (travel and rest of the remaining work may still
-   * cover some of it). Overlapping absences each report the overlap.
-   */
-  freed: { workEventId: EventId; start: Instant; end: Instant; minutes: number }[];
-  freedMinutes: number;
+  return { blocks, absences, works, workDay };
 }
 
 /**
- * Engine-local companion to calculateAvailability (not in contract v0.2; see
- * docs/contract-proposals/engine-004-absence-semantics-and-v03.md): lists every
- * explicit absence in `input.occurrences` (timed `rest`/`leave` on a work
- * calendar, deduplicated like calculateAvailability), in input order, with what
- * it frees. Lets the UI say "free because Jamie is on leave" and "leave not
- * counted: Sam's rota isn't confirmed". Ambiguous events (kind `other` coded
- * "AL", leave on the family calendar) are ordinary events and are not listed.
+ * Companion to calculateAvailability (CalendarEngineV3, engine-004): lists every
+ * explicit absence in `input.occurrences`, deduplicated like calculateAvailability,
+ * in input order, with what it frees:
+ * - timed `rest`/`leave` on a work calendar (`allDay: false`): `freed` is its overlap
+ *   with each `shift`/`work` occurrence on the same calendar, before buffers;
+ * - all-day `leave` with `leaveCoversWork: true` on a work calendar (`allDay: true`):
+ *   `freed` lists each whole `shift`/`work` occurrence on the same calendar recorded on
+ *   one of its confirmed dates.
+ * Lets the UI say "free because Jamie is on leave" and "leave not counted: Sam's rota
+ * isn't confirmed". Ambiguous events (kind `other` coded "AL", leave on the family
+ * calendar, unconfirmed all-day leave) are not absences that free work and are not listed.
  * Throws RangeError for the same malformed input as calculateAvailability.
  */
 export function explainAbsences(input: AvailabilityInput): AbsenceEffect[] {
   checkInput(input, 'explainAbsences', true);
-  const { absences, works } = analyse(input, coverageCuts(input));
+  const { absences, works, workDay } = analyse(input, coverageOf(input));
   const worksByCal = new Map<CalendarId, Timed[]>();
   for (const w of works) {
     const list = worksByCal.get(w.cal.id) ?? [];
@@ -319,7 +369,8 @@ export function explainAbsences(input: AvailabilityInput): AbsenceEffect[] {
     const freed: AbsenceEffect['freed'] = [];
     if (a.trusted) {
       for (const w of worksByCal.get(a.cal.id) ?? []) {
-        for (const x of intersectIntervals(w.s, w.e, [a.trusted])) {
+        const spans = a.allDay ? (a.days.has(workDay.get(w)!) ? [{ start: w.s, end: w.e }] : []) : intersectIntervals(w.s, w.e, [a.trusted]);
+        for (const x of spans) {
           freed.push({ workEventId: w.o.eventId, start: formatInstant(x.start), end: formatInstant(x.end), minutes: (x.end - x.start) / MS_MINUTE });
         }
       }
@@ -331,6 +382,7 @@ export function explainAbsences(input: AvailabilityInput): AbsenceEffect[] {
       calendarId: a.o.calendarId,
       userId: a.ownerId,
       kind: a.o.kind,
+      allDay: a.allDay,
       start: formatInstant(a.s),
       end: formatInstant(a.e),
       status,
