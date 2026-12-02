@@ -68,12 +68,27 @@ export type KnownErrorReason =
   | 'household_full'
   | 'session_expired'
   | 'device_key_mismatch'
+  | 'invalid_token'
+  | 'invalid_credentials'
+  // ADR-020 refresh protocol (handled inside the session manager; the UI never sees them)
+  | 'proof_stale'
+  | 'proof_replayed'
+  | 'refresh_rotated'
   // server policy
   | 'rate_limited'
   | 'server_busy'
   | 'https_required'
-  // data
+  // data (sync-005): 'not_deleted' = restoring a live event, `current` is that event ("already restored");
+  // 'event_deleted' = updating a tombstone; 'id_in_use' = create with an existing or purged ID;
+  // 'revision_mismatch' = local optimistic check; 'cursor_expired' / 'invalid_cursor' = full re-pull
   | 'restore_expired'
+  | 'not_deleted'
+  | 'event_deleted'
+  | 'id_in_use'
+  | 'revision_mismatch'
+  | 'operation_id_reused'
+  | 'cursor_expired'
+  | 'invalid_cursor'
   // transport (ui-008): set by HTTP transports; 'device_offline' means the device itself reports no network
   | 'device_offline'
   | 'network'

@@ -186,6 +186,7 @@ test('draft batches: page, code aliases and evidence source are validated; unkno
 test('type surface: OCR boundary, reasons, restore conflicts, retention, sessions, storage, backup and install', () => {
   // Compile-time checks; the values exist only so the types are exercised.
   const reason: KnownErrorReason = 'restore_expired';
+  const sync005: KnownErrorReason[] = ['not_deleted', 'event_deleted', 'id_in_use', 'revision_mismatch', 'operation_id_reused', 'cursor_expired', 'invalid_cursor', 'invalid_token', 'invalid_credentials', 'proof_stale', 'proof_replayed', 'refresh_rotated'];
   const ocrReason: OcrFailureReason = 'cancelled';
   const asKnown: KnownErrorReason = ocrReason;
   const transport: ContractError = { code: 'offline', message: 'Can’t reach the server', reason: 'network' satisfies KnownErrorReason };
@@ -209,5 +210,5 @@ test('type surface: OCR boundary, reasons, restore conflicts, retention, session
   const backup: BackupAdapter['restoreHousehold'] | null = null;
   const install: AppInstallService['getState'] = () => ({ standalone: false, installAvailable: false, manualInstallHint: 'ios-share-menu', offlineReady: true, updateAvailable: false });
   const services: Pick<PlatformServices, 'ocrEngine' | 'install'> = { ocrEngine: engine };
-  assert.ok([reason, asKnown, transport, http, conflict, session, auth, storage, resume, signIn, backup, install, services].length === 13);
+  assert.ok([reason, sync005, asKnown, transport, http, conflict, session, auth, storage, resume, signIn, backup, install, services].length === 14);
 });
