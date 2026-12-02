@@ -2,9 +2,9 @@
 
 **Owner:** Stream B (Engine), branch `feature/calendar-engine`. Only this stream edits this folder.
 
-Pure, deterministic calendar engine: validation, DST-safe local time resolution, recurrence expansion, clash detection, availability (Together Time) and work hours.
+Pure, deterministic calendar engine: validation, DST-safe local time resolution, recurrence expansion, clash detection, availability (Together Time), work hours, Together Time suggestions, ICS export and import, and rota pattern detection.
 
-Consumes `@synclife/contracts` v0.1. Do not redefine shared types; propose contract changes as described in [docs/WORKSTREAMS.md](../../docs/WORKSTREAMS.md).
+Implements `CalendarEngineV2` from `@synclife/contracts` v0.2.0. Do not redefine shared types; propose contract changes as described in [docs/WORKSTREAMS.md](../../docs/WORKSTREAMS.md).
 
 Synthetic data only. No network calls, cloud services or real personal data.
 
@@ -13,9 +13,22 @@ The engine never reads the clock, never mutates its inputs and has no dependenci
 ## API
 
 ```ts
-import { engine } from '@synclife/calendar-engine';
-// or: import { expandEvents, calculateAvailability, ... } from '@synclife/calendar-engine';
+import { engine } from '@synclife/calendar-engine'; // typed CalendarEngineV2
+// or: import { expandEvents, findNextTogetherWindow, exportCalendarIcs, ... } from '@synclife/calendar-engine';
 ```
+
+Sprint 2 functions that are not (yet) in the contract are exported by name; their types are exported too (proposal [engine-003](../../docs/contract-proposals/engine-003-sprint2-apis.md)):
+
+| Function | Short signature |
+| --- | --- |
+| `expandEventsDetailed` | `(events, window, { maxPerSeries? }) => { occurrences, truncated: EventId[] }` |
+| `findNextTogetherWindow` | `(input: AvailabilityInput, after: Instant, { preferences?, maxDays?, allowInProgress? }) => NextTogetherResult` |
+| `rankTogetherWindows` | `(days: DayAvailability[], preferences?) => RankedWindow[]` |
+| `exportCalendarIcs` | `(calendar, events, { timeFormat?, prodId?, extensions? }) => { text, eventCount, skipped }` |
+| `importIcs` | `(text, { calendarId, zone?, ids?, untitled?, defaultKind?, maxEvents? }) => { drafts: EventDraft[], issues: IcsIssue[], calendarName? }` |
+| `detectShiftPattern` | `(occurrences, calendarId, { minPeriodDays?, maxPeriodDays?, minCycles?, minConfidence?, zone?, range? }) => PatternDetection` |
+| `projectPattern` | `(pattern, range: DateRange, { existing?, minConfidence?, minDayAgreement?, maxDays? }) => Projection` |
+| `stableUuid` | `(...parts: string[]) => string` (deterministic version-8 UUID; not a security primitive) |
 
 The package also exports these constants:
 
@@ -26,6 +39,9 @@ The package also exports these constants:
 | `GOOD_DAY_MINUTES` | 180 |
 | `LIMITS` | Field limits; they mirror the contract's zod schemas |
 | `WORK_KINDS` | `shift`, `work` |
+| `ABSENCE_KINDS` | `rest`, `leave` (never block on work calendars) |
+| `MAX_ICS_LENGTH` | 10,000,000 characters |
+| `DEFAULT_PROD_ID` | `-//SYNC LIFE//Calendar Engine//EN` |
 
 ### `resolveLocalDateTime(date, time, zone, policy)`
 Converts a local date and time in a zone to a UTC instant.
@@ -62,7 +78,10 @@ Returns occurrences that intersect `[start, end)`, sorted by start, then end, th
 
 **Errors and limits:**
 - Malformed events are skipped. A malformed window throws `RangeError`.
-- At most `MAX_OCCURRENCES_PER_SERIES` occurrences are emitted per series per call (see proposal engine-001).
+- At most `MAX_OCCURRENCES_PER_SERIES` occurrences are emitted per series per call.
+
+### `expandEventsDetailed(events, window, { maxPerSeries? })`
+Same occurrences as `expandEvents`, plus `truncated`: the series (in input order, once each) that had at least one more occurrence in the window than the cap allowed. A series with exactly `maxPerSeries` occurrences is not truncated. `maxPerSeries` must be a whole number >= 1 and is clamped to `MAX_OCCURRENCES_PER_SERIES`. Single events and moved occurrences are never capped.
 
 ### `validateEvent(event | draft, { calendars, actingUserId? })`
 Returns every issue at once as `{ path, code, message }`. Paths are dotted and match the zod paths.
@@ -88,17 +107,19 @@ Returns every issue at once as `{ path, code, message }`. Paths are dotted and m
 
 This is a presentation-level check, not a security boundary (ADR-004).
 
-### `detectClashes(occurrences, { ignoreAllDay? })`
-- Finds all overlapping pairs, across and within calendars, using a sweep line.
+### `detectClashes(occurrences, { ignoreAllDay?, sameCalendarOnly?, acrossCalendarsOnly? })`
+- Finds all overlapping pairs using a sweep line.
 - `a` never starts after `b`. `overlapMinutes` is elapsed time.
 - Touching, zero-length and duplicate occurrences never clash.
 - `ignoreAllDay` defaults to `false`. Clash warnings should pass `true`.
+- `sameCalendarOnly` / `acrossCalendarsOnly` keep pairs on the same / different calendars. Options combine with AND, so both together give `[]`.
 
 ### `calculateAvailability(input)`
 Produces one entry per local date in `[startDate, endDate)` in `input.zone`.
 
 - **Waking hours:** taken from `rules`. A `wakeEnd` at or before `wakeStart` means the next day.
-- **Busy time:** every timed occurrence on a known calendar is busy. All-day occurrences never block.
+- **Busy time:** every timed occurrence on a known calendar is busy. All-day occurrences never block, so rota day markers never block. `rest` and `leave` occurrences on work calendars never block either, timed or not (they mark absence from work).
+- **Waking window:** every day (unknown days too) has `wake: { start, end }` as instants, correct on DST days.
 - **Buffers:** `shift` and `work` occurrences on work calendars get travel time before and after, unless their location matches `travelExemptPattern`. If they end on a later local day than they start, they also get rest time after.
 - **Windows and status:** windows shorter than `minWindowMinutes` are dropped. Status is `good` (at least 180 minutes), `limited` or `none`.
 - **Unknown days:** a day after a partner's `knownUntil` is `unknown`, with no windows. So is every day for a work-calendar owner who has no coverage entry: missing coverage is never free.
@@ -106,10 +127,66 @@ Produces one entry per local date in `[startDate, endDate)` in `input.zone`.
 - **Input:** pass occurrences expanded at least one day beyond each end of the range.
 - **Errors:** an invalid zone, dates, times, negative minutes, or a range of more than 3,660 days throws `RangeError`.
 
-### `calculateWorkHours(occurrences, calendarId, window)`
-- Counts `shift` and `work` occurrences whose start is in the window. Each is counted whole, so an overnight shift counts once.
+### `calculateWorkHours(occurrences, calendarId, window, { kinds? })`
+- Counts occurrences of `kinds` (default `shift` and `work`) whose start is in the window. Each is counted whole, so an overnight shift counts once.
+- All-day occurrences never count, whatever `kinds` says, so rota day markers never count as work. `kinds: []` counts nothing.
 - Durations are elapsed time, so DST nights come out at 9 h and 11 h.
 - Breaks are capped at the shift length, and `worked = total - breaks`.
+
+## Together Time suggestions
+For "Find Next Together Time" (right rail) and "Find Next Slot" / "Suggested Together Time" (Availability). Nothing is ever booked.
+
+### `findNextTogetherWindow(input, after, options?)`
+The next window in time order after `after` (the UI passes "now", then the previous window's `end` for each "Find Next").
+- Result `found` (`window: RankedWindow`, `skippedUnknown`), `unknown` (no window on known days; `unknownFrom`, `unknownFor`: show "Sam's rota isn't published after ..."), or `none` (every searched day is known and full).
+- **Unknown days are never free.** They are passed over, and the result is `unknown`, not `none`.
+- Minimum length: `preferences.minMinutes` or its weekday override (`minMinutesByWeekday`), never below `rules.minWindowMinutes`.
+- A window already open at `after` is shortened to start then (rounded up to the minute) and carries an `in-progress` reason with its original start. `allowInProgress: false` skips it.
+- The search starts the day before `after` (waking hours can run past midnight) and stops at `range.endDate` or after `maxDays`. Pass occurrences covering the searched days plus a day either side.
+
+### `rankTogetherWindows(days, preferences?)`
+Ranks the windows of `calculateAvailability` output, best first.
+- Score (whole points) = length (linear up to `idealMinutes`, default 240; weight 40) + evening (free minutes in `eveningStart`-`eveningEnd`, default 17:00-22:30, full at `eveningFullMinutes` = 120; weight 25) + weekend (`weekendDays`, default SA/SU; weight 25) + optional `soon` (weight 0 by default; falls to zero over `soonDays` from `from`).
+- `reasons` lists each contribution (`length`, `evening`, `weekend`, `soon`; `in-progress` from Find Next). `score` is their sum. `startReason`/`endReason` are the engine's window reasons ("after Sam's shift + 30 min travel").
+- Unknown days are skipped. Windows below the weekday minimum are dropped. Ties: earlier start, longer, earlier end, date.
+- Pass `zone` (the availability zone) so evenings are judged on the right wall clock; it defaults to `DEFAULT_ZONE`.
+
+## ICS export and import
+### `exportCalendarIcs(calendar, events, options?)`
+One VCALENDAR for one calendar. Returns `{ text, eventCount, skipped }`.
+- Live events of that calendar only. Tombstones and moved occurrences of a deleted series are excluded.
+- `UID` is the event ID. A moved occurrence is written as an override: the series UID plus `RECURRENCE-ID`, and its date is left out of `EXDATE`.
+- Timed events: `TZID` local times with one generated `VTIMEZONE` per zone (default), or `timeFormat: 'utc'` for single events. Recurring events always use `TZID`. A single event on the second of two identical wall times (fall back) is written in UTC.
+- `VTIMEZONE`: transitions found from the tz database and compressed into yearly `RRULE` observances (`BYMONTH`, `BYDAY=-1SU` etc.), exact for the years the events cover; checked against the tz database for nine zones in the tests.
+- All-day: `VALUE=DATE`, exclusive `DTEND`, `TRANSP:TRANSPARENT`. Rest and leave on work calendars are transparent too.
+- `RRULE`: `FREQ`, `INTERVAL`, `BYDAY`, `COUNT` or `UNTIL` (UTC end of the local `until` day for timed series; a DATE for all-day series), `WKST=MO` for weekly rules with an interval. `EXDATE` uses the series' start time.
+- Lines are folded at 75 octets without splitting UTF-8 characters, CRLF line endings, RFC 5545 text escaping.
+- Deterministic: `DTSTAMP`/`LAST-MODIFIED` = `updatedAt`, `CREATED` = `createdAt`, `SEQUENCE` = revision - 1. No clock.
+- Extensions (on by default, ignored by other apps): `X-SYNCLIFE-KIND`, `-SHIFT-CODE`, `-BREAK-MINUTES`, `-ZONE` (when DTSTART has no TZID), `-EVENT-ID` (moved occurrences). With them, export then import gives back identical drafts.
+
+### `importIcs(text, { calendarId, ... })`
+Tolerant parser. Returns `EventDraft`s for `calendarId` plus structured `issues` (`severity`, `code`, `line`, `uid`, English `message`). Nothing is saved; the UI previews first.
+- VEVENTs only; VTODO, VALARM, unknown properties and `X-` parameters are ignored. CRLF, LF or CR line endings; folded lines; any letter case.
+- Times: `VALUE=DATE` (all-day; default length one day), UTC, `TZID` and floating. Local times are resolved DST-safely: a time in a gap moves forward and an ambiguous time takes the earlier instant, each with a `dst_adjusted` warning.
+- `TZID`: IANA names, the IANA tail of prefixed names (`/mozilla.org/.../Europe/London`), the VTIMEZONE's `X-LIC-LOCATION`, and a few common Windows names (`timezone_mapped` warning). Anything else is `unknown_timezone` and the event is skipped: zones are never guessed.
+- Zone of the draft: the `TZID` zone; for all-day and single UTC events `X-SYNCLIFE-ZONE` or `options.zone` (default `DEFAULT_ZONE`); a recurring UTC series keeps zone `UTC`, as RFC 5545 expands it.
+- Recurrence: the contract subset (`FREQ`, `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY` without ordinals, `WKST`, and `BYMONTH`/`BYMONTHDAY` only when they repeat DTSTART's). Anything else (`BYDAY=2TU`, `BYSETPOS`, ...) imports the first occurrence with `unsupported_recurrence`. `RDATE` is reported and ignored. `EXDATE` becomes `exceptions`; `RECURRENCE-ID` overrides become moved occurrences and their dates join the exceptions; a cancelled override becomes an exception.
+- Never invented: no `SUMMARY` -> skipped (`missing_title`) unless the caller passes `untitled`; no end on a timed event -> `zero_duration`; cancelled events -> `cancelled`. Over-long text is truncated to the contract limits with a warning. Instruction-like text is just text.
+- Ids: `ids: 'preserve'` (default) keeps a UUID `UID` (and `X-SYNCLIFE-EVENT-ID`) as the id, so re-importing an export keeps identities; other UIDs, or `ids: 'derive'`, give stable ids from calendarId + UID (+ original date). A repeated identity is `duplicate_uid`.
+- Imported drafts carry no `source` (the contract has no ICS source type yet, see engine-003).
+
+## Rota patterns
+### `detectShiftPattern(occurrences, calendarId, options?)`
+Finds a repeating cycle in one partner's shifts. Returns `{ status: 'found', pattern }` or `{ status: 'none', reason: 'no_shifts' | 'not_enough_data' | 'no_repeating_cycle', ... }`.
+- Each local day between the first and last shift/rest/leave entry gets a label: its shifts (code, wall-clock start and end, kind), rest (no shift, or a rest marker) or leave (ignored when comparing).
+- Every period from 1 to 56 days with at least two whole cycles is scored: agreement between days one period apart, corrected for chance (Cohen's kappa), times an evidence factor (2 cycles 0.6, 3 cycles 0.8, 4+ 1.0). A result that is a multiple of a shorter repeating part is reduced to it (two identical weeks -> 7 days).
+- `pattern.days[i]` is the usual entry for cycle day `i` (majority, ties to the most recent) with `observed` and `agreement`. `evidence` has the kappa, cycles, mismatching dates (swaps, overtime) and leave days. `alternatives` lists the next best periods.
+
+### `projectPattern(pattern, range, options?)`
+Proposes shifts for `[startDate, endDate)`; **never creates anything**. Each item is a `PredictedShift` (`prediction: true`, `date`, `cycleDay`, `confidence`, `draft`, `adjusted`).
+- Nothing below `minConfidence` (0.5; `status: 'low_confidence'`). Dates with an existing shift/work/rest/leave entry (`existing`), cycle days never observed, for example always on leave (`unobserved`: unknown, not rest), and cycle days below `minDayAgreement` (0.5; `low_agreement`) are listed in `skipped`.
+- Wall-clock times are resolved in the pattern zone, so a 21:00-07:30 night is 9.5 h or 11.5 h on clock-change nights; a start in a DST gap moves forward with `adjusted: true`.
+- Draft ids are stable for the same pattern, date and shift.
 
 ## How DST is handled
 **Two clocks, never mixed.**
@@ -129,23 +206,27 @@ Produces one entry per local date in `[startDate, endDate)` in `input.zone`.
 - Post-night rest applies to `work` blocks as well as `shift`.
 - A work-calendar owner with no coverage entry is unknown on every day.
 - Results are UTC instants with structured reasons instead of local `Date` values and English strings.
+- Sprint 2: `rest` and `leave` on work calendars never block Together Time, timed or all-day (the contract only says all-day markers never block; a timed "AL 13:00-17:00" also means the partner is free).
 
 ## Known limitations
 - tz data comes from the runtime's ICU.
-- No ordinal weekdays ("first Monday"), BYMONTH, BYSETPOS or RDATE.
+- No ordinal weekdays ("first Monday"), BYMONTH, BYSETPOS or RDATE (also in ICS import: such series import their first occurrence with a warning).
 - `validateEvent` sees one event at a time, so it cannot check that a series lists a moved occurrence's date as an exception.
-- A timed `leave` event on a work calendar blocks Together Time.
-- Truncation of very long expansions is silent (proposal engine-001).
-- Validation messages are English. Key on `code` and `path`.
+- ICS: a recurring series whose first start is the second of two identical wall times (fall back) comes back on the first one, because RFC 5545 TZID times cannot say which. Other apps may show overnight series 1 h longer or shorter on the two clock-change nights (RFC 5545 keeps the exact duration; the engine keeps wall-clock end times). Unknown non-IANA TZIDs are rejected rather than evaluated from their VTIMEZONE.
+- Rota patterns: shifts are compared by code and wall-clock times, so a rota whose shift times drift is not periodic. Leave is ignored, so a cycle day seen only on leave is never predicted.
+- Validation and ICS issue messages are English. Key on `code` and `path`.
 
-Contract proposals: [engine-001](../../docs/contract-proposals/engine-001-expansion-limits.md), [engine-002](../../docs/contract-proposals/engine-002-semantics-and-options.md).
+Contract proposals: [engine-001](../../docs/contract-proposals/engine-001-expansion-limits.md), [engine-002](../../docs/contract-proposals/engine-002-semantics-and-options.md) (both adopted in v0.2.0), [engine-003](../../docs/contract-proposals/engine-003-sprint2-apis.md).
 
 ## Tests
 ```sh
-node --import tsx --test "packages/calendar-engine/tests/**/*.test.ts"   # from the repository root
+node_modules/.bin/tsc --noEmit -p tsconfig.json                          # from the repository root
+node --import tsx --test "packages/calendar-engine/tests/**/*.test.ts"
+node --import tsx --test "packages/contracts/tests/*.test.ts"
 ```
 The suite covers:
-- shared fixtures (`DST_CASES`, `RECURRENCE_CASES`, `COVERAGE`, overnight and DST shifts, `AUTHZ_MATRIX`);
+- shared fixtures (`DST_CASES`, `RECURRENCE_CASES`, `COVERAGE`, `MARKER_EVENTS`, overnight and DST shifts, `AUTHZ_MATRIX`);
 - other zones;
-- property-style checks with fixed seeds against brute-force references;
-- a performance sanity test.
+- property-style checks with fixed seeds against brute-force references (resolution, expansion, availability, clash filters, Find Next stepping, seven-zone ICS round trips, rota recovery with and without noise);
+- VTIMEZONE output against the tz database for nine zones, 2025-2028;
+- performance sanity tests (timings printed as diagnostics).
