@@ -160,7 +160,8 @@ export interface PdfJsLike {
 interface PdfJsDocument {
   numPages: number;
   getPage(n: number): Promise<PdfJsPage>;
-  destroy(): Promise<void>;
+  /** pdf.js's own canvas factory (Node: @napi-rs/canvas; browsers: DOM canvas). */
+  canvasFactory?: { create(w: number, h: number): { canvas: unknown; context: unknown } };
 }
 interface PdfJsPage {
   getViewport(o: { scale: number }): { width: number; height: number; convertToViewportPoint(x: number, y: number): number[] };
@@ -201,7 +202,6 @@ export function createPdfJsSource(pdfjs: PdfJsLike, options: PdfJsSourceOptions 
           pages.push({ width: vp.width, height: vp.height, items });
           page.cleanup();
         }
-        await doc.destroy();
         return ok(pages);
       } catch {
         return err('invalid', 'The PDF could not be read.');
@@ -220,6 +220,7 @@ export function createPdfJsSource(pdfjs: PdfJsLike, options: PdfJsSourceOptions 
         if (w * h > 40_000_000) return err('invalid', 'The PDF page is too large.');
         const made =
           options.createCanvas?.(w, h) ??
+          (doc.canvasFactory ? (doc.canvasFactory.create(w, h) as ReturnType<NonNullable<PdfJsSourceOptions['createCanvas']>>) : null) ??
           (() => {
             const Off = (globalThis as { OffscreenCanvas?: new (w: number, h: number) => { getContext(t: '2d'): unknown } }).OffscreenCanvas;
             if (!Off) return null;
@@ -230,7 +231,6 @@ export function createPdfJsSource(pdfjs: PdfJsLike, options: PdfJsSourceOptions 
         await page.render({ canvasContext: made.context, canvas: made.canvas, viewport: vp, background: 'white' }).promise;
         const data = made.context.getImageData(0, 0, w, h).data;
         page.cleanup();
-        await doc.destroy();
         return ok({ width: w, height: h, data: new Uint8ClampedArray(data) });
       } catch {
         return err('invalid', 'The PDF could not be read.');

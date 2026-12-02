@@ -103,20 +103,29 @@ export function parseLegendText(text: string): Omit<LegendEntry, 'evidence' | 'c
 
 const CODE_LABEL_ROW = /^[A-Z][A-Z0-9]{0,3}(\/[A-Z0-9]{1,3})?$/;
 
+/** Running text (a footer, a caption) rather than a table row: most gaps between words are word spaces. */
+function isProse(line: Line, lineHeight: number): boolean {
+  if (line.words.length < 2) return true;
+  let small = 0;
+  for (let i = 1; i < line.words.length; i++) if (line.words[i]!.bbox.x0 - line.words[i - 1]!.bbox.x1 <= 1.5 * lineHeight) small++;
+  return small >= 0.7 * (line.words.length - 1);
+}
+
 /**
- * Legend entries in a laid-out document. Candidate lines: everything that is not a
- * header or a staff row, plus rows of a key table (a short code as the row label).
- * Lines of the user's own row are never used.
+ * Legend entries in a laid-out document. Candidate lines: running text that is not a
+ * date header (titles, captions, footers, notes) and rows of a key table (a short code
+ * as the row label). Staff rows (a name followed by spaced-out cells) and the user's
+ * own row are never read.
  */
 export function findLegend(layout: Layout, userLines: Set<Line>): LegendEntry[] {
   const header = new Set(layout.blocks.flatMap((b) => b.headerLines));
-  const rowLines = new Map<Line, string>();
-  for (const b of layout.blocks) for (const r of b.rows) for (const l of r.lines) rowLines.set(l, r.label);
+  const rowLabel = new Map<Line, string>();
+  for (const b of layout.blocks) for (const r of b.rows) for (const l of r.lines) rowLabel.set(l, r.label);
   const entries: LegendEntry[] = [];
   for (const line of layout.lines) {
     if (header.has(line) || userLines.has(line)) continue;
-    const label = rowLines.get(line);
-    if (label !== undefined && !CODE_LABEL_ROW.test(label.trim())) continue; // a staff row: never read
+    const label = rowLabel.get(line);
+    if (label !== undefined && !isProse(line, layout.lineHeight) && !CODE_LABEL_ROW.test(label.trim())) continue; // a staff row: never read
     const text = lineText(line);
     for (const e of parseLegendText(text)) {
       if (entries.length >= 60) break;

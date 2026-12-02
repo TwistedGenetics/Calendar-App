@@ -9,16 +9,19 @@ import { parseTesseractTsv, TesseractCliOcrEngine } from '../src/node/index';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = join(here, '..', 'src');
-const browserFiles = readdirSync(src).filter((f) => f.endsWith('.ts')).map((f) => join(src, f));
+// Every browser-safe source file, including src/image and src/engines; src/node is Node-only.
+const browserFiles = readdirSync(src, { recursive: true, encoding: 'utf8' })
+  .filter((f) => f.endsWith('.ts') && !f.startsWith('node'))
+  .map((f) => join(src, f));
 
 test('browser-safe source imports no Node built-ins, does no I/O or network, and never logs', () => {
-  assert.ok(browserFiles.length >= 15);
+  assert.ok(browserFiles.length >= 30);
   for (const file of browserFiles) {
     const code = readFileSync(file, 'utf8');
     const name = file.slice(src.length + 1);
     assert.ok(!/from\s+['"](node:|fs|path|os|child_process|crypto|http|https|net)['"]/.test(code), `${name} imports a Node module`);
     assert.ok(!/\brequire\s*\(/.test(code), `${name} uses require`);
-    assert.ok(!/from\s+['"]\.\/node/.test(code), `${name} imports the Node-only engine`);
+    assert.ok(!/from\s+['"](\.\.?\/)+node/.test(code), `${name} imports the Node-only engine`);
     assert.ok(!/\bconsole\./.test(code), `${name} logs (rota content must never be logged)`);
     assert.ok(!/\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\s*\(/.test(code), `${name} makes network calls`);
     assert.ok(!/\b(eval|Function)\s*\(/.test(code), `${name} evaluates code`);

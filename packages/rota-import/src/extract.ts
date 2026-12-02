@@ -13,7 +13,7 @@ import { isPdf, validateImage, validateOcrDocument, type OcrEngine, type OcrImag
 import { pdfAttempts, type PdfSource } from './pdf';
 import { findPersonRow } from './person';
 import { prefersMonthFirst, validateTemplate } from './template';
-import { evidenceText, looksSuspicious } from './text';
+import { evidenceText, looksSuspicious, normaliseKey } from './text';
 import { evidenceBox, lineText, toWords, type Line } from './words';
 
 export interface ExtractOptions {
@@ -340,8 +340,16 @@ function buildBatch(doc: OcrDocument, fingerprint: string, template: RotaTemplat
       message: `${suspiciousElsewhere} other line${suspiciousElsewhere > 1 ? 's' : ''} of the document contain${suspiciousElsewhere > 1 ? '' : 's'} text that looks like an instruction. It was ignored.`,
     });
   }
+  const legend = findLegend(layout, userLines);
   if (unknownCodes.size) {
     addWarning(warnings, { code: 'unknown_code', message: `Not in your template: ${[...unknownCodes].map((c) => `"${c}"`).join(', ')}. Choose a code for those days or add it to your template.` });
+    // The rota's own key may explain them: say so (the user decides; nothing is filled in).
+    for (const c of unknownCodes) {
+      const e = legend.find((x) => x.code && normaliseKey(x.code) === normaliseKey(c));
+      if (!e) continue;
+      const desc = [e.label, e.start && e.end ? `${e.start}–${e.end}` : null].filter(Boolean).join(' ');
+      addWarning(warnings, { code: 'unknown_code', message: `The rota's key lists "${c}"${desc ? ` as ${evidenceText(desc, 60)}` : ''}. Add it to your template to read those days.` });
+    }
   }
   if (unknownUnquoted) addWarning(warnings, { code: 'unknown_code', message: `${unknownUnquoted} entr${unknownUnquoted > 1 ? 'ies' : 'y'} in your row could not be matched to your template.` });
   if (lowConfidence) addWarning(warnings, { code: 'low_confidence', message: `${lowConfidence} value${lowConfidence > 1 ? 's were' : ' was'} hard to read. They are highlighted; check them against the source.` });
@@ -376,5 +384,5 @@ function buildBatch(doc: OcrDocument, fingerprint: string, template: RotaTemplat
   };
   const parsed = parseDraftBatch(batch);
   if (!parsed.ok) return parsed;
-  return ok({ batch: parsed.value, legend: findLegend(layout, userLines) });
+  return ok({ batch: parsed.value, legend });
 }

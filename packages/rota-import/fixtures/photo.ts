@@ -38,7 +38,7 @@ export const PHOTO_PRESETS: Record<'flat' | 'mild' | 'moderate' | 'hard', PhotoS
 };
 
 /** HTML page with the photographed sheet inside #frame (screenshot that element). */
-export function renderPhotoHtml(spec: TableSpec, style: HtmlStyle, photo: PhotoStyle): string {
+export function renderPhotoHtml(spec: TableSpec, style: HtmlStyle, photo: PhotoStyle, extraCss = ''): string {
   const { css, html } = renderSheet(spec, style);
   const p = photo;
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
@@ -52,6 +52,7 @@ ${css}
 #grad{background:linear-gradient(110deg,rgba(255,255,240,${p.gradient * 0.5}) 0%,rgba(0,0,0,0) 45%,rgba(0,0,0,${p.gradient}) 100%)}
 #shadow{background:linear-gradient(100deg,rgba(0,0,0,0) 52%,rgba(0,0,0,${p.shadow}) 60%,rgba(0,0,0,${p.shadow}) 74%,rgba(0,0,0,0) 82%)}
 canvas.ov{opacity:${p.noise}}
+${extraCss}
 </style></head><body><div id="frame"><div id="stage"><div id="paper">${html}</div></div>
 <div class="ov" id="vig"></div><div class="ov" id="grad"></div><div class="ov" id="shadow"></div><canvas class="ov" id="noise"></canvas></div>
 <script>

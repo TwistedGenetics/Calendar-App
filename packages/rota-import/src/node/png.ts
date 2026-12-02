@@ -104,13 +104,14 @@ export function decodePng(bytes: Uint8Array): Result<RgbaImage> {
   }
 }
 
-/** PNG via decodePng; JPEG and WebP via sharp when it can be loaded (`modulePath`, then 'sharp'). */
+/** PNG via decodePng; JPEG and WebP via sharp when it can be loaded (`sharpPath`, SYNCLIFE_SHARP_PATH, 'sharp', SYNCLIFE_NPM_TOOLS). */
 export function createNodeImageDecoder(options: { sharpPath?: string } = {}): ImageDecoder {
   let sharp: ((input: Uint8Array, o?: unknown) => { rotate(): { ensureAlpha(): { raw(): { toBuffer(o: { resolveWithObject: true }): Promise<{ data: Buffer; info: { width: number; height: number; channels: number } }> } } } }) | null | undefined;
   const loadSharp = () => {
     if (sharp !== undefined) return sharp;
     const require = createRequire(import.meta.url);
-    for (const id of [options.sharpPath, process.env.SYNCLIFE_SHARP_PATH, 'sharp'].filter((x): x is string => !!x)) {
+    const tools = process.env.SYNCLIFE_NPM_TOOLS ?? '/opt/npm-tools/node_modules';
+    for (const id of [options.sharpPath, process.env.SYNCLIFE_SHARP_PATH, 'sharp', `${tools}/sharp`].filter((x): x is string => !!x)) {
       try {
         sharp = require(id);
         return sharp;
