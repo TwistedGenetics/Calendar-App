@@ -1,5 +1,5 @@
 // detectClashes: pairwise overlaps between occurrences with a sweep line.
-import type { Clash, Occurrence } from '@synclife/contracts';
+import type { Clash, ClashOptions, Occurrence } from '@synclife/contracts';
 import { MS_MINUTE } from './civil';
 
 interface Item {
@@ -13,10 +13,17 @@ interface Item {
  * calendars. `a` never starts after `b`; output is ordered by `b`'s start then
  * `a`'s start. Touching intervals (end == start) do not clash. Zero-length or
  * unparsable occurrences and exact duplicates (same eventId and start) are
- * ignored. `ignoreAllDay` (default false) drops all-day occurrences first.
+ * ignored. Options (all default false; they combine with AND):
+ * - `ignoreAllDay` drops all-day occurrences first (clash warnings pass true);
+ * - `sameCalendarOnly` keeps only pairs on the same calendar;
+ * - `acrossCalendarsOnly` keeps only pairs on different calendars (for example
+ *   "your shift clashes with the family dinner"). Setting both returns [].
  * O(n log n + n*k + pairs), where k is the number of simultaneously open items.
  */
-export function detectClashes(occurrences: Occurrence[], options: { ignoreAllDay?: boolean } = {}): Clash[] {
+export function detectClashes(occurrences: Occurrence[], options: ClashOptions = {}): Clash[] {
+  const same = options?.sameCalendarOnly === true;
+  const across = options?.acrossCalendarsOnly === true;
+  if (same && across) return [];
   const items: Item[] = [];
   for (const o of occurrences) {
     if (options?.ignoreAllDay && o.allDay) continue;
@@ -32,6 +39,8 @@ export function detectClashes(occurrences: Occurrence[], options: { ignoreAllDay
     active = active.filter((a) => a.e > cur.s);
     for (const a of active) {
       if (a.s === cur.s && a.o.eventId === cur.o.eventId) continue;
+      if (same && a.o.calendarId !== cur.o.calendarId) continue;
+      if (across && a.o.calendarId === cur.o.calendarId) continue;
       clashes.push({ a: a.o, b: cur.o, overlapMinutes: (Math.min(a.e, cur.e) - cur.s) / MS_MINUTE });
     }
     active.push(cur);

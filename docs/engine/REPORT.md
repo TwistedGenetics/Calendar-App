@@ -48,3 +48,23 @@ Coverage includes every shared DST and recurrence fixture, the 10.5 h / 9 h / 11
 
 ## Integration notes
 Expand occurrences at least one day beyond each end of an availability range, and pass tombstones to `expandEvents` so deleted series hide their moved occurrences.
+
+---
+
+# Sprint 2 (2 Dec 2026)
+
+Written by the lead from the agent's hand-back; "lead re-run" figures were reproduced independently.
+
+Branch `feature/calendar-engine` from `9ea9369`. Commits: `18bade0` CalendarEngineV2 · `49b61ba` Together Time intelligence · `c7ffb34` ICS export/import · `5f37176` rota pattern detection · `746bb48` performance (whole-year Find Next 300 ms -> 26 ms) · `e52bba1` README API, proposal engine-003.
+
+**Tests (lead re-run):** typecheck 0 errors; `node --import tsx --test "packages/calendar-engine/tests/**/*.test.ts" "packages/contracts/tests/*.test.ts"` **123 passed, 0 failed** (engine 109 = 60 sprint 1 + 49 new; contracts 14).
+
+**New API** (`engine` typed `CalendarEngineV2`): `expandEventsDetailed`; `findNextTogetherWindow(input, after, { preferences?, maxDays?, allowInProgress? })` -> `found` | `unknown` | `none`; `rankTogetherWindows(days, preferences?)`; `exportCalendarIcs(calendar, events)`; `importIcs(text, { calendarId, zone? })`; `detectShiftPattern(occurrences, calendarId)` and `projectPattern(pattern, range)` returning predictions (`prediction: true`, confidence), never events.
+
+**Decisions:** rest/leave on a work calendar never block Together Time and all-day entries never count as work (a timed "AL 13:00-17:00" now counts as free: changes sprint-1 behaviour); unknown days are never free, and Find Next returns `unknown` rather than `none` when only unknown days remain; ICS UIDs are event IDs, with `X-SYNCLIFE-*` properties for exact round trips; import never guesses (missing title, unknown zone or missing end skips the event with an issue); pattern scoring is chance-corrected and weighted by cycles seen.
+
+**Bugs fixed:** `validateEvent` rejected kind `rest`; a cycle day only seen on leave was treated as rest (now `unobserved`, never predicted).
+
+**Limitations:** an ICS series starting at the second 01:30 of the autumn change returns on the first; other apps may show overnight series on clock-change nights an hour different; ordinal rules, BYSETPOS and RDATE import only the first occurrence (with a warning); imported drafts carry no `source` (no ICS source type in the contract yet).
+
+**Proposal engine-003:** `CalendarEngineV3`; `EventSource.type: 'ics-import'`; document rest/leave never block; record `X-SYNCLIFE-*` names; later make `DayAvailability.wake` required; predictions never become events without user confirmation.

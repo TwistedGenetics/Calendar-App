@@ -2,11 +2,12 @@
 // Complements the contract's zod schemas (shape, unknown fields) with checks that
 // need calendar context or date maths. Presentation-level authorisation only: the
 // server and database policies remain the security boundary.
-import type { Calendar, CalendarEvent, EventDraft, UserId, ValidationIssue, ValidationResult } from '@synclife/contracts';
+import type { Calendar, CalendarEvent, EventDraft, EventKind, UserId, ValidationIssue, ValidationResult } from '@synclife/contracts';
 import { MS_DAY, WEEKDAY_CODES, dayOfWall, parseInstant, parseLocalDate, weekdayOf } from './civil';
+import { ALL_KINDS } from './kinds';
 import { isKnownZone, toWall } from './tz';
 
-/** Field limits; they mirror packages/contracts/src/schemas.ts (v0.1). */
+/** Field limits; they mirror packages/contracts/src/schemas.ts (v0.2). */
 export const LIMITS = {
   title: 200,
   location: 300,
@@ -17,7 +18,6 @@ export const LIMITS = {
   count: 5000,
 } as const;
 
-const KINDS = new Set(['shift', 'work', 'meeting', 'appointment', 'social', 'household', 'holiday', 'birthday', 'leave', 'reminder', 'other']);
 const FREQS = new Set(['daily', 'weekly', 'monthly', 'yearly']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -74,7 +74,7 @@ export function validateEvent(event: CalendarEvent | EventDraft, ctx: { calendar
     if (typeof e.shiftCode !== 'string' || e.shiftCode.length === 0) add('shiftCode', 'invalid_value', 'Shift code must be non-empty text');
     else if (e.shiftCode.length > LIMITS.shiftCode) add('shiftCode', 'too_long', `Shift code must be at most ${LIMITS.shiftCode} characters`);
   }
-  if (typeof e.kind !== 'string' || !KINDS.has(e.kind)) add('kind', 'invalid_value', 'Unknown event kind');
+  if (typeof e.kind !== 'string' || !ALL_KINDS.has(e.kind as EventKind)) add('kind', 'invalid_value', 'Unknown event kind');
   const breakOk = e.breakMinutes === undefined || (Number.isInteger(e.breakMinutes) && e.breakMinutes >= 0 && e.breakMinutes <= LIMITS.breakMinutes);
   if (!breakOk) add('breakMinutes', 'invalid_value', `Break must be a whole number of minutes from 0 to ${LIMITS.breakMinutes}`);
 

@@ -3,7 +3,7 @@
 // instants, IANA zones and structured reasons.
 import type { AvailabilityInput, BusyBlock, Calendar, DayAvailability, FreeWindow, UserId, WindowReason } from '@synclife/contracts';
 import { MS_MINUTE, dayOfWall, formatInstant, formatLocalDate, parseLocalDate, parseLocalTime, wallAtDay } from './civil';
-import { WORK_KINDS } from './kinds';
+import { ABSENCE_KINDS, WORK_KINDS } from './kinds';
 import { isKnownZone, toWall, wallToInstantCompatible } from './tz';
 
 /** Longest range accepted in one call (about ten years). */
@@ -24,8 +24,10 @@ interface Block {
  * 1. Waking hours [wakeStart, wakeEnd) are resolved in `zone` (a gap time moves
  *    forward, an ambiguous time takes the earlier instant). wakeEnd <= wakeStart
  *    means wakeEnd is on the next day.
- * 2. Every timed occurrence on a calendar in `calendars` is busy (all-day
- *    occurrences never block; occurrences on unknown calendars are ignored).
+ * 2. Every timed occurrence on a calendar in `calendars` is busy, except:
+ *    all-day occurrences (including rota day markers) never block; `rest` and
+ *    `leave` occurrences on work calendars never block, timed or not (they mark
+ *    absence from work); occurrences on unknown calendars are ignored.
  *    `shift`/`work` occurrences on work calendars get `travelMinutes` before and
  *    after unless their location matches `travelExemptPattern` (case-insensitive;
  *    an invalid pattern exempts nothing), and `restAfterNightMinutes` after when
@@ -36,6 +38,8 @@ interface Block {
  * 4. A day after a partner's `knownUntil`, or any day for a work-calendar owner
  *    with no coverage entry (or an unparsable one), is `unknown` for that partner:
  *    no windows, never free. Busy blocks are still listed.
+ * 5. `wake` gives the waking window of every day (unknown days included) as
+ *    instants, so the UI can draw it on DST days without resolving times again.
  * Durations are elapsed minutes, so DST days are handled correctly.
  * Throws RangeError for an unknown zone, malformed dates/times, negative
  * minutes or a range longer than MAX_AVAILABILITY_DAYS.
@@ -68,9 +72,10 @@ export function calculateAvailability(input: AvailabilityInput): DayAvailability
     const dayBlocks = blocks.filter((b) => b.start < wakeEnd && b.end > wakeStart);
     const busy = dayBlocks.map((b) => ({ ...b.busy }));
     const date = formatLocalDate(d);
+    const wake = { start: formatInstant(wakeStart), end: formatInstant(wakeEnd) };
 
     if (unknownFor.length > 0) {
-      days.push({ date, status: 'unknown', unknownFor, windows: [], busy, totalFreeMinutes: 0 });
+      days.push({ date, wake, status: 'unknown', unknownFor, windows: [], busy, totalFreeMinutes: 0 });
       continue;
     }
 
@@ -95,7 +100,7 @@ export function calculateAvailability(input: AvailabilityInput): DayAvailability
 
     const totalFreeMinutes = windows.reduce((sum, w) => sum + w.minutes, 0);
     const status = totalFreeMinutes >= GOOD_DAY_MINUTES ? 'good' : totalFreeMinutes > 0 ? 'limited' : 'none';
-    days.push({ date, status, unknownFor, windows, busy, totalFreeMinutes });
+    days.push({ date, wake, status, unknownFor, windows, busy, totalFreeMinutes });
   }
   return days;
 }
@@ -135,6 +140,7 @@ function busyBlocks(input: AvailabilityInput): Block[] {
     if (o.allDay) continue;
     const cal = byId.get(o.calendarId);
     if (!cal) continue;
+    if (cal.kind === 'work' && ABSENCE_KINDS.has(o.kind)) continue;
     const s = Date.parse(o.start);
     const e = Date.parse(o.end);
     if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) continue;
