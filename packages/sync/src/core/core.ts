@@ -376,7 +376,7 @@ export function createSyncCore(options: SyncCoreOptions): SyncCore {
       // Another household: never disclose anything about it.
       return existing.householdId === actor.household.id
         ? conflict('An event with this ID already exists', existing, 'id_in_use')
-        : invalid('Event ID is already in use', [{ path: 'id', message: 'In use' }]);
+        : invalid('Event ID is already in use', [{ path: 'id', message: 'In use' }], 'id_in_use');
     }
     const series = checkSeries(draft.recurrenceOf, draft.calendarId, draft.id);
     if (!series.ok) return series;
