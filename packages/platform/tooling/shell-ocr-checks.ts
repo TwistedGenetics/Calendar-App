@@ -66,8 +66,8 @@ export interface SyntheticRota {
  * Renders the UI's own synthetic sample rota (first household member, "Jamie") as a
  * PNG, word by word at its layout position, in a separate page without any policy.
  */
-export async function renderSyntheticRota(browser: Browser, scale = 3): Promise<SyntheticRota> {
-  const sample = sampleRota(SYNTHETIC_NOW, 'first', 'Jamie');
+export async function renderSyntheticRota(browser: Browser, scale = 3, who: { member: 'first' | 'second'; name: string } = { member: 'first', name: 'Jamie' }): Promise<SyntheticRota & { cells: string[][]; dates: string[]; title: string; personLabel: string }> {
+  const sample = sampleRota(SYNTHETIC_NOW, who.member, who.name);
   const doc = sample.document;
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   const spans = doc.words
@@ -77,7 +77,15 @@ export async function renderSyntheticRota(browser: Browser, scale = 3): Promise<
   try {
     await page.setContent(`<!doctype html><html><body style="margin:0;background:#fff;color:#111;font-family:'DejaVu Sans Mono','Liberation Mono',monospace">${spans}</body></html>`);
     const png = await page.screenshot({ type: 'png' });
-    return { png, words: doc.words.map((w) => w.text), shifts: sample.cells.length };
+    return {
+      png,
+      words: doc.words.map((w) => w.text),
+      shifts: sample.cells.length,
+      cells: sample.cells.map((c) => c.lines),
+      dates: sample.dates,
+      title: sample.title,
+      personLabel: sample.personLabel,
+    };
   } finally {
     await page.close();
   }

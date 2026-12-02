@@ -1,0 +1,144 @@
+{
+  "generatedBy": "apps/mobile/scripts/make-printouts.ts",
+  "clock": "2026-12-01T10:30:00Z",
+  "synthetic": true,
+  "printouts": [
+    {
+      "id": "rota-a-jamie-week",
+      "viewAs": "Jamie",
+      "note": "Personal week table (5 days). Sign in as nobody: the demo household, viewing as Jamie (default).",
+      "title": "Work Rota – w/c 7 Dec 2026",
+      "row": "Jamie",
+      "days": [
+        {
+          "date": "2026-12-07",
+          "printed": [
+            "D",
+            "08:00-16:00"
+          ]
+        },
+        {
+          "date": "2026-12-08",
+          "printed": [
+            "N",
+            "22:00-06:00"
+          ]
+        },
+        {
+          "date": "2026-12-09",
+          "printed": [
+            "N",
+            "22:00-06:00"
+          ]
+        },
+        {
+          "date": "2026-12-10",
+          "printed": [
+            "OFF"
+          ]
+        },
+        {
+          "date": "2026-12-11",
+          "printed": [
+            "D",
+            "08:00-16:00"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rota-b-sam-fortnight",
+      "viewAs": "Sam",
+      "note": "Ward grid, two weeks, nine synthetic colleagues; Sam’s row is \"SAM R.\". Settings > Viewing as > Sam first.",
+      "title": "Ward 7 staff rota",
+      "row": "SAM R.",
+      "days": [
+        {
+          "date": "2026-12-28",
+          "printed": [
+            "OFF"
+          ]
+        },
+        {
+          "date": "2026-12-29",
+          "printed": [
+            "L"
+          ]
+        },
+        {
+          "date": "2026-12-30",
+          "printed": [
+            "OFF"
+          ]
+        },
+        {
+          "date": "2026-12-31",
+          "printed": [
+            "OFF"
+          ]
+        },
+        {
+          "date": "2027-01-01",
+          "printed": [
+            "D"
+          ]
+        },
+        {
+          "date": "2027-01-02",
+          "printed": [
+            "OFF"
+          ]
+        },
+        {
+          "date": "2027-01-03",
+          "printed": [
+            "N"
+          ]
+        },
+        {
+          "date": "2027-01-04",
+          "printed": [
+            "D"
+          ]
+        },
+        {
+          "date": "2027-01-05",
+          "printed": [
+            "D*",
+            "08:00-?"
+          ]
+        },
+        {
+          "date": "2027-01-06",
+          "printed": [
+            "L"
+          ]
+        },
+        {
+          "date": "2027-01-07",
+          "printed": [
+            "AL"
+          ]
+        },
+        {
+          "date": "2027-01-08",
+          "printed": [
+            "N"
+          ]
+        },
+        {
+          "date": "2027-01-09",
+          "printed": [
+            "OFF"
+          ]
+        },
+        {
+          "date": "2027-01-10",
+          "printed": [
+            "N"
+          ]
+        }
+      ]
+    }
+  ]
+}
