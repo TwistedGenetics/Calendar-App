@@ -20,7 +20,9 @@ const AUTH_TEXT = {
  */
 export function SyncStatus({ placement }: { placement: 'sidebar' | 'mobile' }) {
   const { state, dispatch, commands } = useStore();
-  const { status, pendingOperations: pending, conflicts } = state.sync;
+  const { status, conflicts } = state.sync;
+  // An import undo waiting for a connection counts as a change waiting to sync (ISS-031).
+  const pending = state.sync.pendingOperations + state.imports.filter((b) => b.undoPending && !b.undone).length;
   const rejected = state.sync.rejected ?? [];
   const authProblem = state.sync.authProblem;
   const [slowSync, setSlowSync] = useState(false);

@@ -35,6 +35,7 @@ import { createRotaReader, type RotaReader } from '../services/rotaReader';
 import type { CalendarId, UserId } from '../domain/types';
 import { deviceZone, toInstant } from '../domain/zoned';
 import { describeError, type ErrorContext } from '../model/errors';
+import { undoConflicts, undoConflictText, undoDifferences, undoDifferenceText, undoWaitingText } from '../model/importUndo';
 import { copyAsDraft, draftFromEditor, patchFromEditor, type EditorValues } from '../model/mapping';
 import { engine } from '../services/engine';
 import { accountStatus, connectionProblemText, parseServerUrl, type AppConnection, type ConnectionConfig } from '../services/connection';
@@ -293,6 +294,7 @@ export function createController(deps: ControllerDeps): Controller {
       repo.onSyncState((sync) => {
         dispatch({ type: 'syncState', sync });
         dispatch({ type: 'connectionProblem', problem: syncProblem(sync.status) });
+        if (sync.status !== 'offline') void retryPendingUndos();
       }),
     );
     const window = { start: toInstant(now().getTime() - 3 * YEAR_MS), end: toInstant(now().getTime() + 3 * YEAR_MS) };
@@ -494,6 +496,14 @@ export function createController(deps: ControllerDeps): Controller {
         inverse: { ...receipt.inverse, operations: [...undoMarkers, ...receipt.inverse.operations] },
       };
     }
+    // What each touched event was before the import, so undo can be checked, not assumed (ISS-031).
+    const before: Record<string, CalendarEvent | null> = {};
+    for (const op of receipt.applied.operations) {
+      const id = op.op === 'create' ? op.draft.id : op.id;
+      if (id in before) continue;
+      if (op.op === 'create') before[id] = null;
+      else if (s.records[id]) before[id] = structuredClone(s.records[id]);
+    }
     const batch: ImportBatch = {
       id: proposal.batchId,
       calendarId: request.calendarId,
@@ -503,22 +513,93 @@ export function createController(deps: ControllerDeps): Controller {
       at: now(),
       undone: false,
       previousCoverage: s.coverage,
+      before,
     };
     if (result) dispatch({ type: 'writeResult', events: result.events });
     dispatch({ type: 'importApplied', batch, coverageUntil: request.coverageUntil });
     return ok(batch);
   }
 
+  /** Undo of an import in progress (one at a time per import). */
+  const undoing = new Set<string>();
+
+  /**
+   * Re-reads the calendar (tombstones included) so the store and the checks below see what is
+   * really there now. The checks use the listing itself: in React, getState() only reflects a
+   * dispatch after the next render.
+   */
+  async function freshRecords(repo: UiRepository): Promise<Record<string, CalendarEvent>> {
+    const window = { start: toInstant(now().getTime() - 3 * YEAR_MS), end: toInstant(now().getTime() + 3 * YEAR_MS) };
+    const listed = await repo.listEvents({ window, includeDeleted: true });
+    const records = { ...getState().records };
+    if (listed.ok) {
+      dispatch({ type: 'changes', events: listed.value, calendars: [] });
+      for (const e of listed.value) records[e.id] = e;
+    }
+    return records;
+  }
+
+  /** Undone: the toast says "back as it was" only when every touched event really is (ISS-031). */
+  function finishUndo(batch: ImportBatch, records: Record<string, CalendarEvent>): void {
+    const differences = undoDifferences(batch.before, records);
+    dispatch({
+      type: 'importUndone',
+      id: batch.id,
+      exact: differences.length === 0,
+      message: differences.length === 0 ? 'Import undone. Your calendar is back as it was.' : undoDifferenceText(differences, getState().household),
+    });
+  }
+
   async function undoImport(id: string): Promise<void> {
     const repo = requireRepo();
     const batch = getState().imports.find((b) => b.id === id);
-    if (!repo || !batch || batch.undone) return;
-    const r = await rota.undo(batch.receipt, repo, { operationId: newId() });
-    if (!r.ok) return toastError(r.error, 'undo');
-    const window = { start: toInstant(now().getTime() - 3 * YEAR_MS), end: toInstant(now().getTime() + 3 * YEAR_MS) };
-    const listed = await repo.listEvents({ window, includeDeleted: true });
-    if (listed.ok) dispatch({ type: 'changes', events: listed.value, calendars: [] });
-    dispatch({ type: 'importUndone', id });
+    if (!repo || !batch || batch.undone || undoing.has(id)) return;
+    undoing.add(id);
+    try {
+      // One operation ID per undo, kept while it waits: a retry after a lost response can't apply it twice.
+      const operationId = batch.undoOperationId ?? newId();
+      dispatch({ type: 'dismissToast' });
+      const r = await rota.undo(batch.receipt, repo, { operationId });
+      if (r.ok) return finishUndo(batch, await freshRecords(repo));
+      if (r.error.code === 'offline') {
+        // Contract v0.2 rule 2: batches need a connection. The undo waits as pending (shown with the
+        // waiting changes) and runs when this device is back online; nothing is applied half-way.
+        dispatch({ type: 'importUndoPending', id, operationId });
+        dispatch({ type: 'toast', message: undoWaitingText(conn.diagnose?.(r.error) === 'unreachable' ? conn.label : null) });
+        return;
+      }
+      if (r.error.code === 'conflict') {
+        const records = await freshRecords(repo);
+        // A retry of an undo whose first response was lost finds the calendar already undone.
+        if (undoDifferences(batch.before, records).length === 0) return finishUndo(batch, records);
+        dispatch({ type: 'importUndoCleared', id });
+        const conflicts = undoConflicts(batch.receipt, records, r.error);
+        dispatch({ type: 'toast', message: undoConflictText(conflicts, batch, records, getState().household), tone: 'error' });
+        return;
+      }
+      dispatch({ type: 'importUndoCleared', id });
+      toastError(r.error, 'undo');
+    } finally {
+      undoing.delete(id);
+    }
+  }
+
+  let undoRetry: Promise<void> | null = null;
+  /** Runs undos that waited for a connection, after this device's queued changes have replayed. */
+  function retryPendingUndos(): Promise<void> {
+    const waiting = () => getState().imports.filter((b) => b.undoPending && !b.undone);
+    if (!waiting().length) return Promise.resolve();
+    return (undoRetry ??= (async () => {
+      try {
+        const repo = requireRepo();
+        if (!repo) return;
+        await repo.whenIdle();
+        if (repo.getSyncState().status === 'offline') return;
+        for (const b of waiting()) await undoImport(b.id);
+      } finally {
+        undoRetry = null;
+      }
+    })());
   }
 
   async function renameCalendar(id: CalendarId, name: string): Promise<boolean> {
@@ -581,6 +662,7 @@ export function createController(deps: ControllerDeps): Controller {
     await conn.demo.setOnline(online);
     await repo.whenIdle();
     dispatch({ type: 'syncState', sync: repo.getSyncState() });
+    if (online) await retryPendingUndos();
     if (online) {
       const first = repo.getSyncState().conflicts[0];
       if (first) openConflict(first);

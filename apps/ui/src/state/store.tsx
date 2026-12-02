@@ -66,6 +66,14 @@ export interface ImportBatch {
   at: Date;
   undone: boolean;
   previousCoverage: Coverage;
+  /**
+   * Every event the import touched, as it was just before (null: the import created it).
+   * Undo is checked against this before saying the calendar is "back as it was" (ISS-031).
+   */
+  before: Record<string, CalendarEvent | null>;
+  /** Undo was asked for while offline: it waits, with this operation ID, and runs on reconnect. */
+  undoPending?: boolean;
+  undoOperationId?: string;
 }
 
 export type UndoAction = { kind: 'restore'; events: CalendarEvent[] } | { kind: 'undoImport'; id: string };
@@ -170,7 +178,11 @@ export type Action =
   | { type: 'writeResult'; events: CalendarEvent[] }
   | { type: 'syncState'; sync: SyncState }
   | { type: 'importApplied'; batch: ImportBatch; coverageUntil: LocalDate | null }
-  | { type: 'importUndone'; id: string }
+  /** `message`: what the toast may truthfully say (back as it was, or what did not come back). */
+  | { type: 'importUndone'; id: string; message: string; exact: boolean }
+  | { type: 'importUndoPending'; id: string; operationId: string }
+  /** The waiting undo was refused (for example a conflict): nothing is waiting any more. */
+  | { type: 'importUndoCleared'; id: string }
   | { type: 'toast'; message: string; undo?: UndoAction; tone?: 'error' }
   | { type: 'dismissToast' }
   | { type: 'welcome' }
@@ -427,10 +439,14 @@ export function reducer(state: State, action: Action): State {
       return {
         ...state,
         coverage: batch.previousCoverage,
-        imports: state.imports.map((b) => (b.id === action.id ? { ...b, undone: true } : b)),
-        toast: { id: ++toastSeq, message: 'Import undone. Your calendar is back as it was.' },
+        imports: state.imports.map((b) => (b.id === action.id ? { ...b, undone: true, undoPending: false } : b)),
+        toast: { id: ++toastSeq, message: action.message, ...(action.exact ? {} : { tone: 'error' as const }) },
       };
     }
+    case 'importUndoPending':
+      return { ...state, imports: state.imports.map((b) => (b.id === action.id ? { ...b, undoPending: true, undoOperationId: action.operationId } : b)) };
+    case 'importUndoCleared':
+      return { ...state, imports: state.imports.map((b) => (b.id === action.id ? { ...b, undoPending: false } : b)) };
     case 'toast':
       return { ...state, toast: { id: ++toastSeq, message: action.message, undo: action.undo, tone: action.tone } };
     case 'dismissToast':

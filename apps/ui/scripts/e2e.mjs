@@ -519,7 +519,7 @@ for (const scheme of ['dark', 'light']) {
     await page.getByText(/Rota imported into Jamie Work/).waitFor({ timeout: 5000 });
     assert(/\+3 added/.test(await page.locator('.review-head').innerText()), 'counts');
     await page.getByRole('button', { name: 'Undo import' }).click();
-    await page.getByText('Import undone').first().waitFor({ timeout: 5000 });
+    await page.locator('.toast').filter({ hasText: 'Import undone. Your calendar is back as it was.' }).waitFor({ timeout: 5000 });
   });
 
   await viewAs(page, 'Sam');
@@ -547,7 +547,7 @@ for (const scheme of ['dark', 'light']) {
     await btn.click();
     await page.getByText(/Rota imported into Sam Work/).waitFor({ timeout: 5000 });
     await page.getByRole('button', { name: 'Undo import' }).click();
-    await page.getByText('Import undone').first().waitFor({ timeout: 5000 });
+    await page.locator('.toast').filter({ hasText: 'Import undone. Your calendar is back as it was.' }).waitFor({ timeout: 5000 });
   });
 
   await viewAs(page, 'Jamie');
@@ -1012,6 +1012,41 @@ for (const scheme of ['dark', 'light']) {
   await context.close();
 }
 
+// ---------------------------------------------------------------- Undo an import while offline (ISS-031)
+{
+  console.log('\nUndo an import while offline (ISS-031)');
+  const { page, context, errors } = await newPage({ width: 1440, height: 900, scheme: 'dark' });
+  const status = page.locator('.sidebar .sync-status');
+  const toast = (text) => page.locator('.toast').filter({ hasText: text });
+  const offline = async () => {
+    await nav(page, 'Settings');
+    await page.getByRole('switch', { name: 'Simulate offline' }).click();
+  };
+  await check('[undo] an import undone while offline waits as pending, then finishes on reconnect, truthfully', async () => {
+    await nav(page, 'Rota Import');
+    await page.getByRole('button', { name: 'Try the sample rota' }).click();
+    await page.waitForSelector('.rv-list', { timeout: 10_000 });
+    await page.getByRole('button', { name: 'Import 5 Shifts' }).click();
+    await page.getByText(/Rota imported into Jamie Work/).waitFor({ timeout: 5000 });
+    await offline();
+    await status.getByText('Offline').waitFor({ timeout: 5000 });
+    await nav(page, 'Rota Import');
+    const recent = page.locator('.recent-import').first();
+    await recent.getByRole('button', { name: 'Undo' }).click();
+    await toast('Undo is waiting: you’re offline.').waitFor({ timeout: 5000 });
+    await recent.getByText('undo waiting to sync').waitFor({ timeout: 5000 });
+    assert((await recent.getByRole('button', { name: 'Undo' }).count()) === 0, 'no second undo while one waits');
+    await status.getByText('1 change waiting to sync').waitFor({ timeout: 5000 });
+    await offline();
+    await toast('Import undone. Your calendar is back as it was.').waitFor({ timeout: 10_000 });
+    await page.waitForFunction(() => document.querySelector('.sidebar .sync-status')?.classList.contains('idle'), null, { timeout: 5000 });
+    await nav(page, 'Rota Import');
+    await page.locator('.recent-import').first().getByText('undone').waitFor({ timeout: 5000 });
+  });
+  await check('[undo] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));
+  await context.close();
+}
+
 // ---------------------------------------------------------------- Rota Import with an on-device OCR engine (ISS-028)
 {
   console.log('\nRota Import with an on-device OCR engine (test build with a fake engine)');
@@ -1123,7 +1158,7 @@ for (const scheme of ['dark', 'light']) {
     assert(/original image has been discarded from this device/.test(await page.locator('.done-body').innerText()), 'discard stated');
     assert((await liveUrls()) === 0, 'photo released');
     await page.getByRole('button', { name: 'Undo import' }).click();
-    await page.getByText('Import undone').first().waitFor({ timeout: 5000 });
+    await page.locator('.toast').filter({ hasText: 'Import undone. Your calendar is back as it was.' }).waitFor({ timeout: 5000 });
   });
   await check(`${tag} no console or page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
   await context.close();

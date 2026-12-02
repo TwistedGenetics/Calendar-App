@@ -563,7 +563,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
         <div className="card-head">
           <h2 className="card-title" id="done-title">
             <LuCheck aria-hidden="true" />
-            {batch?.undone ? 'Import undone' : `Rota imported into ${destination.name}`}
+            {batch?.undone ? 'Import undone' : batch?.undoPending ? 'Undo waiting for a connection' : `Rota imported into ${destination.name}`}
           </h2>
         </div>
         <div className="card-body done-body">
@@ -575,10 +575,12 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
           </div>
           <p className="muted">
             {state.privacy.deleteRotaImages ? 'The original image has been discarded from this device. ' : ''}
-            The whole import is one batch, so you can undo it in one step.
+            {batch?.undoPending
+              ? 'The import will be undone in one step when you’re back online. Until then its shifts stay in your calendar.'
+              : 'The whole import is one batch, so you can undo it in one step.'}
           </p>
           <div className="done-actions">
-            {!batch?.undone ? (
+            {!batch?.undone && !batch?.undoPending ? (
               <button type="button" className="btn" onClick={() => void commands.undoImport(result.batchId)}>
                 <LuUndo2 aria-hidden="true" />
                 Undo import
@@ -808,9 +810,9 @@ function ImportDetails({ destinationId }: { destinationId: CalendarId }) {
               <div key={b.id} className="recent-import">
                 <span>
                   {plural(b.addedCount, 'entry', 'entries')} · {state.calendars[b.calendarId].name}
-                  {b.undone ? ' · undone' : ''}
+                  {b.undone ? ' · undone' : b.undoPending ? ' · undo waiting to sync' : ''}
                 </span>
-                {!b.undone ? (
+                {!b.undone && !b.undoPending ? (
                   <button type="button" className="btn btn-sm" onClick={() => void commands.undoImport(b.id)}>
                     <LuUndo2 aria-hidden="true" />
                     Undo
