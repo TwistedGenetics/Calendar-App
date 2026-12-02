@@ -16,6 +16,7 @@ import { toViewCalendar, toViewEvents } from '../model/mapping';
 import { eventLabel } from '../model/labels';
 import { engine } from '../services/engine';
 import { createController, type Commands } from './controller';
+import { readThemePref, writeThemePref } from '../theme/preference';
 
 export interface PrivacySettings {
   deleteRotaImages: boolean;
@@ -147,7 +148,6 @@ const PREFS_KEY = 'synclife.prototype.prefs.v1';
 
 interface StoredPrefs {
   currentUser?: UserId;
-  theme?: ThemePref;
   textSize?: TextSize;
   defaultView?: ViewMode;
   together?: TogetherSettings;
@@ -169,7 +169,6 @@ function readPrefs(): StoredPrefs {
 function writePrefs(state: State) {
   const prefs: StoredPrefs = {
     currentUser: state.currentUser,
-    theme: state.theme,
     textSize: state.textSize,
     defaultView: state.defaultView,
     together: state.together,
@@ -230,7 +229,7 @@ export function initialState(now: Date, hash = '', ignoreStored = false): State 
     view: fromHash.view ?? defaultView,
     cursor: startOfDay(now),
     search: '',
-    theme: prefs.theme ?? 'system',
+    theme: ignoreStored ? 'system' : readThemePref(),
     textSize: prefs.textSize ?? 'standard',
     defaultView,
     together: { ...DEFAULT_TOGETHER, ...prefs.together },
@@ -377,7 +376,7 @@ export function reducer(state: State, action: Action): State {
       } catch {
         /* ignore */
       }
-      return { ...initialState(state.now, '', true), welcomed: true, route: state.route, toast: { id: ++toastSeq, message: 'Demo data and preferences reset.' } };
+      return { ...initialState(state.now, '', true), theme: state.theme, welcomed: true, route: state.route, toast: { id: ++toastSeq, message: 'Demo data and preferences reset.' } };
     }
   }
 }
@@ -413,7 +412,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Persist viewer preferences only.
   useEffect(() => {
     writePrefs(state);
-  }, [state.currentUser, state.theme, state.textSize, state.defaultView, state.together, state.privacy, state.calendars, state.welcomed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [state.currentUser, state.textSize, state.defaultView, state.together, state.privacy, state.calendars, state.welcomed]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The theme belongs to this device (its own key): sign-out and demo reset keep it.
+  useEffect(() => {
+    writeThemePref(state.theme);
+  }, [state.theme]);
 
   // Hash routing (#/calendar/week, #/together, ...).
   useEffect(() => {

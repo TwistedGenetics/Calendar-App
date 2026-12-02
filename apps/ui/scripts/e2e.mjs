@@ -135,18 +135,24 @@ async function shot(page, name) {
   if (!takeShots && !runVisual) return;
   await page.waitForTimeout(120);
   // Toasts are transient confirmations from earlier test steps; keep them out of the reference
-  // images. Hidden through the CSSOM (Playwright's `style` option injects a <style>, which the
-  // strict CSP blocks), and an observer also hides any toast that appears while capturing, so
-  // the capture never races a confirmation that arrives late.
-  await page.evaluate(() => {
-    const hide = () => document.querySelectorAll('.toast').forEach((t) => (t.style.visibility = 'hidden'));
-    hide();
-    const observer = new MutationObserver(hide);
-    observer.observe(document.body, { childList: true, subtree: true });
-    window.__synclifeHideToasts = observer;
+  // images. Hidden through the CSSOM: Playwright's `style` option injects a <style>, which the
+  // strict CSP blocks.
+  await page.evaluate(async () => {
+    document.querySelectorAll('.toast').forEach((t) => (t.style.visibility = 'hidden'));
+    // A rule in the app's own stylesheet (CSSOM insertRule is allowed by the strict CSP)
+    // also covers a toast that is rendered while the capture is in progress.
+    const sheet = [...document.styleSheets].find((s) => s.href?.endsWith('app.css'));
+    if (sheet) window.__synclifeToastRule = sheet.cssRules[sheet.insertRule('.toast { visibility: hidden !important; }', sheet.cssRules.length)];
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
   const png = await page.screenshot();
-  await page.evaluate(() => window.__synclifeHideToasts?.disconnect());
+  if (process.env.SYNCLIFE_DEBUG_TOASTS) console.log('    toasts at capture:', name, JSON.stringify(await page.evaluate(() => [...document.querySelectorAll('.toast')].map((t) => `${getComputedStyle(t).visibility}:${t.textContent}`))));
+  await page.evaluate(() => {
+    const rule = window.__synclifeToastRule;
+    const sheet = rule?.parentStyleSheet;
+    if (sheet) sheet.deleteRule([...sheet.cssRules].indexOf(rule));
+    window.__synclifeToastRule = undefined;
+  });
   if (takeShots) {
     const file = path.join(shotsDir, `${name}.png`);
     await writeFile(file, png);
@@ -525,12 +531,14 @@ for (const scheme of ['dark', 'light']) {
   await shot(page, `${p}-12-calendars`);
 
   await nav(page, 'Settings');
-  await check(`[${scheme}] settings: explicit theme override`, async () => {
-    const other = scheme === 'dark' ? 'Light' : 'Dark';
+  await check(`[${scheme}] settings: Day / Night / System themes, explicit override`, async () => {
+    const labels = await page.getByRole('group', { name: 'Theme' }).getByRole('button').allInnerTexts();
+    assert(labels.map((l) => l.trim()).join('|') === 'System|Day|Night', labels.join('|'));
+    const other = scheme === 'dark' ? 'Day' : 'Night';
     await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: other }).click();
     const applied = await page.evaluate(() => document.documentElement.dataset.theme);
     await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System' }).click();
-    assert(applied === other.toLowerCase(), applied);
+    assert(applied === (other === 'Day' ? 'light' : 'dark'), applied);
   });
   await shot(page, `${p}-14-settings`);
 
@@ -731,6 +739,36 @@ for (const scheme of ['dark', 'light']) {
   });
   await shot(page, 'tablet-light-01-month');
   await check('[tablet] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));
+  await context.close();
+}
+
+// ---------------------------------------------------------------- Theme: System follows the OS live; choice kept per device
+{
+  console.log('\nTheme (System / Day / Night)');
+  const { page, context, errors } = await newPage({ width: 1440, height: 900, scheme: 'light' });
+  const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
+  await nav(page, 'Settings');
+  await check('[theme] System follows the operating system live, without a reload', async () => {
+    assert((await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System', pressed: true }).count()) === 1, 'System is the default');
+    assert((await theme()) === 'light', 'light OS -> Day palette');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark', null, { timeout: 3000 });
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, { timeout: 3000 });
+  });
+  await check('[theme] an explicit Night choice ignores the OS and survives a reload on this device', async () => {
+    await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'Night' }).click();
+    await page.emulateMedia({ colorScheme: 'light' });
+    assert((await theme()) === 'dark', 'Night stays dark on a light OS');
+    await page.reload();
+    await page.waitForSelector('.app[aria-busy="false"]');
+    assert((await theme()) === 'dark', 'applied before the app loads');
+    await nav(page, 'Settings');
+    assert((await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'Night', pressed: true }).count()) === 1, 'Night still selected');
+    await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System' }).click();
+    assert((await theme()) === 'light', 'back to System');
+  });
+  await check('[theme] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));
   await context.close();
 }
 

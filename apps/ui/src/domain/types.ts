@@ -66,7 +66,7 @@ export interface CalEvent {
 
 export type ViewMode = 'month' | 'week' | 'day' | 'agenda';
 export type Route = 'calendar' | 'together' | 'rota' | 'availability' | 'calendars' | 'settings';
-export type ThemePref = 'system' | 'light' | 'dark';
+export type { ThemePref } from '../theme/preference';
 export type TextSize = 'standard' | 'large' | 'xlarge';
 
 export interface TogetherSettings {

@@ -943,6 +943,9 @@
   gap: 1rem;
   max-width: 52rem;
 }
+.settings > * {
+  min-width: 0;
+}
 .set-group {
   padding: 0.35rem 0;
 }
@@ -1090,6 +1093,18 @@
 }
 .app[data-layout='mobile'] .set-row {
   flex-wrap: wrap;
+}
+/* System | Day | Night fills the row on phones (three equal segments). */
+.app[data-layout='mobile'] .set-control:has(.theme-choice) {
+  flex: 1 1 100%;
+}
+.app[data-layout='mobile'] .segmented.theme-choice {
+  display: flex;
+  width: 100%;
+}
+.app[data-layout='mobile'] .segmented.theme-choice button {
+  flex: 1 1 0;
+  padding: 0 0.5rem;
 }
 .app[data-layout='mobile'] .form-grid {
   grid-template-columns: 1fr;

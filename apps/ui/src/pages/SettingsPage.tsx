@@ -17,6 +17,7 @@ import { minutesToHHMM, parseHHMM } from '../domain/dates';
 import { Segmented, Switch } from '../components/ui';
 import { VIEW_OPTIONS } from '../components/Toolbar';
 import { MEMBERS } from '../data/demo';
+import { THEME_LABEL } from '../theme/preference';
 
 function Row({ label, desc, children, htmlFor }: { label: string; desc?: ReactNode; children: ReactNode; htmlFor?: string }) {
   return (
@@ -80,15 +81,16 @@ export function SettingsPage({ mobile }: { mobile?: boolean }) {
       <div className="page-pad">
         <div className="settings">
           <Group title="Appearance" icon={<LuPalette aria-hidden="true" />}>
-            <Row label="Theme" desc="Follow your system, or choose light or dark.">
+            <Row label="Theme" desc="Follow your system, or choose Day or Night.">
               <Segmented<ThemePref>
                 label="Theme"
+                className="theme-choice"
                 value={state.theme}
                 onChange={(theme) => dispatch({ type: 'setTheme', theme })}
                 options={[
-                  { value: 'system', label: mobile ? 'Auto' : 'System', icon: <LuMonitor aria-hidden="true" /> },
-                  { value: 'light', label: 'Light', icon: <LuSun aria-hidden="true" /> },
-                  { value: 'dark', label: 'Dark', icon: <LuMoon aria-hidden="true" /> },
+                  { value: 'system', label: THEME_LABEL.system, icon: <LuMonitor aria-hidden="true" /> },
+                  { value: 'day', label: THEME_LABEL.day, icon: <LuSun aria-hidden="true" /> },
+                  { value: 'night', label: THEME_LABEL.night, icon: <LuMoon aria-hidden="true" /> },
                 ]}
               />
             </Row>
