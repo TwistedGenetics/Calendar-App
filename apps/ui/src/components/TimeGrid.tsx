@@ -3,7 +3,6 @@ import { useStore, useVisibleEvents } from '../state/store';
 import {
   dateKey,
   formatFullDate,
-  formatTimeRange,
   formatWeekdayShort,
   intersectsDay,
   isSameDay,
@@ -14,7 +13,8 @@ import {
 } from '../domain/dates';
 import { segmentsForDay, type Segment } from '../domain/layout';
 import type { CalEvent, CalendarId } from '../domain/types';
-import { CALENDAR_ORDER } from '../data/demo';
+import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
+import { compactTimeRange, eventLabel } from '../model/labels';
 import { accessFor, accessLabel } from '../domain/permissions';
 import { calVars, eventAriaLabel, OwnerDot } from './ui';
 import { EventPill } from './EventPill';
@@ -183,7 +183,7 @@ export function TimeGrid({ mode }: { mode: 'week' | 'day' }) {
             {intersectsDay(col.events, col.day)
               .filter((e) => e.allDay)
               .map((e) => (
-                <EventPill key={e.id} event={e} showTime={false} />
+                <EventPill key={e.id} event={e} compact />
               ))}
           </div>
         ))}
@@ -266,6 +266,9 @@ function TimedEvent({ seg, z }: { seg: Segment; z: number }) {
     zIndex: z,
   } as CSSProperties;
   const short = minutes < 50;
+  const label = eventLabel(e, cal, MEMBERS);
+  // Family events read "Cinema" here (the column already says which day); work events keep the owner's name.
+  const title = cal.kind === 'family' ? e.title : label.line1;
   return (
     <button
       type="button"
@@ -277,11 +280,8 @@ function TimedEvent({ seg, z }: { seg: Segment; z: number }) {
         dispatch({ type: 'openDialog', dialog: { kind: 'event', id: e.id } });
       }}
     >
-      <span className="tg-event-title">
-        <span>{seg.continuesBefore ? `↳ ${e.title}` : e.title}</span>
-        {!short ? <OwnerDot cal={cal} /> : null}
-      </span>
-      <span className="tg-event-time">{formatTimeRange(e.start, e.end)}</span>
+      <span className="tg-event-title">{seg.continuesBefore ? `↳ ${title}` : title}</span>
+      <span className="tg-event-time">{compactTimeRange(e.start, e.end)}</span>
       {minutes >= 90 && e.location ? <span className="tg-event-loc">{e.location}</span> : null}
     </button>
   );

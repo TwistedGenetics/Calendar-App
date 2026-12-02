@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, type KeyboardEvent } from 'react';
+import { LuCheck } from 'react-icons/lu';
 import { useStore, useVisibleEvents } from '../state/store';
 import {
   addDays,
@@ -6,6 +7,7 @@ import {
   dateKey,
   formatFullDate,
   formatMonthYear,
+  formatTime,
   intersectsDay,
   isSameDay,
   isSameMonth,
@@ -17,6 +19,7 @@ import type { CalEvent } from '../domain/types';
 import { CALENDAR_ORDER } from '../data/demo';
 import { EventPill } from './EventPill';
 import { newEventDraft } from './EventDialog';
+import { planTogetherDraft, useSuggestion } from './together';
 
 export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -37,8 +40,11 @@ export function MonthView() {
   const events = useVisibleEvents();
   const weeks = useMemo(() => monthGrid(state.cursor), [state.cursor]);
   const gridRef = useRef<HTMLDivElement>(null);
-  const maxPills = weeks.length > 5 ? 3 : 4;
+  // Up to three items per day (events plus the suggested Together Time); more collapse into "+N more".
+  const maxBlocks = 3;
   const today = startOfDay(state.now);
+  const suggestion = useSuggestion();
+  const tt = suggestion.window;
 
   // Keep keyboard focus on the selected cell when it moves.
   useEffect(() => {
@@ -73,26 +79,27 @@ export function MonthView() {
 
   return (
     <div className="month">
-      <div className="month-head" aria-hidden="true">
-        {WEEKDAYS.map((d) => (
-          <div key={d}>{d}</div>
-        ))}
-      </div>
       <div className="month-grid" role="grid" aria-label={formatMonthYear(state.cursor)} ref={gridRef} onKeyDown={onKeyDown}>
+        <div className="month-head" role="row">
+          {WEEKDAYS.map((d) => (
+            <div key={d} role="columnheader">
+              {d}
+            </div>
+          ))}
+        </div>
         {weeks.map((week) => (
           <div className="month-row" role="row" key={dateKey(week[0]!)}>
-            {week.map((day, i) => {
-              const dayEvents = eventsForMonthDay(events, day);
-              const shown = dayEvents.slice(0, dayEvents.length > maxPills ? maxPills - 1 : maxPills);
+            {week.map((day) => {
+              const inMonth = isSameMonth(day, state.cursor);
+              // Days of the neighbouring months are muted and show no events, as in the mockup.
+              const dayEvents = inMonth ? eventsForMonthDay(events, day) : [];
+              const ttHere = inMonth && tt && isSameDay(tt.start, day) ? tt : null;
+              const room = maxBlocks - (ttHere ? 1 : 0);
+              const shown = dayEvents.slice(0, dayEvents.length > room ? Math.max(room - 1, 1) : room);
               const hidden = dayEvents.length - shown.length;
               const selected = isSameDay(day, state.cursor);
-              const cls = [
-                'day-cell',
-                isSameMonth(day, state.cursor) ? '' : 'outside',
-                isSameDay(day, today) ? 'today' : '',
-                selected ? 'selected' : '',
-                i >= 5 ? 'weekend' : '',
-              ].join(' ');
+              const isToday = isSameDay(day, today);
+              const cls = ['day-cell', inMonth ? '' : 'outside', isToday ? 'today' : '', selected ? 'selected' : ''].join(' ');
               return (
                 <div
                   key={dateKey(day)}
@@ -101,11 +108,9 @@ export function MonthView() {
                   data-date={dateKey(day)}
                   tabIndex={selected ? 0 : -1}
                   aria-selected={selected}
-                  aria-label={`${formatFullDate(day)}${isSameDay(day, today) ? ', today' : ''}, ${dayEvents.length} event${dayEvents.length === 1 ? '' : 's'}`}
+                  aria-label={`${formatFullDate(day)}${isToday ? ', today' : ''}${inMonth ? '' : ', other month'}, ${dayEvents.length} event${dayEvents.length === 1 ? '' : 's'}`}
                   onClick={() => dispatch({ type: 'setCursor', date: day })}
-                  onDoubleClick={() =>
-                    dispatch({ type: 'openDialog', dialog: { kind: 'editor', draft: newEventDraft(state, day) } })
-                  }
+                  onDoubleClick={() => dispatch({ type: 'openDialog', dialog: { kind: 'editor', draft: newEventDraft(state, day) } })}
                 >
                   <div className="day-top">
                     <button
@@ -123,13 +128,25 @@ export function MonthView() {
                     </button>
                   </div>
                   {shown.map((ev) => (
-                    <EventPill
-                      key={ev.id}
-                      event={ev}
-                      continued={!!ev.allDay && !isSameDay(ev.start, day) && i !== 0}
-                      continues={!!ev.allDay && ev.end > addDays(day, 1) && i !== 6}
-                    />
+                    <EventPill key={ev.id} event={ev} />
                   ))}
+                  {ttHere ? (
+                    <button
+                      type="button"
+                      className="pill two-line tt-block"
+                      aria-label={`Suggested Together Time, ${formatFullDate(ttHere.start)}, ${formatTime(ttHere.start)} to ${formatTime(ttHere.end)}. Plan something then.`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        dispatch({ type: 'openDialog', dialog: { kind: 'editor', draft: planTogetherDraft(state, ttHere) } });
+                      }}
+                    >
+                      <span className="pill-title">Together Time</span>
+                      <span className="pill-sub">
+                        <LuCheck aria-hidden="true" />
+                        {formatTime(ttHere.start)} – {formatTime(ttHere.end)}
+                      </span>
+                    </button>
+                  ) : null}
                   {hidden > 0 ? (
                     <button
                       type="button"

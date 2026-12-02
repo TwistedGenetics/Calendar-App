@@ -13,6 +13,7 @@ import type { ImportPlan } from '../domain/rota';
 import { DEFAULT_CALENDARS, DEFAULT_TOGETHER, DEMO_USER_IDS, demoCoverage } from '../data/demo';
 import { buildHouseholdIndex, demoHouseholdIndex, type HouseholdIndex } from '../model/household';
 import { toViewCalendar, toViewEvents } from '../model/mapping';
+import { eventLabel } from '../model/labels';
 import { engine } from '../services/engine';
 import { createController, type Commands } from './controller';
 
@@ -97,6 +98,16 @@ export interface State {
   dialog: Dialog;
   toast: Toast | null;
   imports: ImportBatch[];
+  /** First-launch welcome screen (mobile) has been dismissed. */
+  welcomed: boolean;
+  /**
+   * Together Time suggestion cursor: the suggestion shown in the month grid, the
+   * right rail and the Availability screen is the first engine window ending after
+   * this instant (null = from now). "Find Next" moves it past the current window.
+   */
+  suggestionFrom: Date | null;
+  /** The sample notifications have been opened (hides the bell's dot). */
+  notificationsSeen: boolean;
 }
 
 export type Action =
@@ -127,6 +138,9 @@ export type Action =
   | { type: 'importUndone'; id: string }
   | { type: 'toast'; message: string; undo?: UndoAction; tone?: 'error' }
   | { type: 'dismissToast' }
+  | { type: 'welcome' }
+  | { type: 'setSuggestionFrom'; at: Date | null }
+  | { type: 'seenNotifications' }
   | { type: 'resetDemo' };
 
 const PREFS_KEY = 'synclife.prototype.prefs.v1';
@@ -138,6 +152,7 @@ interface StoredPrefs {
   defaultView?: ViewMode;
   together?: TogetherSettings;
   privacy?: PrivacySettings;
+  welcomed?: boolean;
   /** Per-device viewer preferences only. Calendar names are shared data and live in the repository. */
   calendars?: Partial<Record<CalendarId, Partial<Pick<CalendarDef, 'colour' | 'visible'>>>>;
 }
@@ -159,6 +174,7 @@ function writePrefs(state: State) {
     defaultView: state.defaultView,
     together: state.together,
     privacy: state.privacy,
+    welcomed: state.welcomed,
     calendars: Object.fromEntries(Object.values(state.calendars).map((c) => [c.id, { colour: c.colour, visible: c.visible }])),
   };
   try {
@@ -176,7 +192,7 @@ export const DEFAULT_PRIVACY: PrivacySettings = {
 };
 
 const VIEWS: ViewMode[] = ['month', 'week', 'day', 'agenda'];
-const ROUTES: Route[] = ['calendar', 'together', 'rota', 'calendars', 'settings'];
+const ROUTES: Route[] = ['calendar', 'together', 'rota', 'availability', 'calendars', 'settings'];
 const USERS: UserId[] = ['jamie', 'sam'];
 
 export function parseHash(hash: string): { route?: Route; view?: ViewMode } {
@@ -222,6 +238,9 @@ export function initialState(now: Date, hash = '', ignoreStored = false): State 
     dialog: null,
     toast: null,
     imports: [],
+    welcomed: prefs.welcomed === true,
+    suggestionFrom: null,
+    notificationsSeen: false,
   };
 }
 
@@ -346,13 +365,19 @@ export function reducer(state: State, action: Action): State {
       return { ...state, toast: { id: ++toastSeq, message: action.message, undo: action.undo, tone: action.tone } };
     case 'dismissToast':
       return { ...state, toast: null };
+    case 'welcome':
+      return { ...state, welcomed: true };
+    case 'setSuggestionFrom':
+      return { ...state, suggestionFrom: action.at };
+    case 'seenNotifications':
+      return { ...state, notificationsSeen: true };
     case 'resetDemo': {
       try {
         globalThis.localStorage?.removeItem(PREFS_KEY);
       } catch {
         /* ignore */
       }
-      return { ...initialState(state.now, '', true), route: state.route, toast: { id: ++toastSeq, message: 'Demo data and preferences reset.' } };
+      return { ...initialState(state.now, '', true), welcomed: true, route: state.route, toast: { id: ++toastSeq, message: 'Demo data and preferences reset.' } };
     }
   }
 }
@@ -388,7 +413,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Persist viewer preferences only.
   useEffect(() => {
     writePrefs(state);
-  }, [state.currentUser, state.theme, state.textSize, state.defaultView, state.together, state.privacy, state.calendars]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [state.currentUser, state.theme, state.textSize, state.defaultView, state.together, state.privacy, state.calendars, state.welcomed]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Hash routing (#/calendar/week, #/together, ...).
   useEffect(() => {
@@ -419,15 +444,17 @@ export function useStore(): StoreValue {
   return ctx;
 }
 
-/** Events from visible calendars matching the search box. */
+/** Events from visible calendars matching the search box (title, on-screen label or location). */
 export function useVisibleEvents(): CalEvent[] {
   const { state } = useStore();
   return useMemo(() => {
     const q = state.search.trim().toLowerCase();
-    return state.events.filter(
-      (e) =>
-        state.calendars[e.calendarId].visible &&
-        (!q || e.title.toLowerCase().includes(q) || (e.location ?? '').toLowerCase().includes(q)),
-    );
-  }, [state.events, state.calendars, state.search]);
+    return state.events.filter((e) => {
+      const cal = state.calendars[e.calendarId];
+      if (!cal.visible) return false;
+      if (!q) return true;
+      const label = eventLabel(e, cal, state.household.members).list.toLowerCase();
+      return e.title.toLowerCase().includes(q) || label.includes(q) || (e.location ?? '').toLowerCase().includes(q);
+    });
+  }, [state.events, state.calendars, state.search, state.household]);
 }

@@ -10,6 +10,27 @@ import path from 'node:path';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const single = process.argv.includes('--single');
+const tokensModule = path.join(root, 'src/theme/tokens.ts');
+
+/**
+ * Design tokens as a STATIC stylesheet (contract proposal platform-002): main.tsx
+ * imports "synclife:tokens.css", which this plugin answers with tokensToCss() from
+ * src/theme/tokens.ts, so the tokens end up in app.css. Nothing is injected at
+ * run time, so a strict `style-src 'self'` Content-Security-Policy needs no hash.
+ */
+export const tokensPlugin = {
+  name: 'synclife-tokens',
+  setup(build) {
+    build.onResolve({ filter: /^synclife:tokens\.css$/ }, () => ({ path: 'tokens.css', namespace: 'synclife-tokens' }));
+    build.onLoad({ filter: /.*/, namespace: 'synclife-tokens' }, async () => {
+      const out = await esbuild.build({ entryPoints: [tokensModule], bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent' });
+      const source = out.outputFiles[0].text;
+      const { tokensToCss } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+      if (typeof tokensToCss !== 'function') throw new Error('tokensToCss() not found in src/theme/tokens.ts');
+      return { contents: tokensToCss(), loader: 'css', resolveDir: path.dirname(tokensModule), watchFiles: [tokensModule] };
+    });
+  },
+};
 
 export const buildOptions = (overrides = {}) => ({
   entryPoints: [path.join(root, 'src/main.tsx')],
@@ -24,6 +45,7 @@ export const buildOptions = (overrides = {}) => ({
   entryNames: 'app',
   define: { 'process.env.NODE_ENV': '"production"' },
   logLevel: 'info',
+  plugins: [tokensPlugin],
   ...overrides,
 });
 
@@ -33,6 +55,8 @@ async function main() {
   await mkdir(outdir, { recursive: true });
   await esbuild.build(buildOptions());
   await copyFile(path.join(root, 'index.html'), path.join(outdir, 'index.html'));
+  const css = await readFile(path.join(outdir, 'app.css'), 'utf8');
+  if (!css.includes('--canvas')) throw new Error('Design tokens missing from app.css');
 
   if (single) {
     const html = await readFile(path.join(root, 'index.html'), 'utf8');

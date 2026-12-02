@@ -92,10 +92,10 @@ test('reducer: authoritative changes replace records; stale write results are ig
   });
   assert.equal(s.loading, false);
   assert.equal(s.events.length, seed.length);
-  const target = seed.find((e) => e.title === 'Dentist')!;
-  const v2 = { ...target, title: 'Dentist (moved)', revision: 2 };
+  const target = seed.find((e) => e.title === 'BBQ')!;
+  const v2 = { ...target, title: 'BBQ (moved)', revision: 2 };
   s = reducer(s, { type: 'writeResult', events: [v2] });
-  assert.equal(s.events.find((e) => e.eventId === target.id)!.title, 'Dentist (moved)');
+  assert.equal(s.events.find((e) => e.eventId === target.id)!.title, 'BBQ (moved)');
   s = reducer(s, { type: 'writeResult', events: [target] });
   assert.equal(s.records[target.id]!.revision, 2, 'an older write result never replaces a newer record');
   s = reducer(s, { type: 'changes', events: [{ ...v2, revision: 3, deletedAt: '2026-12-01T10:30:00Z' }], calendars: [] });

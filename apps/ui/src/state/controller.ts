@@ -387,7 +387,7 @@ export function createController(deps: ControllerDeps): Controller {
     const nowMs = now().getTime();
     const target = Object.values(s.records)
       .filter((e): e is TimedEvent => e.timing === 'timed' && !e.deletedAt && !e.recurrence && e.calendarId === familyId && Date.parse(e.start) > nowMs)
-      .sort((a, b) => Number(b.title.startsWith('Dinner')) - Number(a.title.startsWith('Dinner')) || Date.parse(a.start) - Date.parse(b.start))[0];
+      .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))[0];
     if (!target) {
       dispatch({ type: 'toast', message: 'No upcoming family event to use for the simulation.', tone: 'error' });
       return;

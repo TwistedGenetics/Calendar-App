@@ -1,9 +1,9 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { LuCheck, LuEye, LuLock, LuPalette, LuRotateCcw, LuShieldCheck, LuUserX, LuUsers } from 'react-icons/lu';
+import { LuCalendar, LuCheck, LuEye, LuLock, LuPalette, LuRotateCcw, LuShieldCheck, LuUserX, LuUsers } from 'react-icons/lu';
 import { useStore } from '../state/store';
 import type { CalendarDef, UserId } from '../domain/types';
 import { accessFor, accessLabel, canManageCalendar } from '../domain/permissions';
-import { accessibleForeground, contrastRatio, isValidHex, mix, onColour } from '../domain/colour';
+import { calendarPalette, contrastRatio, isValidHex, onColour } from '../domain/colour';
 import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
 import { CALENDAR_SWATCHES, THEMES } from '../theme/tokens';
 import { calVars, OwnerDot, Switch } from '../components/ui';
@@ -46,12 +46,12 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
   useEffect(() => setHex(cal.colour), [cal.colour]);
   useEffect(() => setName(cal.name), [cal.name]);
 
-  const pillBg = mix(cal.colour, t.panel, t.pillMix / 100);
-  const pillContrast = contrastRatio(t.text, pillBg);
-  const fg = accessibleForeground(cal.colour, t.panel);
-  const fgContrast = contrastRatio(fg, t.panel);
-  const chipContrast = contrastRatio(onColour(cal.colour), cal.colour);
-  const pass = pillContrast >= 4.5 && chipContrast >= 4.5;
+  // The exact colours the calendar is drawn with in this theme (all contrast-tested).
+  const palette = calendarPalette(cal.colour, t);
+  const fillContrast = contrastRatio(palette.onFill, palette.fill);
+  const cardContrast = contrastRatio(t.cardText, palette.card);
+  const fgContrast = contrastRatio(palette.text, t.panel);
+  const pass = fillContrast >= 4.5 && cardContrast >= 4.5 && fgContrast >= 4.5;
 
   const setColour = (c: string) => dispatch({ type: 'setCalendarColour', id: cal.id, colour: c });
 
@@ -63,7 +63,7 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
           <h2 className="cal-card-name" id={`cal-${cal.id}-name`}>
             {cal.name}
           </h2>
-          <div className="muted" style={{ fontSize: '0.8125rem' }}>
+          <div className="muted" style={{ fontSize: '0.9375rem' }}>
             {owner ? `Work calendar · owned by ${owner.name}` : 'Shared household calendar'}
           </div>
         </div>
@@ -85,7 +85,7 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
                 {MEMBERS[u].name}
                 {u === me ? ' (you)' : ''}
               </span>
-              <span className="muted" style={{ fontSize: '0.8125rem' }}>
+              <span className="muted" style={{ fontSize: '0.9375rem' }}>
                 {a === 'owner' ? 'Add, edit, delete, import' : a === 'editor' ? 'Add, edit, delete' : 'View only'}
               </span>
               <span className={`badge ${a === 'viewer' ? '' : 'accent'}`}>{accessLabel(a)}</span>
@@ -93,7 +93,7 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
           );
         })}
         <div className="access-row">
-          <span className="avatar" style={{ '--c': 'var(--sunken)', '--c-on': 'var(--muted)' } as CSSProperties} aria-hidden="true">
+          <span className="avatar" style={{ '--c-fill': 'var(--sunken)', '--c-on': 'var(--muted)', boxShadow: 'inset 0 0 0 1px var(--border-strong)' } as CSSProperties} aria-hidden="true">
             <LuUserX />
           </span>
           <span className="who">Anyone else</span>
@@ -176,20 +176,25 @@ function CalendarCard({ cal }: { cal: CalendarDef }) {
           </button>
         </div>
         <div className="preview-pills" aria-label="Preview">
-          <span className="pill" style={{ pointerEvents: 'none' }}>
-            <span className="pill-flag">{owner ? owner.initials : 'F'}</span>
-            <span className="pill-time">09:00</span>
-            <span className="pill-title">Timed event</span>
+          <span className="pill two-line" aria-hidden="true">
+            <span className="pill-title">{owner ? `${owner.name} – Day` : cal.name}</span>
+            <span className="pill-sub">{owner ? '08:00 – 16:00' : 'Cinema 19:00'}</span>
           </span>
-          <span className="pill all-day" style={{ pointerEvents: 'none' }}>
-            <span className="pill-flag">{owner ? owner.initials : 'F'}</span>
-            <span className="pill-title">All-day event</span>
+          <span className="event-row preview-card" aria-hidden="true">
+            <span className="tile">
+              <LuCalendar />
+            </span>
+            <span className="what">
+              <span className="title">{owner ? `${owner.name} – Day Shift` : `${cal.name} – Cinema`}</span>
+              <span className="sub">{owner ? '08:00 – 16:00' : '19:00 – 22:00'}</span>
+            </span>
+            <span />
           </span>
         </div>
         <span className={pass ? 'hint' : 'error-text'} role="status">
-          {pass ? '✓ ' : '⚠ '}Text contrast on this theme: event {pillContrast.toFixed(1)}:1, filled {chipContrast.toFixed(1)}:1
+          {pass ? '✓ ' : '⚠ '}Text contrast on this theme: filled events {fillContrast.toFixed(1)}:1, agenda cards {cardContrast.toFixed(1)}:1
           {pass ? ' (meets WCAG AA).' : '. Below AA 4.5:1, choose another shade.'}
-          <span className="sr-only"> Accessible text shade {fg}, {fgContrast.toFixed(1)}:1.</span>
+          <span className="sr-only"> Event fill {palette.fill}. Calendar name colour {palette.text}, {fgContrast.toFixed(1)}:1.</span>
         </span>
       </div>
     </section>
@@ -217,7 +222,7 @@ function HouseholdCard() {
               {MEMBERS[u].name}
               {u === state.currentUser ? ' (you)' : ''}
             </span>
-            <span className="muted" style={{ fontSize: '0.8125rem' }}>
+            <span className="muted" style={{ fontSize: '0.9375rem' }}>
               Owns {MEMBERS[u].name} Work · edits Family
             </span>
           </div>

@@ -1,17 +1,18 @@
-import { LuCalendarDays, LuHeartHandshake, LuLayers, LuLock, LuScanLine, LuSearch, LuSettings, LuUsers } from 'react-icons/lu';
+import { LuCalendarDays, LuCamera, LuClock, LuHeart, LuLock, LuPlus, LuSettings, LuUsers } from 'react-icons/lu';
 import type { ReactNode } from 'react';
 import { useStore } from '../state/store';
-import type { Route, UserId } from '../domain/types';
-import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
+import type { Route } from '../domain/types';
+import { CALENDAR_ORDER } from '../data/demo';
 import { accessFor, accessLabel } from '../domain/permissions';
-import { BrandMark, calVars, OwnerDot, Segmented } from './ui';
+import { AppIcon, CalCheckbox, calVars, ownershipText } from './ui';
 import { SyncStatus } from './SyncStatus';
 
+/** Main sections, in the mockup's order. */
 export const NAV: { route: Route; label: string; icon: ReactNode }[] = [
   { route: 'calendar', label: 'Calendar', icon: <LuCalendarDays /> },
-  { route: 'together', label: 'Together Time', icon: <LuHeartHandshake /> },
-  { route: 'rota', label: 'Scan Rota', icon: <LuScanLine /> },
-  { route: 'calendars', label: 'Calendars', icon: <LuLayers /> },
+  { route: 'together', label: 'Together Time', icon: <LuHeart /> },
+  { route: 'rota', label: 'Rota Import', icon: <LuCamera /> },
+  { route: 'availability', label: 'Availability', icon: <LuClock /> },
   { route: 'settings', label: 'Settings', icon: <LuSettings /> },
 ];
 
@@ -20,30 +21,11 @@ export function Sidebar() {
   return (
     <aside className="sidebar" aria-label="Main navigation">
       <div className="brand">
-        <BrandMark className="brand-mark" />
-        <div>
-          <div className="brand-name">SYNC LIFE</div>
-          <div className="brand-sub">Jamie &amp; Sam</div>
-        </div>
+        <AppIcon className="brand-mark" />
+        <span className="brand-name">SYNC LIFE</span>
       </div>
 
-      <div className="search">
-        <LuSearch aria-hidden="true" />
-        <input
-          type="search"
-          placeholder="Search events"
-          aria-label="Search events"
-          value={state.search}
-          onChange={(e) => {
-            dispatch({ type: 'setSearch', value: e.target.value });
-            // Results read best as a list, so searching opens the Agenda view.
-            if (e.target.value.trim() && (state.route !== 'calendar' || state.view !== 'agenda')) dispatch({ type: 'setView', view: 'agenda' });
-          }}
-          data-shortcut="search"
-        />
-      </div>
-
-      <nav className="nav">
+      <nav className="nav" aria-label="Sections">
         {NAV.map((item) => (
           <button
             key={item.route}
@@ -59,57 +41,50 @@ export function Sidebar() {
       </nav>
 
       <section className="side-section" aria-labelledby="side-cals">
-        <div className="side-heading" id="side-cals">
-          Calendars
+        <div className="side-heading">
+          <h2 id="side-cals">Calendars</h2>
+          <button
+            type="button"
+            className="side-add"
+            aria-label="Manage calendars: ownership and colours"
+            title="Manage calendars"
+            aria-current={state.route === 'calendars' ? 'page' : undefined}
+            onClick={() => dispatch({ type: 'navigate', route: 'calendars' })}
+          >
+            <LuPlus aria-hidden="true" />
+          </button>
         </div>
         {CALENDAR_ORDER.map((id) => {
           const cal = state.calendars[id];
           const access = accessFor(cal, state.currentUser);
           return (
-            <label key={id} className="cal-toggle" style={calVars(id)}>
-              <input
-                type="checkbox"
-                className="cal-check"
-                checked={cal.visible}
-                onChange={() => dispatch({ type: 'toggleCalendar', id })}
-                aria-describedby={`side-cal-meta-${id}`}
-              />
-              <span className="cal-toggle-text">
-                <span className="cal-toggle-name">{cal.name}</span>
-                <span className="cal-toggle-meta" id={`side-cal-meta-${id}`}>
-                  {access === 'viewer' ? <LuLock aria-hidden="true" /> : null}
-                  {cal.ownerId ? `${MEMBERS[cal.ownerId].name}’s · ${accessLabel(access)}` : `Shared · ${accessLabel(access)}`}
+            <div key={id} className="cal-row" style={calVars(id)}>
+              <label className="cal-toggle">
+                <CalCheckbox id={id} checked={cal.visible} onChange={() => dispatch({ type: 'toggleCalendar', id })} describedBy={`side-cal-meta-${id}`} />
+                <span className="cal-toggle-text">
+                  <span className="cal-toggle-name">{cal.name}</span>
+                  <span className="cal-toggle-meta" id={`side-cal-meta-${id}`}>
+                    {ownershipText(cal)}
+                    <span className="sr-only">. You: {accessLabel(access)}</span>
+                  </span>
                 </span>
-              </span>
-              <OwnerDot cal={cal} />
-            </label>
+              </label>
+              <button
+                type="button"
+                className="cal-manage"
+                aria-label={`${cal.name} settings (${cal.kind === 'work' ? 'only its owner can change events' : 'both of you can edit'})`}
+                title={cal.kind === 'work' ? `Only ${cal.ownerId === 'jamie' ? 'Jamie' : 'Sam'} can add, edit or delete events` : 'Both of you can add, edit and delete events'}
+                onClick={() => dispatch({ type: 'navigate', route: 'calendars' })}
+              >
+                {cal.kind === 'work' ? <LuLock aria-hidden="true" /> : <LuUsers aria-hidden="true" />}
+              </button>
+            </div>
           );
         })}
       </section>
 
       <div className="side-foot">
         <SyncStatus placement="sidebar" />
-        <div className="viewer-card">
-          <div className="viewer-row">
-            <span className="avatar" style={calVars(state.currentUser === 'jamie' ? 'jamie-work' : 'sam-work')} aria-hidden="true">
-              {MEMBERS[state.currentUser].initials}
-            </span>
-            <div>
-              <div className="viewer-label">Signed in as (demo)</div>
-              <div className="viewer-name">{MEMBERS[state.currentUser].name}</div>
-            </div>
-            <LuUsers aria-hidden="true" style={{ marginLeft: 'auto', color: 'var(--muted)' }} />
-          </div>
-          <Segmented<UserId>
-            label="Switch demo user"
-            value={state.currentUser}
-            onChange={(user) => dispatch({ type: 'setUser', user })}
-            options={[
-              { value: 'jamie', label: 'Jamie' },
-              { value: 'sam', label: 'Sam' },
-            ]}
-          />
-        </div>
       </div>
     </aside>
   );

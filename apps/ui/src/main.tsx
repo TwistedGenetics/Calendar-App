@@ -1,18 +1,15 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+// Design tokens as a static stylesheet, generated from theme/tokens.ts at build
+// time (scripts/build.mjs, platform-002): no inline <style>, so a strict CSP holds.
+import 'synclife:tokens.css';
 import './styles/base.css';
 import './styles/shell.css';
 import './styles/calendar.css';
 import './styles/pages.css';
-import { tokensToCss } from './theme/tokens';
+import './styles/mobile.css';
 import { StoreProvider } from './state/store';
 import { App } from './App';
-
-// Design tokens -> CSS custom properties (one source of truth, see tokens.ts).
-const style = document.createElement('style');
-style.id = 'synclife-tokens';
-style.textContent = tokensToCss();
-document.head.appendChild(style);
 
 // Apply the stored or system theme before first paint to avoid a flash.
 try {

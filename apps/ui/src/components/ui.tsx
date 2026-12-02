@@ -1,12 +1,20 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useState, type CSSProperties, type ReactNode } from 'react';
 import { LuHouse } from 'react-icons/lu';
 import type { CalendarDef, CalendarId, CalEvent, Member, UserId } from '../domain/types';
 import { formatFullDate, formatTimeRange } from '../domain/dates';
 import { MEMBERS } from '../data/demo';
+import { eventLabel } from '../model/labels';
 
 /** CSS custom properties that bind a component to a calendar's live colour. */
 export function calVars(id: CalendarId): CSSProperties {
-  return { '--c': `var(--cal-${id})`, '--c-on': `var(--cal-${id}-on)` } as CSSProperties;
+  return {
+    '--c': `var(--cal-${id})`,
+    '--c-fill': `var(--cal-${id}-fill)`,
+    '--c-on': `var(--cal-${id}-on)`,
+    '--c-check': `var(--cal-${id}-check)`,
+    '--c-fg': `var(--cal-${id}-fg)`,
+    '--c-card': `var(--cal-${id}-card)`,
+  } as CSSProperties;
 }
 
 export function ownerOf(cal: CalendarDef): Member | null {
@@ -24,11 +32,18 @@ export function OwnerDot({ cal, size }: { cal: CalendarDef; size?: 'lg' }) {
   );
 }
 
+/** "Owned by Jamie" / "Shared (Jamie & Sam)" (mockup sidebar subtitles). */
+export function ownershipText(cal: CalendarDef): string {
+  const owner = ownerOf(cal);
+  return owner ? `Owned by ${owner.name}` : `Shared (${MEMBERS.jamie.name} & ${MEMBERS.sam.name})`;
+}
+
 export function eventAriaLabel(e: CalEvent, cal: CalendarDef): string {
   const owner = ownerOf(cal);
   const who = owner ? `${cal.name}, ${owner.name}’s calendar` : `${cal.name}, shared calendar`;
-  const when = e.allDay ? `${formatFullDate(e.start)}, all day` : `${formatFullDate(e.start)}, ${formatTimeRange(e.start, e.end).replace('–', 'to')}`;
-  return `${e.title}. ${when}. ${who}${e.location ? `. ${e.location}` : ''}`;
+  const range = formatTimeRange(e.start, e.end).replace('–', 'to').replace(/ \(\+1\)$/, ' the next day');
+  const when = e.allDay ? `${formatFullDate(e.start)}, all day` : `${formatFullDate(e.start)}, ${range}`;
+  return `${eventLabel(e, cal, MEMBERS).list}. ${when}. ${who}${e.location ? `. ${e.location}` : ''}`;
 }
 
 export function Switch({
@@ -96,20 +111,48 @@ export function Segmented<T extends string>({
   );
 }
 
-export function BrandMark({ className }: { className?: string }) {
-  // Original mark: two interlocking rings (two partners, one shared rhythm).
+/**
+ * SYNC LIFE app icon, after the mockup: a cyan calendar with binder rings framing
+ * a household of three. Original artwork (no third-party assets).
+ */
+export function AppIcon({ className, title }: { className?: string; title?: string }) {
+  const id = useId().replace(/:/g, '');
   return (
-    <svg className={className} viewBox="0 0 40 40" aria-hidden="true">
+    <svg className={className} viewBox="0 0 48 48" aria-hidden={title ? undefined : 'true'} role={title ? 'img' : undefined} aria-label={title}>
       <defs>
-        <linearGradient id="bm-g" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#16D9CE" />
-          <stop offset="1" stopColor="#4389EE" />
+        <linearGradient id={`${id}-g`} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#3BE7F5" />
+          <stop offset="1" stopColor="#1689E6" />
         </linearGradient>
       </defs>
-      <rect x="1" y="1" width="38" height="38" rx="11" fill="url(#bm-g)" />
-      <circle cx="16" cy="20" r="7.5" fill="none" stroke="#04211F" strokeWidth="3" />
-      <circle cx="24" cy="20" r="7.5" fill="none" stroke="#FFFFFF" strokeWidth="3" strokeOpacity="0.92" />
+      <rect x="4.5" y="9" width="39" height="34.5" rx="8.5" fill="#0B2333" stroke={`url(#${id}-g)`} strokeWidth="3.4" />
+      <rect x="12.2" y="3.6" width="4.6" height="10" rx="2.3" fill={`url(#${id}-g)`} />
+      <rect x="21.7" y="3.6" width="4.6" height="10" rx="2.3" fill={`url(#${id}-g)`} />
+      <rect x="31.2" y="3.6" width="4.6" height="10" rx="2.3" fill={`url(#${id}-g)`} />
+      <g fill="#FFFFFF">
+        <circle cx="24" cy="22.6" r="4.3" />
+        <path d="M15.9 36.4c0-4.6 3.6-8.1 8.1-8.1s8.1 3.5 8.1 8.1v1H15.9z" />
+        <circle cx="14.6" cy="25.4" r="3.2" opacity="0.92" />
+        <path d="M8.8 37.4c0-3.6 2.6-6.4 5.8-6.4 1.3 0 2.4.4 3.3 1.1-1.4 1.5-2.2 3.4-2.2 5.3z" opacity="0.92" />
+        <circle cx="33.4" cy="25.4" r="3.2" opacity="0.92" />
+        <path d="M39.2 37.4c0-3.6-2.6-6.4-5.8-6.4-1.3 0-2.4.4-3.3 1.1 1.4 1.5 2.2 3.4 2.2 5.3z" opacity="0.92" />
+      </g>
     </svg>
+  );
+}
+
+/** Square checkbox filled with the calendar colour (mockup sidebar and mobile calendar list). */
+export function CalCheckbox({ id, checked, onChange, label, describedBy }: { id: CalendarId; checked: boolean; onChange: () => void; label?: string; describedBy?: string }) {
+  return (
+    <input
+      type="checkbox"
+      className="cal-check"
+      style={calVars(id)}
+      checked={checked}
+      onChange={onChange}
+      aria-label={label}
+      aria-describedby={describedBy}
+    />
   );
 }
 

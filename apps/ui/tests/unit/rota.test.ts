@@ -3,11 +3,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IDS } from '@synclife/contracts/fixtures';
 import { parseEventDraft, type BatchOperation } from '@synclife/contracts';
-import { planImport, recognitionFingerprint, rowIssues, rowStatus, sampleRecognition, type ImportContext, type Recognition } from '../../src/domain/rota';
-import { demoAnchor } from '../../src/data/demo';
+import {
+  planImport,
+  recognitionFingerprint,
+  rowIssues,
+  rowStatus,
+  sampleRecognition,
+  uncertainTime,
+  type ImportContext,
+  type Recognition,
+} from '../../src/domain/rota';
+import { demoAnchor, DEFAULT_CALENDARS } from '../../src/data/demo';
 import { buildSeedEvents, createDemoWorld } from '../../src/data/seed';
 import { canImportRota } from '../../src/domain/permissions';
-import { DEFAULT_CALENDARS } from '../../src/data/demo';
+import { dateKey } from '../../src/domain/dates';
 import { sequentialUuids } from '../../src/domain/ids';
 import { demoHouseholdIndex } from '../../src/model/household';
 import { toViewEvents } from '../../src/model/mapping';
@@ -15,23 +24,25 @@ import { engine } from '../../src/services/engine';
 import { createMockRepository, MockServer } from '../../src/adapters/mockRepository';
 
 const events = toViewEvents(buildSeedEvents(NOW), demoHouseholdIndex(), NOW, engine);
-const sample = () => sampleRecognition(demoAnchor(NOW), 'Sam', 'sample', true);
+const samSample = () => sampleRecognition(demoAnchor(NOW), 'sam', 'Sam', 'sample', true);
+const jamieSample = () => sampleRecognition(demoAnchor(NOW), 'jamie', 'Jamie', 'sample', true);
 const uuid = sequentialUuids('e000');
-const ctx = (batchId: string): ImportContext => ({
-  calendarId: 'sam-work',
-  calendarUuid: IDS.samWork,
+const ctx = (batchId: string, calendar: 'sam-work' | 'jamie-work' = 'sam-work'): ImportContext => ({
+  calendarId: calendar,
+  calendarUuid: calendar === 'sam-work' ? IDS.samWork : IDS.jamieWork,
   batchId,
-  sourceFingerprint: recognitionFingerprint(sample()),
+  sourceFingerprint: recognitionFingerprint(calendar === 'sam-work' ? samSample() : jamieSample()),
   zone: 'Europe/London',
   newId: uuid,
+  location: calendar === 'sam-work' ? 'Ward 7' : 'City Depot',
 });
-/** Answers the three planted questions in the sample (illegible end, unreadable code, cancellation). */
+/** Answers the three planted questions in Sam's sample (illegible end, unreadable code, missing shift). */
 function answered(decision: 'keep' | 'remove'): Recognition {
-  const rec = sample();
-  rec.rows[8]!.end = { value: 15 * 60, confidence: 'high' };
+  const rec = samSample();
+  rec.rows[8]!.end = { value: 16 * 60, confidence: 'high' };
   rec.rows[13]!.code = { value: 'N', confidence: 'high' };
-  rec.rows[13]!.start = { value: 21 * 60, confidence: 'high' };
-  rec.rows[13]!.end = { value: 7 * 60 + 30, confidence: 'high' };
+  rec.rows[13]!.start = { value: 22 * 60, confidence: 'high' };
+  rec.rows[13]!.end = { value: 6 * 60, confidence: 'high' };
   rec.rows[5]!.decision = decision;
   return rec;
 }
@@ -47,24 +58,51 @@ function summary(rec: Recognition, calendarId: 'sam-work' | 'jamie-work') {
   return { counts, issues };
 }
 
-test('sample rota vs Sam’s published rota: duplicates, a change, a cancellation and new shifts', () => {
-  const { counts, issues } = summary(sample(), 'sam-work');
-  // Rows 7-9 and 13 are new shifts; row 10 is annual leave; five rest days.
-  assert.deepEqual(counts, { duplicate: 2, changed: 1, off: 5, cancelled: 1, new: 4, leave: 1 });
-  assert.equal(issues, 3, 'cancellation decision + illegible end time + unreadable code');
+test('Jamie’s sample is the mockup rota: w/c 7 Dec, five rows, Friday uncertain at 67%', () => {
+  const rec = jamieSample();
+  assert.equal(rec.title, 'Work Rota – w/c 7 Dec 2026');
+  assert.deepEqual(
+    rec.rows.map((r) => [dateKey(r.date), r.code.value]),
+    [
+      ['2026-12-07', 'D'],
+      ['2026-12-08', 'N'],
+      ['2026-12-09', 'N'],
+      ['2026-12-10', 'OFF'],
+      ['2026-12-11', 'D'],
+    ],
+  );
+  assert.deepEqual(
+    rec.rows.map((r) => rowStatus(r, events, 'jamie-work')),
+    ['new', 'new', 'duplicate', 'off', 'changed'],
+    'Wed 9 Dec night is already in the calendar; Fri 11 Dec changes Night -> Day',
+  );
+  assert.deepEqual(rec.rows.map(uncertainTime), [null, null, null, null, 67]);
+  assert.equal(summary(rec, 'jamie-work').issues, 0, 'an uncertain time is flagged for checking but does not block');
+  const plan = planImport(rec, events, ctx(uuid(), 'jamie-work'));
+  assert.deepEqual(plan.counts, { added: 3, changed: 1, removed: 0, skipped: 1 });
+  const off = plan.creates.find((d) => d.shiftCode === 'OFF')!;
+  assert.deepEqual(off.timing === 'all-day' && [off.startDate, off.endDate, off.kind, off.title], ['2026-12-10', '2026-12-11', 'other', 'OFF']);
+  assert.equal(plan.updates[0]!.patch.shiftCode, 'D');
+  assert.ok(plan.creates.every((d) => d.calendarId === IDS.jamieWork && parseEventDraft(d).ok));
+  assert.ok(plan.creates.filter((d) => d.timing === 'timed').every((d) => d.location === 'City Depot'));
+});
+
+test('Sam’s sample vs the published rota: a duplicate, a change, a missing shift and new shifts', () => {
+  const { counts, issues } = summary(samSample(), 'sam-work');
+  assert.deepEqual(counts, { off: 4, changed: 1, new: 6, cancelled: 1, duplicate: 1, leave: 1 });
+  assert.equal(issues, 3, 'missing-shift decision + illegible end time + unreadable code');
 });
 
 test('unknown fields are never invented: unreadable cells stay null', () => {
-  const rec = sample();
+  const rec = samSample();
   assert.equal(rec.rows[13]!.code.value, null);
   assert.equal(rec.rows[13]!.start.value, null);
   assert.equal(rec.rows[8]!.end.value, null);
-  assert.equal(rec.rows[8]!.source, 'E*');
+  assert.equal(rec.rows[8]!.source, 'D*');
 });
 
-test('absent shifts are only removed after an explicit "remove" decision', () => {
-  const b1 = uuid();
-  const keep = planImport(answered('keep'), events, ctx(b1));
+test('shifts missing from the new rota are only removed after an explicit "remove" decision', () => {
+  const keep = planImport(answered('keep'), events, ctx(uuid()));
   assert.equal(keep.counts.removed, 0);
   assert.equal(keep.deletes.length, 0, 'nothing is removed without a decision');
   assert.equal(keep.updates.length, 1, 'only the changed shift is replaced (updated in place)');
@@ -73,19 +111,20 @@ test('absent shifts are only removed after an explicit "remove" decision', () =>
   const remove = planImport(answered('remove'), events, ctx(b2));
   assert.equal(remove.counts.removed, 1);
   assert.equal(remove.counts.changed, 1);
-  assert.equal(remove.counts.added, 5, '4 new shifts + 1 annual leave day');
+  assert.equal(remove.counts.added, 11, '6 new shifts + 4 rest days + 1 annual leave day');
   assert.equal(remove.deletes.length, 1);
+  assert.equal(dateKey(remove.deletes[0]!.start), '2027-01-02');
   assert.ok(remove.creates.every((d) => d.calendarId === IDS.samWork && d.source?.type === 'rota-import' && d.source.importBatchId === b2));
   assert.ok(remove.creates.every((d) => parseEventDraft(d).ok), 'valid contract drafts');
   const update = remove.updates[0]!;
   assert.equal(update.existing.calendarId, 'sam-work');
   assert.equal(update.existing.revision, 1, 'sent as expectedRevision');
   assert.equal(update.patch.shiftCode, 'L');
-  const night = remove.creates.find((d) => d.shiftCode === 'N' && d.timing === 'timed' && d.start.startsWith('2026-12-20'))!;
+  const night = remove.creates.find((d) => d.shiftCode === 'N' && d.timing === 'timed' && d.start.startsWith('2027-01-08'))!;
   assert.ok(night && night.timing === 'timed');
-  assert.equal(night.end, '2026-12-21T07:30:00Z', 'night shift ends the next morning');
+  assert.equal(night.end, '2027-01-09T06:00:00Z', 'night shift ends the next morning');
   const leave = remove.creates.find((d) => d.kind === 'leave')!;
-  assert.deepEqual(leave.timing === 'all-day' && [leave.startDate, leave.endDate], ['2026-12-17', '2026-12-18']);
+  assert.deepEqual(leave.timing === 'all-day' && [leave.startDate, leave.endDate], ['2027-01-07', '2027-01-08']);
 });
 
 test('SCENARIOS.duplicateImport: importing the same rota twice yields only duplicates and no writes', async () => {
@@ -104,13 +143,13 @@ test('SCENARIOS.duplicateImport: importing the same rota twice yields only dupli
   const after = toViewEvents(pulled.value.events, demoHouseholdIndex(IDS.sam), NOW, engine);
   const again = answered('remove');
   const statuses = again.rows.map((r) => rowStatus(r, after, 'sam-work'));
-  assert.ok(statuses.every((st) => st === 'duplicate' || st === 'off'), statuses.join(','));
+  assert.ok(statuses.every((st) => st === 'duplicate'), statuses.join(','));
   const second = planImport(again, after, ctx(uuid()));
   assert.equal(second.creates.length + second.updates.length + second.deletes.length, 0, 'no writes the second time');
 });
 
 test('excluded rows are skipped and do not block import', () => {
-  const rec = sample();
+  const rec = samSample();
   for (const i of [5, 8, 13]) rec.rows[i]!.include = false;
   assert.equal(summary(rec, 'sam-work').issues, 0);
 });

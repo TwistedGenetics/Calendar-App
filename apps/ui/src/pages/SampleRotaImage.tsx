@@ -116,7 +116,7 @@ export function SampleRotaImage({ dates, codes, personLabel, focusColumn }: Prop
       />
 
       <text x={left} y={height - 30} fontSize="9.5" fill="#3E4652" fontFamily="Inter, Arial, sans-serif">
-        KEY: E 07:00–15:00 · L 13:30–21:30 · N 21:00–07:30 · LD 07:30–20:00 · OFF rest · AL annual leave
+        KEY: D 08:00–16:00 · L 14:00–22:00 · N 22:00–06:00 · OFF rest day · AL annual leave
       </text>
       <text x={left} y={height - 14} fontSize="9" fill="#5A6472" fontFamily="Inter, Arial, sans-serif">
         Other staff redacted on this device before review.

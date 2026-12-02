@@ -110,10 +110,14 @@ test('days beyond published rota coverage are UNKNOWN, never free', () => {
   assert.equal(unknown.windows.length, 0);
 });
 
-test('demo fortnight: 13 known days then Mon 14 Dec unknown', () => {
-  const range = computeRange(NOW, 14, source(buildSeedEvents(NOW)), DEFAULT_TOGETHER, demoCoverage(NOW));
+test('demo: Sam’s published rota ends Sun 3 Jan 2027, so Mon 4 Jan onwards is unknown (not free)', () => {
+  const range = computeRange(NOW, 35, source(buildSeedEvents(NOW)), DEFAULT_TOGETHER, demoCoverage(NOW));
+  assert.equal(demoCoverage(NOW).sam, '2027-01-03');
   assert.equal(range.filter((d) => d.status === 'unknown').length, 1);
-  assert.equal(range[13]!.status, 'unknown');
+  assert.equal(range[34]!.status, 'unknown');
+  assert.deepEqual(range[34]!.unknownFor, ['sam']);
   const next = upcomingWindows(range, NOW, 3);
   assert.ok(next.length === 3 && next.every((w) => w.start >= NOW));
+  // Today: Jamie's Day shift ends 16:00 (+30 min travel); Sam is not working.
+  assert.deepEqual([formatTime(next[0]!.start), formatTime(next[0]!.end), next[0]!.minutes], ['16:30', '22:30', 360]);
 });

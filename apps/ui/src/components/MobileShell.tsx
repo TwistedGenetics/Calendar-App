@@ -1,160 +1,244 @@
-import { useMemo, type ReactNode } from 'react';
-import { LuCalendarDays, LuChevronLeft, LuChevronRight, LuHeartHandshake, LuLayers, LuPlus, LuScanLine, LuSettings } from 'react-icons/lu';
-import { useStore, useVisibleEvents } from '../state/store';
-import type { CalendarId, Route, ViewMode } from '../domain/types';
+// Mobile (iPhone / Android) shell following the owner's mockup: a first-launch
+// welcome screen; a top bar with a calendar icon (opens navigation), the month
+// title and "+"; Month | Agenda | Availability; and full-screen sub-screens with a
+// back arrow. The mockup has no bottom tab bar (a recorded deviation from
+// DESIGN.md for the owner to confirm).
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  dateKey,
-  formatFullDate,
-  formatShortDate,
-  formatTimeRange,
-  formatWeekRange,
-  formatWeekdayLong,
-  isSameDay,
-  isSameMonth,
-  monthGrid,
-  startOfDay,
-  weekDays,
-} from '../domain/dates';
-import { CALENDAR_ORDER } from '../data/demo';
-import { calVars, eventAriaLabel, OwnerDot, Segmented } from './ui';
+  LuCalendarDays,
+  LuCamera,
+  LuChevronLeft,
+  LuChevronRight,
+  LuEllipsis,
+  LuHeart,
+  LuLayers,
+  LuLock,
+  LuPlus,
+  LuSettings,
+  LuUsers,
+  LuX,
+} from 'react-icons/lu';
+import { useStore, useVisibleEvents } from '../state/store';
+import type { CalendarId, Route } from '../domain/types';
+import { dateKey, formatFullDate, formatShortDate, isSameDay, isSameMonth, monthGrid, startOfDay } from '../domain/dates';
+import { CALENDAR_ORDER, MEMBERS } from '../data/demo';
+import { AppIcon, CalCheckbox, calVars } from './ui';
 import { periodTitle } from './Toolbar';
 import { SyncStatus } from './SyncStatus';
 import { eventsForMonthDay, WEEKDAYS } from './MonthView';
-import { TimeGrid } from './TimeGrid';
-import { AgendaView } from './AgendaView';
+import { AgendaRow, AgendaView } from './AgendaView';
 import { newEventDraft } from './EventDialog';
-import { useTogether } from './RightRail';
-import { TogetherPage } from '../pages/TogetherPage';
+import { MobileTopBar } from './MobileBar';
+import { AvailabilityStrips, SuggestedTogether } from './Availability';
 import { RotaPage } from '../pages/RotaPage';
 import { CalendarsPage } from '../pages/CalendarsPage';
 import { SettingsPage } from '../pages/SettingsPage';
-import type { CalEvent } from '../domain/types';
 
-const MOBILE_VIEWS: { value: ViewMode; label: string }[] = [
-  { value: 'month', label: 'Month' },
-  { value: 'agenda', label: 'Agenda' },
-  { value: 'week', label: 'Week' },
-  { value: 'day', label: 'Day' },
-];
+type Tab = 'month' | 'agenda' | 'availability';
 
-const TABS: { route: Route; label: string; icon: ReactNode }[] = [
-  { route: 'calendar', label: 'Calendar', icon: <LuCalendarDays /> },
-  { route: 'together', label: 'Together', icon: <LuHeartHandshake /> },
-  { route: 'rota', label: 'Scan', icon: <LuScanLine /> },
-  { route: 'calendars', label: 'Calendars', icon: <LuLayers /> },
-  { route: 'settings', label: 'Settings', icon: <LuSettings /> },
+const MENU: { route: Route; label: string; icon: ReactNode }[] = [
+  { route: 'calendar', label: 'Calendar', icon: <LuCalendarDays aria-hidden="true" /> },
+  { route: 'together', label: 'Together Time', icon: <LuHeart aria-hidden="true" /> },
+  { route: 'rota', label: 'Rota Import', icon: <LuCamera aria-hidden="true" /> },
+  { route: 'calendars', label: 'Calendars', icon: <LuLayers aria-hidden="true" /> },
+  { route: 'settings', label: 'Settings', icon: <LuSettings aria-hidden="true" /> },
 ];
 
 export function MobileShell() {
   const { state, dispatch } = useStore();
+  const back = () => dispatch({ type: 'navigate', route: 'calendar' });
+  if (!state.welcomed) return <Welcome />;
+  const tab: Tab | null = state.route === 'availability' ? 'availability' : state.route === 'calendar' ? (state.view === 'agenda' ? 'agenda' : 'month') : null;
   return (
     <div className="app" data-layout="mobile" aria-busy={state.loading}>
-      {state.route === 'calendar' ? <MobileCalendarHeader /> : <div style={{ height: 'calc(env(safe-area-inset-top, 0px) + 0.75rem)' }} />}
-      <SyncStatus placement="mobile" />
-      <main className="m-main" id="main">
-        {state.route === 'calendar' ? <MobileCalendarBody /> : null}
-        {state.route === 'together' ? <TogetherPage compact /> : null}
-        {state.route === 'rota' ? <RotaPage mobile /> : null}
-        {state.route === 'calendars' ? <CalendarsPage /> : null}
-        {state.route === 'settings' ? <SettingsPage mobile /> : null}
-      </main>
-      <nav className="bottom-nav" aria-label="Main navigation">
-        {TABS.map((t) => (
-          <button
-            key={t.route}
-            type="button"
-            className="bn-item"
-            aria-current={state.route === t.route ? 'page' : undefined}
-            onClick={() => dispatch({ type: 'navigate', route: t.route })}
-          >
-            {t.route === 'rota' ? <span className="bn-scan">{t.icon}</span> : t.icon}
-            {t.label}
-          </button>
-        ))}
-      </nav>
+      {tab ? <MobileCalendar tab={tab} /> : null}
+      {state.route === 'together' ? (
+        <div className="m-screen">
+          <MobileTopBar title="Together Time" onBack={back} backLabel="Back to calendar" />
+          <SyncStatus placement="mobile" />
+          <main className="m-screen-body m-pad" id="main">
+            <MobileAvailability />
+          </main>
+        </div>
+      ) : null}
+      {state.route === 'rota' ? (
+        <main className="m-main" id="main">
+          <RotaPage mobile />
+        </main>
+      ) : null}
+      {state.route === 'calendars' || state.route === 'settings' ? (
+        <div className="m-screen">
+          <MobileTopBar title={state.route === 'calendars' ? 'Calendars' : 'Settings'} onBack={back} backLabel="Back to calendar" />
+          <SyncStatus placement="mobile" />
+          <main className="m-screen-body m-page" id="main">
+            {state.route === 'calendars' ? <CalendarsPage /> : <SettingsPage mobile />}
+          </main>
+        </div>
+      ) : null}
     </div>
   );
 }
 
-function mobileTitle(view: ViewMode, cursor: Date): string {
-  if (view === 'day') return formatShortDate(cursor);
-  if (view === 'week') return formatWeekRange(cursor).replace(/ \d{4}$/, '');
-  return periodTitle('month', cursor);
-}
-
-function MobileCalendarHeader() {
-  const { state, dispatch } = useStore();
+/** First launch (mockup screen 1). Get Started opens the synthetic demo. */
+function Welcome() {
+  const { dispatch } = useStore();
+  const [accounts, setAccounts] = useState(false);
   return (
-    <header className="m-header">
-      <div className="m-head-row">
-        <h1 className="m-title" aria-live="polite">
-          {mobileTitle(state.view, state.cursor)}
-        </h1>
-        <button type="button" className="btn btn-sm" onClick={() => dispatch({ type: 'today' })} style={{ minHeight: '2.5rem' }}>
-          Today
+    <div className="app welcome" data-layout="mobile" aria-busy="false">
+      <main className="welcome-body" id="main">
+        <AppIcon className="welcome-icon" />
+        <h1 className="welcome-title">SYNC LIFE</h1>
+        <p className="welcome-sub">The Shared Household Calendar</p>
+        <ul className="welcome-list">
+          <li>
+            <span className="welcome-tile">
+              <LuCalendarDays aria-hidden="true" />
+            </span>
+            Work (your own)
+          </li>
+          <li>
+            <span className="welcome-tile">
+              <LuUsers aria-hidden="true" />
+            </span>
+            Family (shared)
+          </li>
+          <li>
+            <span className="welcome-tile">
+              <LuHeart aria-hidden="true" />
+            </span>
+            Together Time
+          </li>
+        </ul>
+        <button type="button" className="btn btn-primary btn-lg btn-block welcome-start" onClick={() => dispatch({ type: 'welcome' })}>
+          Get Started
         </button>
-        <button
-          type="button"
-          className="icon-btn m-add"
-          aria-label="New event"
-          onClick={() => dispatch({ type: 'openDialog', dialog: { kind: 'editor', draft: newEventDraft(state, state.cursor) } })}
-        >
-          <LuPlus />
+        <button type="button" className="welcome-link" aria-expanded={accounts} onClick={() => setAccounts((v) => !v)}>
+          Sign in or Create Account
         </button>
-      </div>
-      <div className="m-head-row">
-        <button type="button" className="icon-btn" aria-label="Previous" onClick={() => dispatch({ type: 'step', dir: -1 })}>
-          <LuChevronLeft />
-        </button>
-        <Segmented<ViewMode> className="m-views" label="Calendar view" value={state.view} onChange={(view) => dispatch({ type: 'setView', view })} options={MOBILE_VIEWS} />
-        <button type="button" className="icon-btn" aria-label="Next" onClick={() => dispatch({ type: 'step', dir: 1 })}>
-          <LuChevronRight />
-        </button>
-      </div>
-    </header>
+        {accounts ? (
+          <p className="welcome-note" role="status">
+            Accounts, partner invites and sync arrive in Phase 3. This prototype has no sign-in: Get Started opens a synthetic demo household (Jamie &amp; Sam) on this device only.
+          </p>
+        ) : null}
+      </main>
+    </div>
   );
 }
 
-function MobileCalendarBody() {
-  const { state } = useStore();
-  switch (state.view) {
-    case 'month':
-      return <MobileMonth />;
-    case 'week':
-      return <MobileWeek />;
-    case 'day':
-      return (
-        <div style={{ height: '100%', display: 'flex', flexDirection: 'column', paddingTop: '0.25rem' }}>
-          <TimeGrid mode="day" />
+function MenuSheet({ onClose }: { onClose: () => void }) {
+  const { state, dispatch } = useStore();
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div className="m-menu-scrim" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="m-menu" role="dialog" aria-modal="true" aria-label="Menu" ref={ref}>
+        <div className="m-menu-head">
+          <AppIcon className="m-menu-icon" />
+          <span>SYNC LIFE</span>
+          <button type="button" className="m-icon" aria-label="Close menu" onClick={onClose}>
+            <LuX aria-hidden="true" />
+          </button>
         </div>
-      );
-    case 'agenda':
-      return <AgendaView days={21} />;
-  }
+        <nav aria-label="Main navigation">
+          {MENU.map((m) => (
+            <button
+              key={m.route}
+              type="button"
+              className="m-menu-item"
+              aria-current={state.route === m.route ? 'page' : undefined}
+              onClick={() => {
+                dispatch({ type: 'navigate', route: m.route });
+                onClose();
+              }}
+            >
+              {m.icon}
+              {m.label}
+            </button>
+          ))}
+        </nav>
+        <p className="m-menu-who">
+          Viewing as {MEMBERS[state.currentUser].name} (demo). Switch in Settings › Prototype.
+        </p>
+      </div>
+    </div>
+  );
 }
 
-function MobileEventCard({ event: e }: { event: CalEvent }) {
+function MobileCalendar({ tab }: { tab: Tab }) {
   const { state, dispatch } = useStore();
-  const cal = state.calendars[e.calendarId];
+  const [menu, setMenu] = useState(false);
+  const setTab = (t: Tab) => {
+    if (t === 'availability') dispatch({ type: 'navigate', route: 'availability' });
+    else dispatch({ type: 'setView', view: t });
+  };
   return (
-    <button
-      type="button"
-      className="m-event"
-      style={calVars(e.calendarId)}
-      aria-label={eventAriaLabel(e, cal)}
-      onClick={() => dispatch({ type: 'openDialog', dialog: { kind: 'event', id: e.id } })}
-    >
-      <span className="bar" aria-hidden="true" />
-      <span style={{ minWidth: 0 }}>
-        <span className="title" style={{ display: 'block' }}>
-          {e.title}
-        </span>
-        <span className="sub">
-          {e.allDay ? 'All day' : formatTimeRange(e.start, e.end)} · {cal.name}
-        </span>
-      </span>
-      <OwnerDot cal={cal} />
-    </button>
+    <>
+      <header className="m-head">
+        <div className="m-topbar">
+          <button type="button" className="m-icon m-cal-icon" aria-label="Menu" aria-haspopup="dialog" aria-expanded={menu} onClick={() => setMenu(true)}>
+            <LuCalendarDays aria-hidden="true" />
+          </button>
+          <div className="m-title-wrap">
+            <button type="button" className="m-step" aria-label="Previous month" onClick={() => dispatch({ type: 'step', dir: -1 })}>
+              <LuChevronLeft aria-hidden="true" />
+            </button>
+            <h1 className="m-topbar-title" aria-live="polite">
+              {periodTitle('month', state.cursor)}
+            </h1>
+            <button type="button" className="m-step" aria-label="Next month" onClick={() => dispatch({ type: 'step', dir: 1 })}>
+              <LuChevronRight aria-hidden="true" />
+            </button>
+          </div>
+          <button
+            type="button"
+            className="m-icon"
+            aria-label="New event"
+            onClick={() => dispatch({ type: 'openDialog', dialog: { kind: 'editor', draft: newEventDraft(state, state.cursor) } })}
+          >
+            <LuPlus aria-hidden="true" />
+          </button>
+        </div>
+        <div className="segmented m-tabs" role="group" aria-label="Calendar view">
+          {(['month', 'agenda', 'availability'] as Tab[]).map((t) => (
+            <button key={t} type="button" aria-pressed={tab === t} onClick={() => setTab(t)}>
+              {t === 'month' ? 'Month' : t === 'agenda' ? 'Agenda' : 'Availability'}
+            </button>
+          ))}
+        </div>
+      </header>
+      <SyncStatus placement="mobile" />
+      <main className="m-main" id="main">
+        {tab === 'month' ? <MobileMonth /> : null}
+        {tab === 'agenda' ? (
+          <div className="m-pad">
+            <AgendaView days={21} from={state.now} />
+          </div>
+        ) : null}
+        {tab === 'availability' ? (
+          <div className="m-pad">
+            <MobileAvailability />
+          </div>
+        ) : null}
+      </main>
+      {menu ? <MenuSheet onClose={() => setMenu(false)} /> : null}
+    </>
+  );
+}
+
+/** Mockup screen 6: week selector, strips, legend, Suggested Together Time, Find Next Slot. */
+function MobileAvailability() {
+  return (
+    <div className="m-avail">
+      <AvailabilityStrips />
+      <SuggestedTogether />
+    </div>
   );
 }
 
@@ -165,88 +249,93 @@ function MobileMonth() {
   const today = startOfDay(state.now);
   const selected = state.cursor;
   const dayEvents = eventsForMonthDay(events, selected);
-  const [availability] = useTogether(1, selected);
   return (
     <>
       <div className="m-month">
         <div className="m-month-head" aria-hidden="true">
           {WEEKDAYS.map((d) => (
-            <div key={d}>{d.slice(0, 1)}</div>
+            <div key={d}>{d}</div>
           ))}
         </div>
         <div className="m-month-grid" role="grid" aria-label={periodTitle('month', state.cursor)}>
-          {weeks.flat().map((day) => {
-            const evs = eventsForMonthDay(events, day);
-            const cals = CALENDAR_ORDER.filter((id) => evs.some((e) => e.calendarId === id)) as CalendarId[];
-            const cls = ['m-day', isSameMonth(day, state.cursor) ? '' : 'outside', isSameDay(day, today) ? 'today' : '', isSameDay(day, selected) ? 'selected' : ''].join(' ');
-            return (
-              <button
-                key={dateKey(day)}
-                type="button"
-                role="gridcell"
-                className={cls}
-                aria-selected={isSameDay(day, selected)}
-                aria-label={`${formatFullDate(day)}, ${evs.length} event${evs.length === 1 ? '' : 's'}`}
-                onClick={() => dispatch({ type: 'setCursor', date: day })}
-              >
-                <span className="m-day-num">{day.getDate()}</span>
-                <span className="m-dots" aria-hidden="true">
-                  {cals.map((id) => (
-                    <span key={id} style={calVars(id)} />
-                  ))}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-      <div className="m-dayhead">
-        <h2>{isSameDay(selected, today) ? `Today · ${formatFullDate(selected).split(' ').slice(1).join(' ')}` : formatFullDate(selected)}</h2>
-        <span className="muted" style={{ fontSize: '0.875rem' }}>
-          {dayEvents.length} event{dayEvents.length === 1 ? '' : 's'}
-        </span>
-      </div>
-      {availability && availability.status !== 'unknown' && availability.windows.length > 0 ? (
-        <div style={{ padding: '0 1rem 0.6rem', display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-          {availability.windows.map((w) => (
-            <span key={w.start.toISOString()} className="badge accent">
-              <LuHeartHandshake aria-hidden="true" />
-              Free together {formatTimeRange(w.start, w.end)}
-            </span>
+          {weeks.map((week) => (
+            <div key={dateKey(week[0]!)} role="row" className="m-month-row">
+              {week.map((day) => {
+                if (!isSameMonth(day, state.cursor)) return <span key={dateKey(day)} role="gridcell" className="m-day empty" aria-hidden="true" />;
+                const evs = eventsForMonthDay(events, day);
+                const cals = CALENDAR_ORDER.filter((id) => evs.some((e) => e.calendarId === id)) as CalendarId[];
+                const cls = ['m-day', isSameDay(day, today) ? 'today' : '', isSameDay(day, selected) ? 'selected' : ''].join(' ');
+                return (
+                  <button
+                    key={dateKey(day)}
+                    type="button"
+                    role="gridcell"
+                    className={cls}
+                    aria-selected={isSameDay(day, selected)}
+                    aria-label={`${formatFullDate(day)}${isSameDay(day, today) ? ', today' : ''}, ${evs.length} event${evs.length === 1 ? '' : 's'}`}
+                    onClick={() => dispatch({ type: 'setCursor', date: day })}
+                  >
+                    <span className="m-day-num">{day.getDate()}</span>
+                    <span className="m-dots" aria-hidden="true">
+                      {cals.map((id) => (
+                        <span key={id} style={calVars(id)} />
+                      ))}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           ))}
         </div>
-      ) : null}
-      <div className="m-list">
-        {dayEvents.length === 0 ? <p className="muted">Nothing planned.</p> : null}
-        {dayEvents.map((e) => (
-          <MobileEventCard key={e.id} event={e} />
-        ))}
       </div>
+      <MobileCalendarList />
+      <section className="m-dayhead" aria-labelledby="m-day-title">
+        <h2 id="m-day-title">
+          {isSameDay(selected, today) ? (
+            <>
+              Today <span aria-hidden="true">•</span> <span className="agenda-today">{formatShortDate(selected).replace(',', '')}</span>
+            </>
+          ) : (
+            formatShortDate(selected).replace(',', '')
+          )}
+        </h2>
+        <div className="agenda-list">
+          {dayEvents.length === 0 ? <p className="muted">Nothing planned.</p> : null}
+          {dayEvents.map((e) => (
+            <AgendaRow key={e.id} event={e} />
+          ))}
+        </div>
+      </section>
     </>
   );
 }
 
-function MobileWeek() {
-  const { state } = useStore();
-  const events = useVisibleEvents();
-  const today = startOfDay(state.now);
+/** Calendar list under the month grid (mockup): checkbox, name, lock or people, "⋯". */
+function MobileCalendarList() {
+  const { state, dispatch } = useStore();
   return (
-    <div className="m-week">
-      {weekDays(state.cursor).map((day) => {
-        const evs = eventsForMonthDay(events, day);
+    <ul className="m-cal-list" aria-label="Calendars">
+      {CALENDAR_ORDER.map((id) => {
+        const cal = state.calendars[id];
+        const whose = cal.kind === 'family' ? 'shared' : cal.ownerId === state.currentUser ? 'mine' : `${MEMBERS[cal.ownerId!].name}’s`;
         return (
-          <section key={dateKey(day)} className={`m-week-day ${isSameDay(day, today) ? 'today' : ''}`} aria-label={formatFullDate(day)}>
-            <h3>
-              {isSameDay(day, today) ? 'Today · ' : ''}
-              {formatWeekdayLong(day)} {day.getDate()}
-            </h3>
-            <div className="m-list" style={{ padding: 0 }}>
-              {evs.length === 0 ? <p className="muted">Nothing planned.</p> : evs.map((e) => <MobileEventCard key={e.id} event={e} />)}
-            </div>
-          </section>
+          <li key={id} className="m-cal-row" style={calVars(id)}>
+            <label className="m-cal-toggle">
+              <CalCheckbox id={id} checked={cal.visible} onChange={() => dispatch({ type: 'toggleCalendar', id })} />
+              <span className="m-cal-name">
+                {cal.name} <span className="m-cal-whose">({whose})</span>
+              </span>
+            </label>
+            <span className="m-cal-kind" title={cal.kind === 'work' ? 'Only its owner can change events' : 'Both of you can edit'}>
+              {cal.kind === 'work' ? <LuLock aria-hidden="true" /> : <LuUsers aria-hidden="true" />}
+              <span className="sr-only">{cal.kind === 'work' ? 'Only its owner can change events' : 'Both of you can edit'}</span>
+            </span>
+            <button type="button" className="m-icon m-cal-more" aria-label={`${cal.name} settings`} onClick={() => dispatch({ type: 'navigate', route: 'calendars' })}>
+              <LuEllipsis aria-hidden="true" />
+            </button>
+          </li>
         );
       })}
-    </div>
+    </ul>
   );
 }
-

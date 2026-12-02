@@ -1,14 +1,20 @@
 import type { CalEvent } from '../domain/types';
-import { formatTime } from '../domain/dates';
 import { useStore } from '../state/store';
-import { LuHouse } from 'react-icons/lu';
-import { calVars, eventAriaLabel, ownerOf } from './ui';
+import { eventLabel } from '../model/labels';
+import { MEMBERS } from '../data/demo';
+import { calVars, eventAriaLabel } from './ui';
 
-export function EventPill({ event, showTime = true, continues, continued }: { event: CalEvent; showTime?: boolean; continues?: boolean; continued?: boolean }) {
+/**
+ * A filled event block in the calendar's colour with white text, as in the
+ * mockup: "Jamie – Day" over "08:00 – 16:00", "Family" over "Cinema 19:00", or a
+ * single line ("Sam – OFF"). `compact` draws one line (Week/Day all-day row).
+ */
+export function EventPill({ event, compact, continues, continued }: { event: CalEvent; compact?: boolean; continues?: boolean; continued?: boolean }) {
   const { state, dispatch } = useStore();
   const cal = state.calendars[event.calendarId];
-  const owner = ownerOf(cal);
-  const cls = ['pill', event.allDay ? 'all-day' : '', continues ? 'continues' : '', continued ? 'continued' : ''].join(' ');
+  const label = eventLabel(event, cal, MEMBERS);
+  const two = !compact && label.line2 !== null;
+  const cls = ['pill', two ? 'two-line' : '', continues ? 'continues' : '', continued ? 'continued' : ''].join(' ');
   return (
     <button
       type="button"
@@ -20,11 +26,8 @@ export function EventPill({ event, showTime = true, continues, continued }: { ev
         dispatch({ type: 'openDialog', dialog: { kind: 'event', id: event.id } });
       }}
     >
-      <span className="pill-flag" aria-hidden="true" title={owner ? `${owner.name}’s` : 'Shared'}>
-        {owner ? owner.initials : <LuHouse />}
-      </span>
-      {showTime && !event.allDay && !continued ? <span className="pill-time">{formatTime(event.start)}</span> : null}
-      <span className="pill-title">{continued && !event.allDay ? `↳ ${event.title}` : event.title}</span>
+      <span className="pill-title">{compact && cal.kind === 'family' ? label.list : label.line1}</span>
+      {two ? <span className="pill-sub">{label.line2}</span> : null}
     </button>
   );
 }
