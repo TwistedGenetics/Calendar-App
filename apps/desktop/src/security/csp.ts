@@ -1,25 +1,13 @@
 // Content-Security-Policy for the desktop renderer, sent as a response header
-// by the app:// protocol handler. No inline script, no inline style except
-// hash-listed stylesheets, no eval, no frames, no plugins, and network access
-// limited to the app origin plus an explicit list of https origins (empty
-// until a backend is approved).
+// by the app:// protocol handler. No inline script or style (the UI ships its
+// design tokens as static CSS, platform-002, so no hashes are needed), no eval,
+// no frames, no plugins, and network access limited to the app origin plus an
+// explicit list of https origins (empty until a backend is approved).
 import { parseUrl } from './origin';
 
 export interface CspOptions {
   /** Extra https origins the renderer may connect to (for example an approved backend). */
   connectSrc?: readonly string[];
-  /**
-   * SHA-256 hashes ("sha256-<base64>") of inline <style> elements the UI injects
-   * (its design tokens). Lets exactly those stylesheets apply without 'unsafe-inline'.
-   */
-  styleHashes?: readonly string[];
-}
-
-const CSP_HASH_PATTERN = /^sha256-[A-Za-z0-9+/]{43}=$/;
-
-export function validateCspHash(value: string): string {
-  if (!CSP_HASH_PATTERN.test(value)) throw new Error('Not a sha256 CSP hash');
-  return `'${value}'`;
 }
 
 /** Accepts only a bare https origin such as "https://api.example.com". */
@@ -43,11 +31,10 @@ export function validateHttpsOrigin(value: string): string {
 
 export function buildContentSecurityPolicy(options: CspOptions = {}): string {
   const connect = ["'self'", ...(options.connectSrc ?? []).map(validateHttpsOrigin)];
-  const style = ["'self'", ...(options.styleHashes ?? []).map(validateCspHash)];
   const directives: [string, string[]][] = [
     ['default-src', ["'none'"]],
     ['script-src', ["'self'"]],
-    ['style-src', style],
+    ['style-src', ["'self'"]],
     ['img-src', ["'self'", 'data:', 'blob:']],
     ['font-src', ["'self'"]],
     ['connect-src', connect],

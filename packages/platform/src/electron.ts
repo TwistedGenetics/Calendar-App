@@ -144,6 +144,8 @@ export function createElectronPlatform(bridge: ElectronBridge, options: Electron
     // No camera on the desktop shell: rota photos come from the phone or a file.
     secureStorage,
     notifications: {
+      // Main-process timers: reminders fire only while the app is running (it stays in the Dock).
+      deliversWhenClosed: false,
       async permission() {
         return unwrap(bridge.notificationPermission(), (v): v is 'granted' | 'denied' | 'prompt' =>
           v === 'granted' || v === 'denied' || v === 'prompt',

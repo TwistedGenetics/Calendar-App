@@ -26,6 +26,10 @@ No signing, store submission, TestFlight, public installer or paid service witho
 | Tokens | `@aparajita/capacitor-secure-storage` 8 | iOS Keychain / Android Keystore (AES-GCM). Configured with iCloud sync **off** and `afterFirstUnlockThisDeviceOnly`. **Not** `@capacitor/preferences`, which is plain UserDefaults/SharedPreferences. |
 | Reminders | `@capacitor/local-notifications` 8 | OS-scheduled, so reminders fire when the app is closed. |
 
+| On-device OCR (Android) | `@capacitor-mlkit/text-recognition` ^8.2.0 (Capawesome, Apache-2.0) | Google ML Kit Text Recognition v2 with the **bundled** Latin model: offline, no model download, image never uploaded. Gives word boxes in pixels; per-word confidence is not documented in 8.2, so a fixed 0.5 is reported (`reportsConfidence: false`). ML Kit itself is Google's free, closed-source SDK under the ML Kit terms; Google documents that it sends usage metrics (device model, app id, latency), not images. |
+| On-device OCR (iOS) | First-party plugin `native/ios/VisionTextRecognitionPlugin.swift` | Apple Vision `VNRecognizeTextRequest`. No permissively licensed Capacitor plugin returns Vision word boxes **and** confidence: `@capacitor-community/image-to-text` is Hippocratic-licensed (not permissive) and returns lines without confidence; `@jcesarmobile/capacitor-ocr` returns text and confidence without boxes; `@capacitor-mlkit/text-recognition` uses ML Kit, not Vision, on iOS. |
+| OCR scratch copy | `@capacitor/filesystem` ^8.0.0 | Writes the image to the app's private cache for the native call; deleted after every call, leftovers purged at start. |
+
 The plugins' web fallbacks store data in `localStorage`; `createCapacitorPlatform` refuses to run outside iOS/Android and `createMobilePlatform` falls back to the memory-only web adapter in a browser.
 
 ## Wiring the adapter into the UI bundle (integration step, lead + UI stream)
@@ -42,6 +46,20 @@ import { createMobilePlatform } from './src/mobile-platform';
 
 const platform = createMobilePlatform({ Capacitor, Camera, FilePicker, SecureStorage, LocalNotifications });
 ```
+
+## On-device text recognition (rota photos)
+
+`src/ocr/` maps the native results to the contract `OcrDocument` (words, confidence 0..1, pixel boxes with a top-left origin on the upright image) and returns `Result<OcrDocument>` with the same shape as the rota importer's `OcrEngine` (Stream D), so it can be passed in directly:
+
+```ts
+const ocr = await createMobileOcrEngine({ Capacitor, Filesystem, TextRecognition, VisionTextRecognition });
+// ocr?.recognize({ bytes, mimeType }) -> Result<OcrDocument>; undefined in a browser
+```
+
+- iOS: JPEG, PNG, HEIC, WebP, TIFF; Vision reports the upright size; language correction is off so codes such as `E`, `L`, `OFF` and times are read literally; one confidence per line, applied to its words.
+- Android: JPEG, PNG, WebP; the upright size is read from the file header (EXIF orientation applied), and a plugin that ignored EXIF is detected from the boxes.
+- Errors never include recognised text. The native call cannot be interrupted; an aborted call's result is discarded.
+- Wiring the iOS plugin (one-off, on a Mac, after `npx cap add ios`): add `native/ios/VisionTextRecognitionPlugin.swift` and `native/ios/SyncLifeBridgeViewController.swift` to the **App** target in Xcode, set the Bridge View Controller's custom class in `Main.storyboard` to `SyncLifeBridgeViewController`, build, then commit `ios/`. **Unverified**: the Swift was written without Xcode.
 
 ## Creating the native projects (not run in this stream)
 

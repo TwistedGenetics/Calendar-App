@@ -1,0 +1,126 @@
+# Android build (Stream E). MANUAL ONLY: never runs on push, pull request or schedule.
+# Produces an APK as a short-lived workflow artifact for the owner to sideload
+# ("Install unknown apps"; see docs/platform/ANDROID-SIDELOADING.md). Nothing is
+# uploaded to Google Play or anywhere else.
+# Signing:
+#   - If the owner added the repository secrets ANDROID_KEYSTORE_BASE64,
+#     ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS (and optionally
+#     ANDROID_KEY_PASSWORD), a RELEASE APK is signed with the owner's own key,
+#     so every later build installs as an update over the previous one.
+#   - Otherwise (or when "debug" is chosen) a DEBUG APK is signed with a debug key
+#     generated on the runner. Each run's debug key differs: such APKs cannot
+#     update each other (uninstall first).
+# The secrets are read by two steps only, never printed, and the decoded
+# keystore is deleted at the end of the job.
+name: Platform Android (manual APK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: release (owner-signed when the keystore secrets exist, otherwise debug) or debug
+        type: choice
+        options: [release, debug]
+        default: release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      VARIANT: ${{ inputs.variant }}
+      # Monotonic versionCode so each build can install over the previous one.
+      SYNCLIFE_ANDROID_VERSION_CODE: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      # No lockfile yet (ISS-002): install from the pinned manifests.
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - name: Generate the Android project if it is not committed yet
+        working-directory: apps/mobile
+        run: test -d android || npx --no-install cap add android
+      - name: Apply permissions, backup rules and versionCode
+        run: node --import tsx apps/mobile/scripts/apply-native-config.ts
+      - name: Copy the web bundle and plugins into the project
+        working-directory: apps/mobile
+        run: npx --no-install cap sync android
+
+      - name: Choose signing mode
+        id: signing
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' }}
+        run: |
+          if [ "$VARIANT" = release ] && [ "$HAS_KEYSTORE" = true ]; then
+            echo "mode=owner-release" >> "$GITHUB_OUTPUT"
+          else
+            [ "$VARIANT" = release ] && echo "::notice::No keystore secrets: building a DEBUG-signed APK (it cannot update APKs from other runs)."
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build debug APK (runner debug key)
+        if: steps.signing.outputs.mode == 'debug'
+        working-directory: apps/mobile/android
+        run: |
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/SyncLife-debug-${{ github.run_number }}.apk"
+
+      - name: Build release APK (unsigned)
+        if: steps.signing.outputs.mode == 'owner-release'
+        working-directory: apps/mobile/android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Sign the release APK with the owner's keystore
+        if: steps.signing.outputs.mode == 'owner-release'
+        working-directory: apps/mobile/android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          umask 077
+          export KEY_PASS="${KEY_PASS:-$KS_PASS}"
+          keystore="$RUNNER_TEMP/owner-release.keystore"
+          trap 'rm -f "$keystore" "$RUNNER_TEMP/aligned.apk"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
+          # 16 KB page alignment for native libraries (Android 15+ devices), else classic 4 KB.
+          "$tools/zipalign" -f -P 16 4 "$unsigned" "$RUNNER_TEMP/aligned.apk" || "$tools/zipalign" -f -p 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
+          out="$GITHUB_WORKSPACE/SyncLife-release-${{ github.run_number }}.apk"
+          "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out "$out" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" verify --verbose "$out" | grep -E '^Verified using v[0-9]+ scheme'
+          echo "Signing certificate (compare with your keystore; must never change):"
+          "$tools/apksigner" verify --print-certs "$out" | grep -E 'certificate SHA-256 digest'
+
+      - name: Checksums
+        run: sha256sum SyncLife-*.apk | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synclife-android-${{ steps.signing.outputs.mode }}-${{ github.run_number }}
+          path: |
+            SyncLife-*.apk
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

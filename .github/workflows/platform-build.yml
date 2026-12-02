@@ -1,7 +1,10 @@
 # Platform packaging build (Stream E). MANUAL ONLY: never runs on push, pull
-# request or schedule. Produces an UNSIGNED macOS arm64 DMG and an Android DEBUG
-# APK as short-lived workflow artifacts for owner device testing. It never signs
-# for distribution, never notarises, never publishes and uses no secrets.
+# request or schedule. Runs the platform checks (including the PWA checks in
+# headless Chromium) and produces an UNSIGNED macOS arm64 DMG and the PWA bundle
+# as short-lived workflow artifacts. It never signs for distribution, never
+# notarises, never publishes or hosts anything and uses no secrets.
+# iOS and Android packages have their own workflows: platform-ios.yml (unsigned
+# IPA) and platform-android.yml (APK).
 # Running it consumes GitHub Actions minutes (macOS runners are billed at a
 # higher rate for private repositories): owner approval is needed before use.
 name: Platform build (manual, unsigned)
@@ -36,12 +39,25 @@ jobs:
       - run: npm run typecheck
       - run: node_modules/.bin/tsc --noEmit -p apps/desktop/tsconfig.json
       - run: node_modules/.bin/tsc --noEmit -p apps/mobile/tsconfig.json
+      - run: node_modules/.bin/tsc --noEmit -p apps/web/tsconfig.json
       - run: node_modules/.bin/tsc --noEmit -p apps/desktop/tsconfig.electron-check.json
       - run: node_modules/.bin/tsc --noEmit -p apps/mobile/tsconfig.plugins-check.json
-      - run: node --import tsx --test "packages/platform/tests/**/*.test.ts" "apps/desktop/tests/**/*.test.ts" "apps/mobile/tests/**/*.test.ts"
+      - run: node --import tsx --test "packages/platform/tests/**/*.test.ts" "apps/desktop/tests/**/*.test.ts" "apps/mobile/tests/**/*.test.ts" "apps/web/tests/**/*.test.ts"
       - run: npm run build
       - run: node apps/desktop/scripts/build.mjs
-      - run: node apps/desktop/scripts/verify-bundle.mjs
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: node apps/desktop/scripts/verify-bundle.mjs --browser
+      - name: PWA build and checks (manifest, worker, offline, update, appearance vs docs/design/approved)
+        run: |
+          node --import tsx apps/web/scripts/build.ts
+          node --import tsx apps/web/scripts/verify-pwa.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synclife-pwa
+          path: apps/web/dist
+          include-hidden-files: false
+          if-no-files-found: error
+          retention-days: 7
 
   macos-dmg:
     name: macOS arm64 DMG (unsigned)
@@ -68,41 +84,5 @@ jobs:
         with:
           name: synclife-macos-arm64-unsigned
           path: apps/desktop/release/*.dmg
-          if-no-files-found: error
-          retention-days: 7
-
-  android-debug-apk:
-    name: Android debug APK
-    needs: checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-      - run: npm install --no-audit --no-fund
-      - run: npm run build
-      - name: Generate the Android project if it is not committed yet
-        working-directory: apps/mobile
-        run: test -d android || npx --no-install cap add android
-      - run: node --import tsx apps/mobile/scripts/apply-native-config.ts
-      - working-directory: apps/mobile
-        run: npx --no-install cap sync android
-      - name: Build debug APK (local debug key only)
-        working-directory: apps/mobile/android
-        run: ./gradlew assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
-        with:
-          name: synclife-android-debug
-          path: apps/mobile/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 7

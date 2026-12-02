@@ -9,8 +9,10 @@ import type { Camera } from '@capacitor/camera';
 import type { LocalNotifications } from '@capacitor/local-notifications';
 import type { FilePicker } from '@capawesome/capacitor-file-picker';
 import type { SecureStorage } from '@aparajita/capacitor-secure-storage';
+import type { Filesystem } from '@capacitor/filesystem';
+import type { TextRecognition } from '@capacitor-mlkit/text-recognition';
 import type { MobileCapacitorConfig } from './capacitor-config-types';
-import type { MobileModules } from './mobile-platform';
+import type { MobileModules, MobileOcrModules } from './mobile-platform';
 
 export const modulesCompat = (m: {
   Capacitor: typeof Capacitor;
@@ -21,3 +23,6 @@ export const modulesCompat = (m: {
 }): MobileModules => m;
 
 export const configCompat = (c: MobileCapacitorConfig): CapacitorConfig => c;
+
+// On-device OCR (Android): the plugin and Filesystem must satisfy the local interfaces.
+export const ocrCompat = (m: { Capacitor: typeof Capacitor; Filesystem: typeof Filesystem; TextRecognition: typeof TextRecognition }): MobileOcrModules => m;

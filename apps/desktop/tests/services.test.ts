@@ -221,3 +221,30 @@ test('pickFileWithDialog rejects wrong types, renamed content, directories and l
     code: 'file_too_large',
   });
 });
+
+test('SecureStorage conformance through the real desktop path: preload bridge -> IPC -> encrypted store', async () => {
+  const { createElectronPlatform } = await import('@synclife/platform');
+  const { createIpcHandlers, registerIpcHandlers } = await import('../src/ipc');
+  const { createPreloadBridge } = await import('../src/preload-bridge');
+  const { checkSecureStorageConformance, syntheticSession } = await import('../../../packages/platform/tests/secure-storage-conformance');
+  const { fs, files } = memoryFs();
+  const secureStore = createEncryptedStore({ filePath: FILE, safeStorage: fakeSafeStorage(), fs });
+  const handlers = createIpcHandlers(
+    {
+      pickFile: async () => null,
+      secureStore,
+      notifications: { permission: () => 'granted', requestPermission: () => 'granted', schedule: () => undefined, cancel: () => undefined },
+    },
+    () => true,
+  );
+  const byChannel = new Map<string, (event: never, ...args: unknown[]) => unknown>();
+  registerIpcHandlers({ handle: (channel, handler) => void byChannel.set(channel, handler as never) }, handlers);
+  const bridge = createPreloadBridge({
+    invoke: async (channel, ...args) => structuredClone(await byChannel.get(channel)!({} as never, ...structuredClone(args))),
+  });
+  const storage = createElectronPlatform(bridge).secureStorage;
+  await checkSecureStorageConformance(storage, 'desktop');
+  await storage.set('sync.session', syntheticSession());
+  const onDisk = files.get(FILE)?.data ?? '';
+  assert.ok(onDisk.length > 0 && !onDisk.includes('accessToken'), 'only ciphertext reaches the disk');
+});

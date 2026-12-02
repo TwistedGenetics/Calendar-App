@@ -1,0 +1,91 @@
+# iOS build (Stream E). MANUAL ONLY: never runs on push, pull request or schedule.
+# Produces an UNSIGNED .ipa as a short-lived workflow artifact for the owner to
+# sign for free on their own iPhone (Sideloadly, AltStore or SideStore with a
+# free Apple ID; see docs/platform/IOS-SIDELOADING.md). No Apple Developer
+# membership, certificate, provisioning profile or secret is used; nothing is
+# uploaded to Apple, TestFlight or any store. macOS minutes are billed at a
+# higher rate on private repositories: the owner decides when to run it.
+name: Platform iOS (manual, unsigned IPA)
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: Xcode build configuration
+        type: choice
+        options: [Release, Debug]
+        default: Release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unsigned-ipa:
+    name: Unsigned IPA (Capacitor 8, Xcode 26+)
+    runs-on: macos-15 # Apple Silicon runner with Xcode 26 installed alongside the default
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash # -eo pipefail: a failing xcodebuild is not hidden by `| tail`
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      CONFIGURATION: ${{ inputs.configuration }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Select Xcode 26 or later (Capacitor 8 requirement)
+        run: |
+          for app in $(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -vi beta | sort -V -r); do
+            major=$(basename "$app" .app | sed -E 's/^Xcode_([0-9]+).*/\1/')
+            if [ "$major" -ge 26 ] 2>/dev/null; then sudo xcode-select -s "$app"; break; fi
+          done
+          xcodebuild -version
+          major=$(xcodebuild -version | awk 'NR==1 { split($2, v, "."); print v[1] }')
+          if [ "$major" -lt 26 ]; then echo "::error::Capacitor 8 needs Xcode 26 or later on the runner"; exit 1; fi
+      # No lockfile yet (ISS-002): install from the pinned manifests.
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - name: Generate the iOS project if it is not committed yet
+        working-directory: apps/mobile
+        run: test -d ios || npx --no-install cap add ios
+      - name: Apply permission strings (native/permissions.json)
+        run: node --import tsx apps/mobile/scripts/apply-native-config.ts
+      - name: Copy the web bundle and plugins into the project
+        working-directory: apps/mobile
+        run: npx --no-install cap sync ios
+      - name: Build without signing
+        working-directory: apps/mobile/ios/App
+        run: |
+          if [ -d App.xcworkspace ]; then container=(-workspace App.xcworkspace); else container=(-project App.xcodeproj); fi
+          xcodebuild "${container[@]}" -scheme App -configuration "$CONFIGURATION" \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/SyncLife.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            archive | tail -n 40
+      - name: Package Payload/App.app as an unsigned .ipa
+        run: |
+          app=$(find "$RUNNER_TEMP/SyncLife.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)
+          test -n "$app" || { echo "::error::No .app in the archive"; exit 1; }
+          if codesign -dv "$app" 2>/dev/null; then echo "::warning::The app unexpectedly carries a signature"; fi
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/SyncLife-unsigned-$CONFIGURATION.ipa" Payload)
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist"
+          shasum -a 256 "SyncLife-unsigned-$CONFIGURATION.ipa" | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synclife-ios-unsigned-${{ inputs.configuration }}
+          path: |
+            SyncLife-unsigned-*.ipa
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

@@ -31,10 +31,7 @@ const PRELOAD_PATH = path.join(__dirname, 'preload.cjs');
 /** Approved https origins for the backend; empty until hosting is approved (ROADMAP Phase 3). */
 const CONNECT_ORIGINS: string[] = [];
 const EXTERNAL_LINK_HOSTS = DEFAULT_EXTERNAL_LINK_HOSTS;
-/** Injected by scripts/build.mjs: hash of the design-token <style> the UI adds at startup. */
-declare const __SYNCLIFE_UI_STYLE_HASHES__: string[] | undefined;
-const UI_STYLE_HASHES = typeof __SYNCLIFE_UI_STYLE_HASHES__ === 'undefined' ? [] : __SYNCLIFE_UI_STYLE_HASHES__;
-const CSP = buildContentSecurityPolicy({ connectSrc: CONNECT_ORIGINS, styleHashes: UI_STYLE_HASHES });
+const CSP = buildContentSecurityPolicy({ connectSrc: CONNECT_ORIGINS });
 
 // Must run before the app is ready.
 protocol.registerSchemesAsPrivileged([{ scheme: APP_SCHEME, privileges: { ...APP_SCHEME_PRIVILEGES } }]);

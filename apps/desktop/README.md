@@ -20,7 +20,7 @@ No signing, notarisation, store submission, public installer or paid service wit
 | `src/file-dialog.ts` | Native open dialog; type, size and content checks before bytes cross IPC |
 | `src/electron-api.ts` | Narrow local types for the Electron APIs used (Electron is not installed in the build environment) |
 | `src/electron-compat.check.ts` | Type check of those narrow types against real Electron, once installed |
-| `scripts/build.mjs` | esbuild bundles `dist/main.cjs` and `dist/preload.cjs`, copies `apps/ui/dist` to `dist/ui`, hashes the UI's inline token stylesheet for the CSP |
+| `scripts/build.mjs` | esbuild bundles `dist/main.cjs` and `dist/preload.cjs`, copies `apps/ui/dist` to `dist/ui`; refuses a UI entry page with inline code (the CSP is hash-free: `script-src 'self'; style-src 'self'`) |
 | `scripts/verify-bundle.mjs` | Loads the built bundles against a fake `electron` module and checks the wiring end to end; `--browser` renders the UI in headless Chromium under the real CSP |
 | `electron-builder.json` | Unsigned macOS arm64 DMG, `publish: null`, hardening fuses |
 
