@@ -17,12 +17,23 @@ export interface AccountInfo {
 
 export interface AuthSession {
   userId: UserId;
+  /** When the current access expires (renewed silently while the session lasts). */
   expiresAt: Instant;
+  /** v0.3 (ADR-020): the session survives an app restart on this device. */
+  persistent?: boolean;
+  /** v0.3 (ADR-020): latest moment the session can be renewed without signing in again (idle/absolute limits). */
+  renewableUntil?: Instant;
 }
 
 export interface AuthAdapter {
-  signUp(input: { email: string; password: string; displayName: string }): Promise<Result<AuthSession>>;
-  signIn(input: { email: string; password: string }): Promise<Result<AuthSession>>;
+  /** v0.3 (ADR-020): `persist` asks to stay signed in; honoured only where `SecureStorage.protection` is not 'memory'. */
+  signUp(input: { email: string; password: string; displayName: string; persist?: boolean }): Promise<Result<AuthSession>>;
+  signIn(input: { email: string; password: string; persist?: boolean }): Promise<Result<AuthSession>>;
+  /**
+   * v0.3 (ADR-020): resume a persisted session at start-up. `null` when there is none or it can no
+   * longer be renewed; `offline`-class errors leave the persisted session in place.
+   */
+  resumeSession?(): Promise<Result<AuthSession | null>>;
   /** Revokes the session on the server and wipes local tokens and caches. */
   signOut(): Promise<Result<null>>;
   currentAccount(): Promise<Result<AccountInfo | null>>;

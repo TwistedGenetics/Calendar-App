@@ -48,9 +48,51 @@ export interface ContractError {
   issues?: { path: string; message: string }[];
   /** Present for `conflict`: the authoritative server state. */
   current?: unknown;
-  /** v0.2: stable machine-readable reason, e.g. 'invite_expired', 'membership_revoked', 'rate_limited'. */
+  /** v0.2: stable machine-readable reason, e.g. 'invite_expired', 'membership_revoked', 'rate_limited'. See `KnownErrorReason` (v0.3). */
   reason?: string;
+  /** v0.3 (ui-008): HTTP status, set only by HTTP transports for a response that arrived. */
+  status?: number;
 }
+
+/**
+ * v0.3 (sync-003, ui-008): the documented reasons. `ContractError.reason` stays a `string`,
+ * so a newer server's unknown reason is tolerated: show `message`, keep queued work.
+ */
+export type KnownErrorReason =
+  // accounts, sessions and households
+  | 'invite_expired'
+  | 'invite_used'
+  | 'invite_revoked'
+  | 'membership_revoked'
+  | 'household_not_paired'
+  | 'household_full'
+  | 'session_expired'
+  | 'device_key_mismatch'
+  // server policy
+  | 'rate_limited'
+  | 'server_busy'
+  | 'https_required'
+  // data
+  | 'restore_expired'
+  // transport (ui-008): set by HTTP transports; 'device_offline' means the device itself reports no network
+  | 'device_offline'
+  | 'network'
+  | 'timeout'
+  | 'server_error'
+  | 'bad_response'
+  // on-device text recognition (ui-008, rota)
+  | OcrFailureReason;
+
+/** v0.3 (ui-008): why on-device text recognition did not produce a document. Never contains image content. */
+export type OcrFailureReason =
+  | 'engine_unavailable'
+  | 'engine_failed'
+  | 'timeout'
+  | 'cancelled'
+  | 'unreadable_image'
+  | 'image_too_large'
+  | 'image_too_small'
+  | 'unsupported_type';
 
 export const ok = <T>(value: T): Result<T, never> => ({ ok: true, value });
 export const err = (code: ErrorCode, message: string, extra: Partial<ContractError> = {}): Result<never> => ({

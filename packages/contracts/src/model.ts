@@ -104,7 +104,8 @@ export interface RecurrenceLink {
 
 /** Where an event came from (used for duplicate detection and undo of rota imports). */
 export interface EventSource {
-  type: 'manual' | 'rota-import';
+  /** v0.3: 'ics-import' for events read from an .ics file (importBatchId groups one import; the fingerprint hashes the file, never its content). */
+  type: 'manual' | 'rota-import' | 'ics-import';
   importBatchId?: BatchId;
   /** Stable fingerprint of the source document. */
   sourceFingerprint?: string;
@@ -125,6 +126,13 @@ interface EventBase {
   recurrence?: Recurrence;
   recurrenceOf?: RecurrenceLink;
   source?: EventSource;
+  /**
+   * v0.3 (review 02, ISS-060): the calendar's owner explicitly confirmed that this leave replaces
+   * the work recorded on these days. Read only on an all-day `leave` event on a work calendar;
+   * ignored everywhere else. Absent or false: work recorded on those days stays busy. Never
+   * inferred (by rota import or anything else). Unknown rota coverage stays unknown regardless.
+   */
+  leaveCoversWork?: boolean;
   /** Monotonic per event; required for optimistic concurrency. Starts at 1. */
   revision: number;
   createdBy: UserId;
@@ -161,8 +169,8 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 /** What a client sends to create an event. The client generates `id` (UUID) so retries are idempotent. */
 export type EventDraft = DistributiveOmit<CalendarEvent, ServerManagedField>;
 
-/** v0.2 (sync-001): optional fields a patch may clear by sending `null`. */
-export const CLEARABLE_EVENT_FIELDS = ['location', 'notes', 'breakMinutes', 'shiftCode', 'recurrence', 'recurrenceOf', 'source'] as const;
+/** v0.2 (sync-001): optional fields a patch may clear by sending `null`. v0.3 adds `leaveCoversWork`. */
+export const CLEARABLE_EVENT_FIELDS = ['location', 'notes', 'breakMinutes', 'shiftCode', 'recurrence', 'recurrenceOf', 'source', 'leaveCoversWork'] as const;
 export type ClearableEventField = (typeof CLEARABLE_EVENT_FIELDS)[number];
 
 type PatchOf<T> = { [K in keyof T]?: K extends ClearableEventField ? T[K] | null : T[K] };
@@ -189,6 +197,8 @@ export interface Occurrence {
   zone: IanaZone;
   /** Local start date of this occurrence in its zone. */
   occurrenceDate: LocalDate;
+  /** v0.3 (ISS-060): copied from the event by `expandEvents`, only when true. See `CalendarEvent.leaveCoversWork`. */
+  leaveCoversWork?: boolean;
   breakMinutes?: number;
   shiftCode?: string;
   location?: string;

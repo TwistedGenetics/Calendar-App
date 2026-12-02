@@ -8,6 +8,11 @@ export interface Session {
   userId: UserId;
   householdId: HouseholdId;
   members: [Member, Member];
+  /**
+   * v0.3 (ADR-021): how long deleted events stay restorable. After that the tombstone is purged
+   * and `restoreEvent` returns `not_found` with reason 'restore_expired'.
+   */
+  retention?: { deletedEventDays: number };
 }
 
 export interface EventQuery {
@@ -64,7 +69,7 @@ export interface ConflictRecord {
   operationId: OperationId;
   eventId: EventId;
   /** What this device tried to write. */
-  local: { kind: 'update'; patch: EventPatch } | { kind: 'delete' } | { kind: 'create'; draft: EventDraft };
+  local: { kind: 'update'; patch: EventPatch } | { kind: 'delete' } | { kind: 'create'; draft: EventDraft } | { kind: 'restore' };
   /** Authoritative server version at detection time. */
   remote: CalendarEvent;
   /** v0.2 (optional): the version the local change started from, for a three-way view. */
@@ -125,14 +130,19 @@ export interface CalendarPatch {
  * 1. An online write returns the server's result. A `conflict` from an online single
  *    write is also recorded in `SyncState.conflicts`; batch conflicts are not (the caller re-plans).
  * 2. Offline single writes are validated and authorised locally, applied optimistically,
- *    queued durably and return the optimistic event. `applyBatch`, `pullChanges`,
- *    `resolveConflict`, `updateCalendar` and `restoreEvent` return `offline`.
+ *    queued durably and return the optimistic event. v0.3 (sync-004): `restoreEvent` too.
+ *    `applyBatch`, `pullChanges`, `resolveConflict` and `updateCalendar` return `offline`.
+ *    A queued restore whose event has moved past `expectedRevision` (edited, deleted again or
+ *    restored elsewhere) becomes a conflict with `local: { kind: 'restore' }`; it never overwrites.
+ *    Resolution 'local' restores at the current revision; 'remote' keeps the server's version.
  * 3. Replay keeps the original operation IDs and order; afterwards every difference is
  *    delivered through `subscribe`. An optimistic create the server rejects is retracted
  *    by delivering a tombstone and recorded in `SyncState.rejected`.
  * 4. `deleteEvent` on a tombstone is idempotent and returns the tombstone. `updateEvent` on a
  *    tombstone is a `conflict`; bring an event back explicitly with `restoreEvent`.
  * 5. Patches use `null` to clear clearable fields (`CLEARABLE_EVENT_FIELDS`).
+ * 6. v0.3 (ADR-021): tombstones keep every field until purged after `Session.retention`; a purged
+ *    event is never resurrected by sync, and restoring it returns `not_found` / 'restore_expired'.
  */
 export interface RepositoryAdapterV2 extends RepositoryAdapter {
   restoreEvent(id: EventId, meta: RevisionedWriteMeta): Promise<Result<CalendarEvent>>;
@@ -141,4 +151,36 @@ export interface RepositoryAdapterV2 extends RepositoryAdapter {
   dismissRejected(operationId: OperationId): Promise<void>;
   /** Sign-out: wipe the local cache and queue. */
   clear(): Promise<void>;
+}
+
+// ---------- v0.3 (sync-003): household backup
+
+/** JSON backup of one household: everything its members can read, nothing secret (no e-mails, hashes, tokens, invites or logs). */
+export interface HouseholdBackup {
+  format: 'synclife.household-backup';
+  version: 1;
+  exportedAt: Instant;
+  exportedBy: UserId;
+  household: { id: HouseholdId; name: string; createdAt: Instant };
+  members: { userId: UserId; displayName: string; initials: string }[];
+  calendars: Calendar[];
+  /** Including tombstones. */
+  events: CalendarEvent[];
+}
+
+export interface RestoreSummary {
+  /** Events written back (created, changed, revived or re-deleted) to match the backup. */
+  restoredEvents: number;
+  /** Events not in the backup that were soft-deleted (tombstones; recoverable with restoreEvent). */
+  tombstonedEvents: number;
+  unchangedEvents: number;
+  renamedCalendars: number;
+  /** Calendars in the backup the caller may not write (the partner's work calendar): left untouched. */
+  skippedCalendars: CalendarId[];
+}
+
+/** Non-destructive and owner-scoped: server-managed fields never come from the file. */
+export interface BackupAdapter {
+  exportHousehold(): Promise<Result<HouseholdBackup>>;
+  restoreHousehold(backup: HouseholdBackup): Promise<Result<RestoreSummary>>;
 }
