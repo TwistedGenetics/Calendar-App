@@ -200,3 +200,43 @@ test('a cancelled read finishing late cannot leak into the next one', async () =
   const rb = await b;
   assert.ok(rb.ok && rb.batch.shifts.length === 5, 'the second read reports its own document');
 });
+
+test('with an engine, photos are decoded and preprocessed before recognition (the platform decoder reaches the adapter)', async () => {
+  const fake = fakeEngine('sample');
+  registerOcrEngine(fake.engine);
+  const decoded: string[] = [];
+  const imageDecoder = {
+    name: 'spy decoder',
+    async decode(bytes: Uint8Array, mimeType: string) {
+      decoded.push(mimeType);
+      const width = 64;
+      const height = 48;
+      const data = new Uint8ClampedArray(width * height * 4).fill(235);
+      for (let y = 10; y < 14; y++) for (let x = 8; x < width - 8; x++) data.fill(20, (y * width + x) * 4, (y * width + x) * 4 + 3);
+      void bytes;
+      return ok({ width, height, data });
+    },
+  };
+  const h = await createHarness({ imageDecoder });
+  const r = await h.controller.reader.read(image(), template, ctx);
+  assert.ok(r.ok, r.ok ? '' : r.message);
+  assert.deepEqual(decoded, ['image/png'], 'the reader used the decoder');
+  assert.equal(fake.calls[0]!.options?.preprocessed, true, 'the engine got the preprocessed page');
+  assert.ok(fake.calls[0]!.image.pixels, 'as pixels');
+  // The shared adapter (compare, approve, undo, and extract in tests) gets the same decoder.
+  decoded.length = 0;
+  assert.ok((await h.controller.rota.extract(image(), template, ctx)).ok);
+  assert.deepEqual(decoded, ['image/png']);
+});
+
+test('platformImageDecoder(): the canvas decoder where the runtime can decode images, none otherwise', async () => {
+  const { platformImageDecoder } = await import('../../src/services/rota');
+  const g = globalThis as { createImageBitmap?: unknown };
+  assert.equal(platformImageDecoder(), null, 'Node has no createImageBitmap');
+  g.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
+  try {
+    assert.equal(platformImageDecoder()?.name, 'canvas');
+  } finally {
+    delete g.createImageBitmap;
+  }
+});

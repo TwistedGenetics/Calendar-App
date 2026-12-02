@@ -18,6 +18,8 @@ const control = {
   mode: 'sample' as Mode,
   calls: 0,
   aborted: 0,
+  /** The last image arrived as preprocessed pixels (the platform's canvas decoder ran first). */
+  preprocessed: false,
   release: null as null | (() => void),
   liveUrls: () => live.size,
 };
@@ -40,8 +42,9 @@ const document = (): OcrDocument => sampleRota(new Date(), 'first', 'Jamie').doc
 const engine: OcrEngine = {
   name: 'e2e-fake-ocr (test build)',
   acceptsPixels: true,
-  recognize(_image, options = {}): Promise<Result<OcrDocument>> {
+  recognize(image, options = {}): Promise<Result<OcrDocument>> {
     control.calls++;
+    control.preprocessed = options.preprocessed === true && !!image.pixels;
     const signal = options.signal;
     return new Promise((resolve) => {
       const onAbort = () => {

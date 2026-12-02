@@ -223,8 +223,9 @@ export function createController(deps: ControllerDeps): Controller {
   let candidate: { conn: AppConnection; config: ConnectionConfig } | null = null;
   let current: UiRepository | null = null;
   let unsubs: Unsubscribe[] = [];
-  const { adapter: rota, engine: ocrEngine } = createUiRotaAdapter(deps.platform);
-  const reader = createRotaReader(ocrEngine, rota, { imageDecoder: deps.imageDecoder === undefined ? platformImageDecoder() : deps.imageDecoder });
+  const imageDecoder = deps.imageDecoder === undefined ? platformImageDecoder() : deps.imageDecoder;
+  const { adapter: rota, engine: ocrEngine } = createUiRotaAdapter(deps.platform, imageDecoder);
+  const reader = createRotaReader(ocrEngine, rota, { imageDecoder });
   let generation = 0;
 
   const detach = () => {

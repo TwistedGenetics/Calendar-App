@@ -1074,6 +1074,7 @@ for (const scheme of ['dark', 'light']) {
     await ocr(() => window.__synclifeE2E.ocr.release());
     await page.waitForSelector('.rv-list', { timeout: 10_000 });
     assert((await page.locator('.rv-row').count()) === 5, 'five rows read');
+    assert((await ocr(() => window.__synclifeE2E.ocr.preprocessed)) === true, 'the photo was decoded and preprocessed in the browser before recognition');
     assert(await page.locator('.source-preview img').isVisible(), 'the photo is shown beside the review, on this device');
     assert((await liveUrls()) === 1, 'one object URL while reviewing');
     await page.getByRole('button', { name: 'Discard' }).click();

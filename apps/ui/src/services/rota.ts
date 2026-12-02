@@ -30,9 +30,10 @@ export function findOcrEngine(platform?: PlatformServices): OcrEngine | null {
   return isOcrEngine(candidate) ? candidate : null;
 }
 
-export function createUiRotaAdapter(platform?: PlatformServices): { adapter: RotaImportAdapter; engine: OcrEngine | null } {
+export function createUiRotaAdapter(platform?: PlatformServices, imageDecoder: ImageDecoder | null = platformImageDecoder()): { adapter: RotaImportAdapter; engine: OcrEngine | null } {
   const engine = findOcrEngine(platform);
-  return { adapter: createRotaAdapter(engine ? { ocrEngine: engine } : {}), engine };
+  // With an engine, photos are preprocessed first (Stream D benchmark: 210/231 exact entries with it, 11/231 without).
+  return { adapter: createRotaAdapter(engine ? { ocrEngine: engine, ...(imageDecoder ? { imageDecoder } : {}) } : {}), engine };
 }
 
 /**

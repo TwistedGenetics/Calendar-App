@@ -18,6 +18,7 @@ export async function createHarness(
     createConnection?: ControllerDeps['createConnection'];
     /** Builds "Household server" connections (the demo is built by the harness). */
     server?: (config: ConnectionConfig) => Result<AppConnection>;
+    imageDecoder?: ControllerDeps['imageDecoder'];
   } = {},
 ) {
   const now = options.now ?? NOW;
@@ -35,6 +36,7 @@ export async function createHarness(
     now: () => now,
     newId: sequentialUuids('c000'),
     zone: () => 'Europe/London',
+    ...(options.imageDecoder !== undefined ? { imageDecoder: options.imageDecoder } : {}),
     createConnection:
       options.createConnection ??
       ((config) => {
