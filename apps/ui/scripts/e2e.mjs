@@ -712,6 +712,38 @@ for (const scheme of ['dark', 'light']) {
     await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System' }).click();
     assert(applied === (other === 'Day' ? 'light' : 'dark'), applied);
   });
+  // WebKit (Browsers run 46879638219): right after a theme switch the text colour of the .app subtree
+  // was the previous theme's for about a second. Cause: the reduced-motion rule gave every element a
+  // 0.01 ms transition of every property (this run uses reduced motion, as that one did). This checks,
+  // at once and without waiting, the wordmark's computed colour and its painted pixels.
+  await check(`[${scheme}] right after a theme switch the wordmark is computed and painted in the theme's text colour`, async () => {
+    try {
+      await themeColourCheck();
+    } finally {
+      await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System' }).click();
+    }
+  });
+  async function themeColourCheck() {
+    for (const choice of [scheme === 'dark' ? 'Day' : 'Night', 'System']) {
+      await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: choice }).click();
+      const now = await page.evaluate(() => {
+        const hex = (c) => '#' + c.match(/\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('');
+        const probe = document.createElement('span');
+        probe.style.color = getComputedStyle(document.documentElement).getPropertyValue('--text').trim();
+        document.body.append(probe);
+        const expected = hex(getComputedStyle(probe).color);
+        probe.remove();
+        return { expected, brandName: hex(getComputedStyle(document.querySelector('.brand-name')).color), inherited: hex(getComputedStyle(document.querySelector('.brand')).color) };
+      });
+      assert(now.inherited === now.expected, `after "${choice}": .brand (inherited) computed ${now.inherited}, the theme's --text is ${now.expected}`);
+      assert(now.brandName === now.expected, `after "${choice}": .brand-name computed ${now.brandName}, the theme's --text is ${now.expected}`);
+      const png = decodePng(await page.locator('.brand-name').screenshot({ animations: 'disabled' }));
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(now.expected.slice(i, i + 2), 16));
+      let close = 0;
+      for (let i = 0; i < png.data.length; i += 4) if (Math.abs(png.data[i] - r) + Math.abs(png.data[i + 1] - g) + Math.abs(png.data[i + 2] - b) <= 48) close++;
+      assert(close >= 40, `after "${choice}": only ${close} wordmark pixels are painted near ${now.expected}`);
+    }
+  }
   await shot(page, `${p}-14-settings`);
 
   if (scheme === 'dark') {
