@@ -74,6 +74,20 @@ function addWarning(list: RotaWarning[], w: RotaWarning) {
   if (list.length < MAX_WARNINGS && !list.some((x) => x.code === w.code && x.message === message)) list.push({ code: w.code, message });
 }
 
+/**
+ * v0.2 `DraftBatch.codes`: the owner's own template codes (never document text) that compare()
+ * needs for titles and kinds. Codes used by the drafts first, then rest/leave codes (to recognise
+ * existing day markers), then the rest, up to the schema's 50 entries.
+ */
+export function codeSnapshot(template: RotaTemplate, shifts: DraftShift[]): NonNullable<DraftBatch['codes']> {
+  const used = new Set(shifts.map((s) => s.code.value).filter((c): c is string => c !== null));
+  const rank = (c: RotaTemplate['codes'][number]) => (used.has(c.code) ? 0 : c.kind !== 'shift' ? 1 : 2);
+  return [...template.codes]
+    .sort((a, b) => rank(a) - rank(b))
+    .slice(0, 50)
+    .map((c) => ({ code: c.code.trim(), label: c.label.trim().slice(0, 40), kind: c.kind }));
+}
+
 export async function extractDraftBatch(input: RotaInput, template: RotaTemplate, ctx: ExtractContext, opts: ExtractOptions): Promise<Result<DraftBatch>> {
   if (!ctx || !uuidSchema.safeParse(ctx.calendarId).success) return err('invalid', 'Destination calendar is not valid.');
   if (!instantSchema.safeParse(ctx.now).success) return err('invalid', 'Import time is not valid.');
@@ -185,7 +199,7 @@ export async function extractDraftBatch(input: RotaInput, template: RotaTemplate
   }
   if (unknownUnquoted) addWarning(warnings, { code: 'unknown_code', message: `${unknownUnquoted} entr${unknownUnquoted > 1 ? 'ies' : 'y'} in your row could not be matched to your template.` });
   if (lowConfidence) addWarning(warnings, { code: 'low_confidence', message: `${lowConfidence} value${lowConfidence > 1 ? 's were' : ' was'} hard to read. They are highlighted; check them against the source.` });
-  if (clockChange) addWarning(warnings, { code: 'other', message: `${clockChange} shift${clockChange > 1 ? 's start or end' : ' starts or ends'} during a clock change, so the exact time is unclear. Those shifts cannot be imported automatically.` });
+  if (clockChange) addWarning(warnings, { code: 'clock_change', message: `${clockChange} shift${clockChange > 1 ? 's start or end' : ' starts or ends'} during a clock change, so the exact time is unclear. Those shifts cannot be imported automatically.` });
   if (!words.length) addWarning(warnings, { code: 'other', message: 'No text was found in the rota.' });
 
   const first = found[0];
@@ -198,7 +212,7 @@ export async function extractDraftBatch(input: RotaInput, template: RotaTemplate
       }
     : { value: null, confidence: 0, note: 'Your row was not found.' };
 
-  const sorted = [...covered].sort();
+  const sorted = [...new Set(covered)].sort();
   const batch: DraftBatch = {
     batchId,
     sourceFingerprint: fingerprint,
@@ -207,6 +221,9 @@ export async function extractDraftBatch(input: RotaInput, template: RotaTemplate
     calendarId: ctx.calendarId,
     personRow,
     dateRange: sorted.length ? { start: sorted[0]!, end: sorted[sorted.length - 1]! } : null,
+    zone: template.zone,
+    codes: codeSnapshot(template, shifts),
+    coveredDates: sorted,
     shifts,
     warnings,
     createdAt: ctx.now,

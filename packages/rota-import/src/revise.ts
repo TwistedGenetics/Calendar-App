@@ -69,5 +69,11 @@ export function reviseDraft(batch: DraftBatch, template: RotaTemplate, draftId: 
   s.endsNextDay = s.start.value !== null && s.end.value !== null ? minutesOf(s.end.value) <= minutesOf(s.start.value) : false;
   s.unresolved = unresolvedFields(s.kind, { date: s.date.value, code: s.code.value, start: s.start.value, end: s.end.value });
   const shifts = batch.shifts.map((x, i) => (i === index ? s : x));
-  return parseDraftBatch({ ...batch, shifts });
+  // A date the user entered for an unreadable column makes that column covered (v0.2 coveredDates).
+  let { coveredDates, dateRange } = batch;
+  if (s.date.value && batch.coveredDates && !batch.coveredDates.includes(s.date.value)) {
+    coveredDates = [...batch.coveredDates, s.date.value].sort();
+    dateRange = { start: coveredDates[0]!, end: coveredDates[coveredDates.length - 1]! };
+  }
+  return parseDraftBatch({ ...batch, shifts, ...(coveredDates ? { coveredDates } : {}), dateRange });
 }

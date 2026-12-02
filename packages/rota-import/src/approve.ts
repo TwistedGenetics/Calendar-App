@@ -2,7 +2,9 @@
 // decisions into ONE atomic WriteBatch on the user's own work calendar, and returns
 // a receipt with a revision-aware inverse batch. undo() applies that inverse only if
 // none of the touched events changed since; otherwise it reports the conflicts.
-import { err, instantSchema, ok, parseEventDraft, uuidSchema } from '@synclife/contracts';
+// Contract v0.2 (rota-002): removed shifts come back with `restore` (same ID), and
+// fields an update added are cleared on undo with `null`, so undo is exact.
+import { CLEARABLE_EVENT_FIELDS, err, instantSchema, ok, parseEventDraft, uuidSchema } from '@synclife/contracts';
 import type {
   ApprovalDecisions,
   BatchOperation,
@@ -22,16 +24,19 @@ import type {
 import { eventIdFor } from './compare';
 import { uuidFromSeed } from './ids';
 
-const SERVER_FIELDS = ['householdId', 'revision', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt', 'deletedAt'] as const;
 const TIMED_KEYS = ['timing', 'start', 'end', 'zone'] as const;
 const ALL_DAY_KEYS = ['timing', 'startDate', 'endDate', 'zone'] as const;
 
 export const inverseBatchIdFor = (batchId: string) => uuidFromSeed(`${batchId}:undo`);
+/** v0.1 only: ID of the copy a v0.1 receipt created to "restore" a removed shift. Kept for old receipts. */
 export const restoredEventIdFor = (batchId: string, eventId: string) => uuidFromSeed(`${batchId}:restore:${eventId}`);
+
+const CLEARABLE = new Set<string>(CLEARABLE_EVENT_FIELDS);
+const IMPORT_KINDS = ['shift', 'leave', 'rest'];
 
 type Loose = Record<string, unknown>;
 
-/** Fields of `draft` that differ from `existing`. Only fields the inverse can restore exactly are touched where possible. */
+/** Fields of `draft` that differ from `existing`. Timing changes (marker -> shift) carry the full timing fields. */
 export function diffPatch(existing: CalendarEvent, draft: EventDraft): EventPatch {
   const e = existing as unknown as Loose;
   const d = draft as unknown as Loose;
@@ -42,25 +47,28 @@ export function diffPatch(existing: CalendarEvent, draft: EventDraft): EventPatc
   for (const k of ['title', 'kind', 'shiftCode', 'breakMinutes'] as const) {
     if (d[k] !== undefined && d[k] !== e[k]) patch[k] = d[k];
   }
-  // Provenance: only replaced where the event already has one (an absent field cannot be cleared on undo).
-  if (existing.source && JSON.stringify(existing.source) !== JSON.stringify(draft.source)) patch.source = draft.source;
+  // Provenance: the event is now managed by this import. Undo clears it again with null (v0.2).
+  if (draft.source && JSON.stringify(existing.source ?? null) !== JSON.stringify(draft.source)) patch.source = draft.source;
   return patch as EventPatch;
 }
 
-/** Original values of every key in `patch` (keys the event did not have cannot be cleared; see REPORT.md). */
+/**
+ * Exact inverse of `patch` applied to `existing`: original values, `null` for clearable
+ * fields the event did not have, and the full original timing when timing changed.
+ */
 export function inversePatch(existing: CalendarEvent, patch: EventPatch): EventPatch {
   const e = existing as unknown as Loose;
   const out: Loose = {};
   const keys = Object.keys(patch);
-  if (keys.includes('timing')) for (const k of existing.timing === 'timed' ? TIMED_KEYS : ALL_DAY_KEYS) out[k] = e[k];
-  for (const k of keys) if (!(k in out) && e[k] !== undefined) out[k] = e[k];
+  if (keys.includes('timing') || keys.some((k) => (TIMED_KEYS as readonly string[]).includes(k) || (ALL_DAY_KEYS as readonly string[]).includes(k))) {
+    for (const k of existing.timing === 'timed' ? TIMED_KEYS : ALL_DAY_KEYS) out[k] = e[k];
+  }
+  for (const k of keys) {
+    if (k in out) continue;
+    if (e[k] !== undefined) out[k] = e[k];
+    else if (CLEARABLE.has(k)) out[k] = null;
+  }
   return out as EventPatch;
-}
-
-function draftFromEvent(e: CalendarEvent, id: string): EventDraft {
-  const copy: Loose = { ...(e as unknown as Loose), id };
-  for (const k of SERVER_FIELDS) delete copy[k];
-  return copy as unknown as EventDraft;
 }
 
 async function checkDestination(repo: RepositoryAdapter, calendarId: string, userId: UserId): Promise<Result<Calendar>> {
@@ -86,12 +94,13 @@ function checkProposal(p: ImportProposal, d: ApprovalDecisions): Result<void> {
   for (const a of p.additions) {
     const parsed = parseEventDraft(a.draft);
     if (!parsed.ok || a.draft.calendarId !== p.calendarId || a.draft.id !== eventIdFor(p.batchId, a.draftId)) return bad('The import proposal is not valid.');
-    if (!['shift', 'leave'].includes(a.draft.kind) || a.draft.source?.type !== 'rota-import' || a.draft.source.importBatchId !== p.batchId) return bad('The import proposal is not valid.');
+    if (!IMPORT_KINDS.includes(a.draft.kind) || (a.draft.kind === 'shift') !== (a.draft.timing === 'timed')) return bad('The import proposal is not valid.');
+    if (a.draft.source?.type !== 'rota-import' || a.draft.source.importBatchId !== p.batchId) return bad('The import proposal is not valid.');
   }
   for (const u of p.updates) {
     const parsed = parseEventDraft(u.proposed.draft);
     if (!parsed.ok || u.existing.calendarId !== p.calendarId || u.proposed.draft.calendarId !== p.calendarId || u.proposed.draft.id !== u.existing.id) return bad('The import proposal is not valid.');
-    if (!['shift', 'leave'].includes(u.proposed.draft.kind) || u.existing.deletedAt) return bad('The import proposal is not valid.');
+    if (!IMPORT_KINDS.includes(u.proposed.draft.kind) || (u.proposed.draft.kind === 'shift') !== (u.proposed.draft.timing === 'timed') || u.existing.deletedAt) return bad('The import proposal is not valid.');
   }
   for (const c of p.possibleCancellations) if (c.existing.calendarId !== p.calendarId || c.existing.deletedAt) return bad('The import proposal is not valid.');
   const draftIds = new Set([...p.additions.map((a) => a.draftId), ...p.updates.map((u) => u.proposed.draftId), ...p.duplicates.map((x) => x.draftId), ...p.unresolvedDraftIds]);
@@ -158,9 +167,9 @@ export async function approveProposal(
     if (o.op === 'create') inverse.push({ op: 'delete', id: o.draft.id, expectedRevision: revisionAfter(o.draft.id, 1) });
     else if (o.op === 'update') {
       inverse.push({ op: 'update', id: o.id, patch: inversePatch(originals.get(o.id)!, o.patch), expectedRevision: revisionAfter(o.id, o.expectedRevision + 1) });
-    } else {
-      // Tombstones cannot be revived through the v0.1 contract; restore as a copy (see contract proposal rota-002).
-      inverse.push({ op: 'create', draft: draftFromEvent(originals.get(o.id)!, restoredEventIdFor(proposal.batchId, o.id)) });
+    } else if (o.op === 'delete') {
+      // v0.2: revive the tombstone itself, keeping the event's identity.
+      inverse.push({ op: 'restore', id: o.id, expectedRevision: revisionAfter(o.id, o.expectedRevision + 1) });
     }
   }
   receipt.inverse = { batchId: inverseBatchIdFor(proposal.batchId), operations: inverse };
@@ -180,8 +189,14 @@ function windowFor(receipt: ImportReceipt): { start: Instant; end: Instant } {
   const valid = times.filter(Number.isFinite);
   const day = 86_400_000;
   const base = Date.parse(receipt.approvedAt);
-  const lo = valid.length ? Math.min(...valid) - 2 * day : base - 400 * day;
-  const hi = valid.length ? Math.max(...valid) + 2 * day : base + 400 * day;
+  // Removed events carry no times in the receipt: widen the window so their tombstones are listed.
+  const removals = receipt.inverse.operations.some((o) => o.op === 'restore');
+  let lo = valid.length ? Math.min(...valid) - 2 * day : base - 400 * day;
+  let hi = valid.length ? Math.max(...valid) + 2 * day : base + 400 * day;
+  if (removals) {
+    lo = Math.min(lo, base - 400 * day);
+    hi = Math.max(hi, base + 400 * day);
+  }
   return { start: new Date(lo).toISOString().replace(/\.\d{3}Z$/, 'Z'), end: new Date(hi).toISOString().replace(/\.\d{3}Z$/, 'Z') };
 }
 
@@ -201,15 +216,21 @@ export async function undoReceipt(receipt: ImportReceipt, repo: RepositoryAdapte
   const dest = await checkDestination(repo, receipt.calendarId, receipt.approvedBy);
   if (!dest.ok) return dest;
 
-  // The inverse may only touch what this import touched, or restore copies into the same calendar.
+  // The inverse may only touch what this import touched (restore only what it removed).
+  // Creates are accepted only from v0.1 receipts (restored copies) and only into the same calendar.
   const touched = new Set(receipt.applied.operations.map((o) => (o.op === 'create' ? o.draft.id : o.id)));
+  const removed = new Set(receipt.applied.operations.filter((o) => o.op === 'delete').map((o) => (o as { id: string }).id));
   for (const o of receipt.inverse.operations) {
     if (o.op === 'create') {
       if (o.draft.calendarId !== receipt.calendarId || !parseEventDraft(o.draft).ok) return err('invalid', 'The import receipt is not valid.');
+    } else if (o.op === 'restore') {
+      if (!removed.has(o.id)) return err('invalid', 'The import receipt is not valid.');
     } else if (!touched.has(o.id)) return err('invalid', 'The import receipt is not valid.');
   }
   if (!receipt.inverse.operations.length) return ok(undefined);
 
+  // Friendly pre-check: report every changed event at once. The repository still checks
+  // each expected revision atomically, so anything missing from the listing is caught there.
   const listed = await repo.listEvents({ window: windowFor(receipt), calendarIds: [receipt.calendarId], includeDeleted: true });
   if (listed.ok) {
     const current = new Map(listed.value.map((e) => [e.id, e]));
@@ -217,8 +238,10 @@ export async function undoReceipt(receipt: ImportReceipt, repo: RepositoryAdapte
     for (const o of receipt.inverse.operations) {
       if (o.op === 'create') continue;
       const e = current.get(o.id);
-      if (!e || e.deletedAt || e.revision !== o.expectedRevision) {
-        conflicts.push({ eventId: o.id, expectedRevision: o.expectedRevision, actualRevision: e && !e.deletedAt ? e.revision : null, deleted: !e || !!e.deletedAt });
+      if (!e) continue;
+      const wantDeleted = o.op === 'restore';
+      if (!!e.deletedAt !== wantDeleted || e.revision !== o.expectedRevision) {
+        conflicts.push({ eventId: o.id, expectedRevision: o.expectedRevision, actualRevision: e.deletedAt && !wantDeleted ? null : e.revision, deleted: !!e.deletedAt });
       }
     }
     if (conflicts.length) {

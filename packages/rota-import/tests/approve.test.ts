@@ -41,7 +41,8 @@ test('approve: one atomic batch honouring exclusions and explicit removals; undo
   const receipt = r.value;
   assert.equal(repo.batches.length, 1, 'exactly one write batch');
   const kinds = receipt.applied.operations.map((o) => o.op);
-  assert.deepEqual([kinds.filter((k) => k === 'create').length, kinds.filter((k) => k === 'update').length, kinds.filter((k) => k === 'delete').length], [8, 1, 1]);
+  // 14 entries (9 shifts, 2 leave, 3 rest-day markers) - 1 duplicate - 1 update - 1 excluded = 11 creates.
+  assert.deepEqual([kinds.filter((k) => k === 'create').length, kinds.filter((k) => k === 'update').length, kinds.filter((k) => k === 'delete').length], [11, 1, 1]);
   assert.equal(receipt.batchId, batch.batchId);
   assert.equal(receipt.calendarId, IDS.samWork);
   assert.equal(receipt.approvedBy, IDS.sam);
@@ -58,26 +59,48 @@ test('approve: one atomic batch honouring exclusions and explicit removals; undo
   // Nothing outside Sam's work calendar was touched.
   assert.deepEqual(repo.events.get(EVENTS.familyDinner.id), EVENTS.familyDinner);
 
-  // Undo: one inverse batch, everything back as it was (removed shift restored as a copy).
+  // Undo: one inverse batch, everything back exactly as it was. The removed shift is restored
+  // with its own ID (v0.2 `restore`), and the provenance the update added is cleared again.
+  assert.deepEqual(receipt.inverse.operations.filter((o) => o.op === 'restore').map((o) => o.op === 'restore' && o.id), [onRestDay.id]);
   const u = await a.undo(receipt, repo, { operationId: op(2) });
   assert.ok(u.ok, JSON.stringify(!u.ok && u.error));
   assert.equal(repo.batches.length, 2);
-  const restoredChanged = repo.events.get(changed.id)!;
   const strip = (e: CalendarEvent) => {
     const { revision: _r, updatedAt: _u, updatedBy: _b, ...rest } = e as CalendarEvent & Record<string, unknown>;
     return rest;
   };
-  assert.deepEqual(strip(restoredChanged), strip(changed));
-  const liveAfterUndo = live(repo.events);
-  // The restored copy is a new event, so its creation metadata is new too.
-  const comparable = (es: CalendarEvent[]) => es.map((e) => ({ ...strip(e), id: e.id === onRestDay.id ? 'x' : e.id, createdAt: '', createdBy: '' })).sort((x, y) => (x.calendarId + (x.timing === 'timed' ? x.start : x.startDate)).localeCompare(y.calendarId + (y.timing === 'timed' ? y.start : y.startDate)));
-  const restoredCopy = liveAfterUndo.find((e) => e.timing === 'timed' && e.start === onRestDay.start)!;
-  assert.notEqual(restoredCopy.id, onRestDay.id, 'tombstones cannot be revived in contract v0.1: a copy is created');
-  assert.equal(restoredCopy.location, 'Ward 7');
-  assert.deepEqual(
-    comparable(liveAfterUndo.map((e) => (e.id === restoredCopy.id ? { ...e, id: onRestDay.id } : e))),
-    comparable(before.filter((e) => !e.deletedAt)),
-  );
+  assert.deepEqual(strip(repo.events.get(changed.id)!), strip(changed));
+  assert.deepEqual(strip(repo.events.get(onRestDay.id)!), strip(onRestDay));
+  const sorted = (es: CalendarEvent[]) => es.map(strip).sort((x, y) => String(x.id).localeCompare(String(y.id)));
+  assert.deepEqual(sorted(live(repo.events)), sorted(before.filter((e) => !e.deletedAt)));
+});
+
+test('undo is exact: fields an update added are cleared with null, and a marker turned into a shift comes back as the marker', async () => {
+  const manual = shift(11, '2026-12-08', '09:00', '17:00', 'E', { title: 'Early' });
+  delete (manual as unknown as Record<string, unknown>).shiftCode; // a manual entry without code, break or source
+  const marker: CalendarEvent = { ...shift(12, '2026-12-09', '00:00', '01:00', 'OFF'), timing: 'all-day', startDate: '2026-12-09', endDate: '2026-12-10', kind: 'rest', title: 'OFF', shiftCode: 'OFF' } as unknown as CalendarEvent;
+  delete (marker as unknown as Record<string, unknown>).start;
+  delete (marker as unknown as Record<string, unknown>).end;
+  const { a, repo, proposal } = await scenario([manual, marker]);
+  const upd = new Map(proposal.updates.map((u) => [u.existing.id, u.proposed.draft]));
+  assert.equal(upd.get(manual.id)?.shiftCode, 'E');
+  assert.equal(upd.get(marker.id)?.timing, 'timed', 'the rest-day marker becomes the published shift');
+  assert.ok(!proposal.possibleCancellations.some((c) => c.existing.id === marker.id), 'never a cancellation prompt');
+  const r = await a.approve(proposal, none, repo, meta(21));
+  assert.ok(r.ok, JSON.stringify(!r.ok && r.error));
+  const asShift = repo.events.get(marker.id)!;
+  assert.deepEqual(asShift.timing === 'timed' && [asShift.kind, asShift.shiftCode, asShift.start, asShift.end, asShift.breakMinutes], ['shift', 'L', '2026-12-09T13:00:00Z', '2026-12-09T21:00:00Z', 30]);
+  const inv = r.value.inverse.operations.find((o) => o.op === 'update' && o.id === manual.id);
+  assert.ok(inv && inv.op === 'update');
+  assert.deepEqual([inv.patch.shiftCode, inv.patch.breakMinutes, inv.patch.source], [null, null, null]);
+  const u = await a.undo(r.value, repo, { operationId: op(22) });
+  assert.ok(u.ok, JSON.stringify(!u.ok && u.error));
+  const strip = (e: CalendarEvent) => {
+    const { revision: _r, updatedAt: _u, updatedBy: _b, ...rest } = e as CalendarEvent & Record<string, unknown>;
+    return rest;
+  };
+  assert.deepEqual(strip(repo.events.get(manual.id)!), strip(manual));
+  assert.deepEqual(strip(repo.events.get(marker.id)!), strip(marker));
 });
 
 test('SCENARIOS.duplicateImport: importing the same document twice yields only duplicates and no writes', async () => {
@@ -92,7 +115,7 @@ test('SCENARIOS.duplicateImport: importing the same document twice yields only d
   assert.notEqual(second.batchId, first.batchId);
   assert.equal(second.sourceFingerprint, first.sourceFingerprint);
   const p2 = a.compare(second, live(repo.events));
-  assert.equal(p2.duplicates.length, 11);
+  assert.equal(p2.duplicates.length, 14);
   assert.deepEqual([p2.additions.length, p2.updates.length, p2.possibleCancellations.length, p2.unresolvedDraftIds.length], [0, 0, 0, 0]);
   const r2 = await a.approve(p2, none, repo, meta(2));
   assert.ok(r2.ok);
