@@ -37,7 +37,7 @@ const HOOK = `(() => {
   const add = (kind, text) => errors.push(kind + ': ' + String(text).slice(0, 300));
   addEventListener('error', (e) => add('error', e.message || (e.target && e.target.src) || e.type), true);
   addEventListener('unhandledrejection', (e) => add('unhandledrejection', e.reason && e.reason.message ? e.reason.message : e.reason));
-  addEventListener('securitypolicyviolation', (e) => add('csp', e.violatedDirective + ' ' + e.blockedURI));
+  addEventListener('securitypolicyviolation', (e) => { const t = e.target; const host = t && t.getRootNode && t.getRootNode().host; add('csp', [e.violatedDirective, e.effectiveDirective, e.blockedURI, 'src=' + e.sourceFile + ':' + e.lineNumber + ':' + e.columnNumber, 'sample=' + JSON.stringify(e.sample), 'target=' + (t && t.nodeName) + ' ' + (t && t.outerHTML ? t.outerHTML.slice(0, 160) : ''), 'host=' + (host ? host.nodeName + ' ' + (host.outerHTML || '').slice(0, 120) : '-')].join(' ')); }, true);
   const original = console.error.bind(console);
   console.error = (...a) => { add('console.error', a.map(String).join(' ')); original(...a); };
 })();`;
@@ -193,6 +193,13 @@ try {
     await click(`${group}//button[${text('System')}]`, 'System');
     const sys = await exec(`return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'`);
     if ((await theme()) !== sys) throw new Error(`System gave ${await theme()}, the OS prefers ${sys}`);
+  });
+  await step('DIAG: elements with a style attribute on Settings', async () => {
+    const list = await exec(`return [...document.querySelectorAll('[style]')].map((e) => e.nodeName + ' ' + e.outerHTML.slice(0, 140));`);
+    console.log('      DIAG style attributes: ' + list.length + '\n        ' + list.slice(0, 20).join('\n        '));
+    const errs = await errorsSoFar();
+    console.log('      DIAG errors so far: ' + errs.length + '\n        ' + errs.join('\n        '));
+    await exec('window.__smokeErrors.length = 0; return true;');
   });
   await step('no page errors after a reload', async () => {
     await wd('POST', `/session/${id}/refresh`, {});

@@ -283,6 +283,20 @@ async function auditScreen(page, name, png) {
     if (k) f.known = k.reason;
   }
   a11yReport.screens[name] = { names, structure, motion, contrast };
+  if (contrast.failures.length && !onChromium) {
+    // DIAG (ci/browsers-diag): what WebKit reports for the failing element now, after a forced restyle and 1 s later.
+    const probe = () => page.evaluate(() => {
+      const el = document.querySelector('.brand-name');
+      if (!el) return 'no .brand-name';
+      const chain = [];
+      for (let e = el; e; e = e.parentElement) chain.push(`${e.tagName.toLowerCase()}${e.className && typeof e.className === 'string' ? '.' + e.className.split(' ').join('.') : ''}=${getComputedStyle(e).color}`);
+      return `theme=${document.documentElement.dataset.theme} --text=${getComputedStyle(document.documentElement).getPropertyValue('--text')} chain: ${chain.join(' < ')}`;
+    });
+    console.log(`      DIAG ${name} now: ${await probe()}`);
+    await page.evaluate(() => document.body.offsetHeight);
+    await page.waitForTimeout(1000);
+    console.log(`      DIAG ${name} 1 s later: ${await probe()}`);
+  }
   await check(`a11y: ${name}: names, landmarks and headings, reduced motion`, async () => {
     const problems = [
       ...names.unnamed.map((l) => `unnamed ${l}${names.candidates.length ? ` (${names.candidates.slice(0, 3).join('; ')})` : ''}`),
@@ -576,7 +590,7 @@ for (const scheme of ['dark', 'light']) {
     assert(after !== before, `moved on: ${before} -> ${after}`);
     for (let i = 0; i < 5; i++) await page.getByRole('button', { name: 'Next week' }).click();
     assert((await page.locator('ul.strip .seg-unknown').count()) === 14, 'w/c 4 Jan unknown for both rows');
-    assert(/isn’t known after Sun 3 Jan/.test(await page.locator('.suggested').innerText()), 'no suggestion, explained');
+    { const sugg = await page.locator('.suggested').innerText(); const later = await page.waitForTimeout(1500).then(() => page.locator('.suggested').innerText()); assert(/isn’t known after Sun 3 Jan/.test(sugg), `no suggestion, explained: got ${JSON.stringify(sugg)}; 1.5 s later ${JSON.stringify(later)}`); }
     for (let i = 0; i < 5; i++) await page.getByRole('button', { name: 'Previous week' }).click();
   });
 
