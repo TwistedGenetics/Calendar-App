@@ -1,55 +1,85 @@
-// Rota review model for the Phase 1 MOCK. Recognition is SIMULATED: the prototype
-// never reads uploaded files. The review/diff rules below mirror the specification
-// so the interface can be judged: never invent unknown fields, unresolved required
-// fields block import, absent shifts are never silently deleted, import is a batch
-// that can be undone, and the destination is restricted to the user's own calendar.
-import type { EventDraft, EventPatch, EventSource, IanaZone } from '@synclife/contracts';
-import { addDays, atTime, dateKey, isSameDay } from './dates';
-import type { CalEvent, CalendarId, UserId } from './types';
-import { shiftDef, type ShiftCodeDef } from '../data/demo';
-import { addLocalDays, LENIENT_DST, minutesToTime } from './zoned';
-import { fingerprint } from './ids';
-import { engine as defaultEngine, type UiEngine } from '../services/engine';
+// Rota review PRESENTATION on top of the real @synclife/rota-import pipeline.
+// The pipeline does the work: extract() reads the document into a DraftBatch with
+// per-field evidence and confidence, reviseDraft() applies the user's answers,
+// compare() proposes additions / updates / duplicates / possible cancellations, and
+// approve() writes ONE atomic batch with a revision-aware inverse for undo.
+// This module only turns those contract records into the review rows the approved
+// Review Shifts screen shows, and adds rota day markers (below). Rules kept from the
+// specification: unknown fields stay unknown and block import, shifts missing from
+// the new rota are only removed by explicit choice, and the destination is always
+// the importing user's own work calendar.
+//
+// Rest-day markers (contract v0.2 kind `rest`, proposal ui-004): today's
+// rota-import compare() does not propose markers for OFF entries, so the UI adds
+// them to the SAME atomic batch (see controller.importRota) and to the receipt's
+// inverse. Remove `planRestMarkers` once rota-import proposes markers itself.
+import type {
+  ApprovalDecisions,
+  BatchOperation,
+  CalendarEvent,
+  DraftBatch,
+  DraftShift,
+  EventDraft,
+  FieldEvidence,
+  ImportProposal,
+  LocalDate,
+  RotaTemplate,
+} from '@synclife/contracts';
+import { parseDateKey } from './dates';
+import { addLocalDays } from './zoned';
 
 export type Confidence = 'high' | 'medium' | 'low';
+
+/** Recogniser confidence at or above this is shown as certain; below DEFAULT low (0.6) as needing an answer. */
+export const HIGH_CONFIDENCE = 0.9;
+export const LOW_CONFIDENCE = 0.6;
 
 export interface Field<T> {
   value: T;
   confidence: Confidence;
-  /** Recogniser confidence as a percentage, when it reports one (shown to the user). */
+  /** Recogniser confidence as a percentage, when the value needs checking (shown to the user). */
   percent?: number;
-  /** Why the recogniser is unsure - shown next to the field. */
+  /** Why the value needs attention - shown next to the field. */
   note?: string;
 }
 
+export type RowStatus = 'new' | 'changed' | 'duplicate' | 'cancelled' | 'off' | 'leave';
+
 export interface RotaRow {
+  /** DraftShift.draftId. */
   id: string;
-  date: Date;
-  /** Column (or row) in the source image, for evidence highlighting. */
+  /** Local date (midnight) of the entry; null when the rota's date could not be read. */
+  date: Date | null;
+  /** Index in the batch (for highlighting the column on the sample thumbnail). */
   column: number;
-  /** Exactly what the source cell shows (null = unreadable). Never edited. */
-  source: string | null;
   code: Field<string | null>;
+  /** Minutes after midnight. */
   start: Field<number | null>;
   end: Field<number | null>;
   breakMinutes: Field<number | null>;
+  kind: DraftShift['kind'];
   /** For shifts missing from the new rota: the user must choose explicitly. */
   decision: 'keep' | 'remove' | null;
   include: boolean;
 }
 
-export type RowStatus = 'new' | 'changed' | 'duplicate' | 'cancelled' | 'off' | 'leave';
-
-export interface Recognition {
-  sourceName: string;
-  isSample: boolean;
-  /** Which synthetic document this is (drawn by the review screen). */
-  layout: 'week-table' | 'ward-grid';
-  title: string;
-  personRow: Field<string>;
-  dateRange: { start: Date; end: Date; confidence: Confidence };
-  rows: RotaRow[];
+export interface ReviewRow extends RotaRow {
+  status: RowStatus;
+  issues: string[];
+  /** Existing shifts on this date that the new rota does not list (possible cancellations). */
+  cancellations: CalendarEvent[];
+  /** Existing rest/leave markers this entry replaces. */
+  replacesMarkers: CalendarEvent[];
 }
+
+export interface RowChoices {
+  /** Draft IDs the user unticked. */
+  excluded: Set<string>;
+  /** Keep / remove answers for possible cancellations, by draft ID. */
+  decisions: Map<string, 'keep' | 'remove'>;
+}
+
+export const emptyChoices = (): RowChoices => ({ excluded: new Set(), decisions: new Map() });
 
 export const CONFIDENCE_LABEL: Record<Confidence, string> = {
   high: 'High confidence',
@@ -57,264 +87,226 @@ export const CONFIDENCE_LABEL: Record<Confidence, string> = {
   low: 'Needs your answer',
 };
 
-interface SampleCell {
-  code: string | null;
-  /** What the cell shows when it differs from the code ("D*" = handwritten change). */
-  source?: string | null;
-  codeConfidence?: Confidence;
-  codeNote?: string;
-  /** Uncertain times: the recogniser's confidence percentage. */
-  timePercent?: number;
-  endUnknown?: string;
-  breakNote?: string;
+/** Pipeline notes that only say where a value came from; they are not problems to show. */
+const INFORMATIONAL = [/^Printed on the rota\.?$/i, /^From your template( for [^.]+)?\.?$/i, /^Entered by you\.?$/i, /^No break on the rota or in your template\.?$/i];
+
+/** The parts of a pipeline note that ask the user to check or answer something. */
+export function problemNote(note: string | undefined): string | undefined {
+  if (!note) return undefined;
+  const sentences = note.match(/[^.!?]+[.!?]?/g)?.map((s) => s.trim()).filter(Boolean) ?? [];
+  const kept = sentences.filter((s) => !INFORMATIONAL.some((re) => re.test(s)));
+  return kept.length ? kept.join(' ') : undefined;
 }
 
-/**
- * Jamie's sample: the rota photographed in the owner's mockup, "Work Rota – w/c
- * 7 Dec 2026" (next week for the screenshot clock). Against the demo calendar:
- * two new shifts, Wednesday's night is already there, Thursday is a rest day and
- * Friday changes Night -> Day with an uncertain time (67% confidence).
- */
-const JAMIE_SAMPLE: SampleCell[] = [{ code: 'D' }, { code: 'N' }, { code: 'N' }, { code: 'OFF' }, { code: 'D', timePercent: 67 }];
+export function minutesOf(time: string | null): number | null {
+  if (!time) return null;
+  const m = /^(\d{2}):(\d{2})$/.exec(time);
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+}
 
-/**
- * Sam's sample keeps the planted review cases: a two-week ward rota starting with
- * Sam's last published week (a duplicate, a change, a shift missing from the new
- * rota) and adding a new week with a smudged code, an illegible handwritten end
- * time, an unreadable cell, annual leave and a template-only break.
- */
-const SAM_SAMPLE: SampleCell[] = [
-  { code: 'OFF' },
-  { code: 'L' }, // published Day -> now Late: "changed"
-  { code: 'OFF' },
-  { code: 'OFF' },
-  { code: 'D', codeConfidence: 'medium', codeNote: 'Smudged cell: read as “D”, could be “L”.' },
-  { code: 'OFF' }, // published Night -> missing from the new rota: keep or remove?
-  { code: 'N' }, // published Night -> already in the calendar
-  { code: 'D' },
-  { code: 'D', source: 'D*', endUnknown: 'Handwritten change: end time not legible. Enter it from the source.' },
-  { code: 'L', breakNote: 'Break taken from the template; not printed on the rota.' },
-  { code: 'AL' },
-  { code: 'N' },
-  { code: 'OFF' },
-  { code: null, source: null, codeConfidence: 'low', codeNote: 'Cell unreadable. Choose the shift code from the source.' },
-];
+function toField<T, U>(f: FieldEvidence<T>, map: (v: T) => U | null): Field<U | null> {
+  const value = f.value === null ? null : map(f.value);
+  const confidence: Confidence = value === null || f.confidence < LOW_CONFIDENCE ? 'low' : f.confidence < HIGH_CONFIDENCE ? 'medium' : 'high';
+  const out: Field<U | null> = { value, confidence };
+  if (confidence === 'medium') out.percent = Math.round(f.confidence * 100);
+  const note = problemNote(f.note);
+  if (note && confidence !== 'high') out.note = note;
+  return out;
+}
 
-/** Days after this week's Monday where each sample starts (Mon 7 Dec and Mon 28 Dec 2026 for the screenshot clock). */
-export const SAMPLE_START_OFFSET: Record<UserId, number> = { jamie: 7, sam: 28 };
+const norm = (code: string | null | undefined) => (code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-const SHORT_MONTH = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+const eventDate = (e: CalendarEvent): LocalDate => (e.timing === 'all-day' ? e.startDate : e.start.slice(0, 10));
 
-/**
- * Simulated recognition result for the synthetic sample of the signed-in user.
- * The prototype never reads uploaded files: every upload shows this result.
- */
-export function sampleRecognition(anchor: Date, user: UserId, personName: string, sourceName: string, isSample: boolean): Recognition {
-  const cells = user === 'jamie' ? JAMIE_SAMPLE : SAM_SAMPLE;
-  const start = addDays(anchor, SAMPLE_START_OFFSET[user]);
-  const rows: RotaRow[] = cells.map((cell, i) => {
-    const code = cell.code;
-    const def = shiftDef(code);
-    const isShift = def?.kind === 'shift';
-    const timeConfidence: Confidence = code === null ? 'low' : cell.timePercent !== undefined ? 'medium' : 'high';
-    const time = (value: number | null): Field<number | null> =>
-      cell.timePercent !== undefined ? { value, confidence: timeConfidence, percent: cell.timePercent } : { value, confidence: timeConfidence };
+/** Local date of a timed event in its zone (UTC slicing is wrong near midnight). */
+function localDate(e: CalendarEvent): LocalDate {
+  if (e.timing === 'all-day') return e.startDate;
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: e.zone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(e.start));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+  return `${get('year')}-${get('month')}-${get('day')}` || eventDate(e);
+}
+
+/** All-day rest or leave markers ("Sam – OFF") in the destination calendar. */
+export function isDayMarker(e: CalendarEvent, calendarId: string): boolean {
+  return !e.deletedAt && e.calendarId === calendarId && e.timing === 'all-day' && !!e.shiftCode && (e.kind === 'rest' || e.kind === 'leave' || e.kind === 'other');
+}
+
+function markersOn(existing: CalendarEvent[], calendarId: string, date: LocalDate | null, code?: string): CalendarEvent[] {
+  if (!date) return [];
+  return existing.filter((e) => isDayMarker(e, calendarId) && e.timing === 'all-day' && e.startDate <= date && date < e.endDate && (code === undefined || norm(e.shiftCode) === norm(code)));
+}
+
+/** Review rows for a batch and its proposal, with the user's current choices applied. */
+export function reviewRows(batch: DraftBatch, proposal: ImportProposal, existing: CalendarEvent[], choices: RowChoices): ReviewRow[] {
+  const added = new Set(proposal.additions.map((a) => a.draftId));
+  const updated = new Set(proposal.updates.map((u) => u.proposed.draftId));
+  const duplicate = new Set(proposal.duplicates.map((d) => d.draftId));
+  const unresolved = new Set(proposal.unresolvedDraftIds);
+  const cancellationsOn = (date: LocalDate | null) => (date ? proposal.possibleCancellations.filter((c) => localDate(c.existing) === date).map((c) => c.existing) : []);
+  return batch.shifts.map((s, column) => {
+    const date = s.date.value;
+    const code = norm(s.code.value);
     const row: RotaRow = {
-      id: `row-${i}`,
-      date: addDays(start, i),
-      column: i,
-      source: cell.source !== undefined ? cell.source : code,
-      code: cell.codeNote ? { value: code, confidence: cell.codeConfidence ?? 'high', note: cell.codeNote } : { value: code, confidence: cell.codeConfidence ?? 'high' },
-      start: time(isShift ? def!.start : null),
-      end: time(isShift ? def!.end : null),
-      breakMinutes: { value: isShift ? def!.breakMinutes : null, confidence: 'high' },
-      decision: null,
-      include: true,
+      id: s.draftId,
+      date: date ? parseDateKey(date) : null,
+      column,
+      code: toField(s.code, (v) => v),
+      start: toField(s.start, minutesOf),
+      end: toField(s.end, minutesOf),
+      breakMinutes: toField(s.breakMinutes, (v) => v),
+      kind: s.kind,
+      decision: choices.decisions.get(s.draftId) ?? null,
+      include: !choices.excluded.has(s.draftId),
     };
-    if (cell.endUnknown) row.end = { value: null, confidence: 'low', note: cell.endUnknown };
-    if (cell.breakNote) row.breakMinutes = { value: row.breakMinutes.value, confidence: 'medium', note: cell.breakNote };
-    return row;
+    // Template breaks are certain enough; they never make a row amber on their own.
+    if (row.breakMinutes.value !== null && row.breakMinutes.confidence !== 'low') row.breakMinutes = { value: row.breakMinutes.value, confidence: 'high' };
+    // Times taken from the template are only as uncertain as the code: the code row carries it.
+    for (const k of ['start', 'end'] as const) {
+      if (/From your template/i.test(s[k].note ?? '') && row[k].value !== null && row[k].confidence === 'medium') row[k] = { value: row[k].value, confidence: 'high' };
+    }
+    if (row.code.confidence === 'medium' && !row.code.note) row.code = { ...row.code, note: `Hard to read (${row.code.percent}% confidence). Check the code against the rota.` };
+    let status: RowStatus;
+    let cancellations: CalendarEvent[] = [];
+    let replacesMarkers: CalendarEvent[] = [];
+    if (s.kind === 'off') {
+      cancellations = cancellationsOn(date);
+      status = cancellations.length ? 'cancelled' : markersOn(existing, batch.calendarId, date, s.code.value ?? undefined).length ? 'duplicate' : 'off';
+    } else if (duplicate.has(s.draftId)) {
+      status = 'duplicate';
+    } else if (updated.has(s.draftId)) {
+      status = 'changed';
+    } else if (s.kind === 'leave') {
+      replacesMarkers = markersOn(existing, batch.calendarId, date).filter((m) => norm(m.shiftCode) !== code);
+      status = 'leave';
+    } else {
+      // A shift on a day published as OFF replaces that marker ("Changed"); otherwise it is new.
+      replacesMarkers = markersOn(existing, batch.calendarId, date);
+      const hasShift = existing.some((e) => !e.deletedAt && e.calendarId === batch.calendarId && e.kind === 'shift' && localDate(e) === date);
+      status = replacesMarkers.length || (unresolved.has(s.draftId) && hasShift) ? 'changed' : 'new';
+      if (!added.has(s.draftId) && !unresolved.has(s.draftId)) replacesMarkers = [];
+    }
+    const review: ReviewRow = { ...row, status, issues: [], cancellations, replacesMarkers };
+    review.issues = rowIssues(review, unresolved.has(s.draftId), s, proposal);
+    return review;
   });
-  return {
-    sourceName,
-    isSample,
-    layout: user === 'jamie' ? 'week-table' : 'ward-grid',
-    title: user === 'jamie' ? `Work Rota – w/c ${SHORT_MONTH.format(start)} ${start.getFullYear()}` : 'Ward 7 staff rota',
-    personRow: { value: user === 'jamie' ? `${personName} (whole sheet)` : `${personName.toUpperCase()} R. (row 4 of 9)`, confidence: 'high' },
-    dateRange: { start, end: addDays(start, cells.length - 1), confidence: 'high' },
-    rows,
-  };
-}
-
-/** Confidence percentage of an uncertain (but readable) time the user should check, or null. */
-export function uncertainTime(row: RotaRow): number | null {
-  if (!row.include || shiftDef(row.code.value)?.kind !== 'shift') return null;
-  const field = [row.start, row.end].find((f) => f.confidence === 'medium' && f.value !== null);
-  return field ? (field.percent ?? 0) : null;
-}
-
-/** Existing timed shifts in the destination calendar that start on the row's date. */
-export function existingShiftsOn(events: CalEvent[], calendarId: CalendarId, day: Date): CalEvent[] {
-  return events.filter((e) => e.calendarId === calendarId && e.type === 'shift' && !e.allDay && isSameDay(e.start, day));
-}
-
-/** Existing all-day rota markers (OFF or annual leave) in the destination calendar on the row's date. */
-export function existingMarkersOn(events: CalEvent[], calendarId: CalendarId, day: Date, code?: string): CalEvent[] {
-  return events.filter(
-    (e) => e.calendarId === calendarId && !!e.allDay && !!e.shiftCode && (code === undefined || e.shiftCode === code) && isSameDay(e.start, day),
-  );
-}
-
-export function rowStatus(row: RotaRow, events: CalEvent[], calendarId: CalendarId): RowStatus {
-  const existing = existingShiftsOn(events, calendarId, row.date);
-  const def = shiftDef(row.code.value);
-  if (def?.kind === 'off' || def?.kind === 'leave') {
-    // A shift on a day the new rota says is off: never removed silently.
-    if (existing.length > 0) return 'cancelled';
-    // The same marker already imported: a duplicate, not a new day.
-    if (existingMarkersOn(events, calendarId, row.date, def.code).length > 0) return 'duplicate';
-    return def.kind;
-  }
-  if (existing.length === 0) return existingMarkersOn(events, calendarId, row.date).length > 0 ? 'changed' : 'new';
-  const same = existing.some(
-    (e) =>
-      e.shiftCode === row.code.value &&
-      row.start.value !== null &&
-      row.end.value !== null &&
-      e.start.getTime() === atTime(row.date, row.start.value).getTime(),
-  );
-  return same ? 'duplicate' : 'changed';
 }
 
 /** Problems that block import for this row, in plain language. */
-export function rowIssues(row: RotaRow, status: RowStatus): string[] {
+export function rowIssues(row: ReviewRow, unresolved: boolean, draft: DraftShift, proposal: ImportProposal): string[] {
   if (!row.include) return [];
   const issues: string[] = [];
-  if (status === 'cancelled' && row.decision === null) {
+  if (row.status === 'cancelled' && row.decision === null) {
     issues.push('Not on the new rota: choose keep or remove.');
     return issues;
   }
-  if (row.code.value === null) issues.push('Shift code missing.');
-  const def = shiftDef(row.code.value);
-  if (def?.kind === 'shift') {
-    if (row.start.value === null) issues.push('Start time missing.');
-    if (row.end.value === null) issues.push('End time missing.');
-    if (row.start.value !== null && row.end.value !== null && row.start.value === row.end.value) {
-      issues.push('End must follow start.');
-    }
+  if (draft.unresolved.includes('date')) issues.push('Date missing.');
+  if (draft.unresolved.includes('code') || row.code.value === null) issues.push('Shift code missing.');
+  if (row.kind === 'shift') {
+    if (draft.unresolved.includes('start')) issues.push('Start time missing.');
+    if (draft.unresolved.includes('end')) issues.push('End time missing.');
+    if (row.start.value !== null && row.end.value !== null && row.start.value === row.end.value) issues.push('End must follow start.');
+  }
+  if (unresolved && issues.length === 0) {
+    const reasons = proposal.unresolvedReasons?.[draft.draftId] ?? [];
+    issues.push(reasons.some((r) => r === 'dst_gap' || r === 'dst_overlap') ? 'Starts or ends during a clock change: enter the times.' : 'Check this entry against the rota.');
   }
   return issues;
 }
 
-/** Stable fingerprint of the (simulated) source document: same rota, same fingerprint. */
-export function recognitionFingerprint(rec: Recognition): string {
-  return fingerprint(`${rec.sourceName}|${dateKey(rec.dateRange.start)}|${rec.rows.map((r) => r.source ?? '?').join(',')}`);
+/** Confidence percentage of an uncertain (but readable) time the user should check, or null. */
+export function uncertainTime(row: RotaRow): number | null {
+  if (!row.include || row.kind !== 'shift') return null;
+  const field = [row.start, row.end].find((f) => f.confidence === 'medium' && f.value !== null);
+  return field ? (field.percent ?? 0) : null;
 }
 
-/** Contract writes for one import, applied later as ONE atomic WriteBatch. */
-export interface ImportPlan {
-  creates: EventDraft[];
-  /** Changed shifts are updated in place (revision-checked), keeping their identity. */
-  updates: { existing: CalEvent; patch: EventPatch }[];
-  /** Only shifts the user explicitly chose to remove, and rest-day markers a new shift replaces. */
-  deletes: CalEvent[];
-  counts: { added: number; changed: number; removed: number; skipped: number };
-}
-
-export interface ImportContext {
-  /** Destination slot; always the importing user's own work calendar. */
-  calendarId: CalendarId;
-  /** Destination contract calendar id. */
-  calendarUuid: string;
-  batchId: string;
-  sourceFingerprint: string;
-  zone: IanaZone;
-  newId: () => string;
-  /** Where the shifts take place (from the user's template). */
-  location?: string;
-  engine?: UiEngine;
-}
-
-export function planImport(recognition: Recognition, events: CalEvent[], ctx: ImportContext): ImportPlan {
-  const engine = ctx.engine ?? defaultEngine;
-  const plan: ImportPlan = { creates: [], updates: [], deletes: [], counts: { added: 0, changed: 0, removed: 0, skipped: 0 } };
-  const { counts } = plan;
-  const source: EventSource = { type: 'rota-import', importBatchId: ctx.batchId, sourceFingerprint: ctx.sourceFingerprint };
-  const at = (date: string, minutes: number) => {
-    const r = engine.resolveLocalDateTime(date, minutesToTime(minutes), ctx.zone, LENIENT_DST);
-    return r.ok ? r.instant : null;
+/** The user's explicit decisions in the contract's terms. */
+export function approvalDecisions(rows: ReviewRow[], proposal: ImportProposal): ApprovalDecisions {
+  const listed = new Set([...proposal.additions.map((a) => a.draftId), ...proposal.updates.map((u) => u.proposed.draftId), ...proposal.duplicates.map((d) => d.draftId), ...proposal.unresolvedDraftIds]);
+  return {
+    excluded: rows.filter((r) => !r.include && listed.has(r.id)).map((r) => r.id),
+    removeCancelled: rows.filter((r) => r.include && r.status === 'cancelled' && r.decision === 'remove').flatMap((r) => r.cancellations.map((e) => e.id)),
   };
-  // Rest days and leave are all-day markers ("Jamie – OFF"); they never block Together Time.
-  const marker = (date: string, def: ShiftCodeDef): EventDraft => ({
-    id: ctx.newId(),
-    calendarId: ctx.calendarUuid,
-    title: def.title,
-    kind: def.kind === 'leave' ? 'leave' : 'other',
-    timing: 'all-day',
-    startDate: date,
-    endDate: addLocalDays(date, 1),
-    zone: ctx.zone,
-    shiftCode: def.code,
-    source,
-  });
-  for (const row of recognition.rows) {
-    const status = rowStatus(row, events, ctx.calendarId);
-    const existing = existingShiftsOn(events, ctx.calendarId, row.date);
-    const def = shiftDef(row.code.value);
-    const date = dateKey(row.date);
-    if (!row.include || status === 'duplicate') {
-      counts.skipped++;
-      continue;
-    }
-    if (status === 'cancelled') {
-      if (row.decision === 'remove' && def) {
-        plan.deletes.push(...existing);
-        plan.creates.push(marker(date, def));
-        counts.removed++;
-      } else counts.skipped++;
-      continue;
-    }
-    if ((status === 'off' || status === 'leave') && def) {
-      plan.creates.push(marker(date, def));
-      counts.added++;
-      continue;
-    }
-    if (!def || row.start.value === null || row.end.value === null) {
-      counts.skipped++;
-      continue;
-    }
-    const overnight = row.end.value <= row.start.value;
-    const start = at(date, row.start.value);
-    const end = at(overnight ? addLocalDays(date, 1) : date, row.end.value);
-    if (!start || !end) {
-      counts.skipped++;
-      continue;
-    }
-    const fields = {
-      title: def.title,
-      kind: 'shift' as const,
-      timing: 'timed' as const,
-      start,
-      end,
-      zone: ctx.zone,
-      ...(ctx.location ? { location: ctx.location } : {}),
-      breakMinutes: row.breakMinutes.value ?? 0,
-      shiftCode: def.code,
-      source,
-    };
-    if (status === 'changed' && existing.length > 0) {
-      plan.updates.push({ existing: existing[0]!, patch: fields });
-      plan.deletes.push(...existing.slice(1));
-      counts.changed++;
-    } else if (status === 'changed') {
-      // A shift on a day previously published as OFF or leave: the marker is replaced.
-      plan.deletes.push(...existingMarkersOn(events, ctx.calendarId, row.date));
-      plan.creates.push({ id: ctx.newId(), calendarId: ctx.calendarUuid, ...fields });
-      counts.changed++;
-    } else {
-      plan.creates.push({ id: ctx.newId(), calendarId: ctx.calendarUuid, ...fields });
-      counts.added++;
+}
+
+export interface MarkerPlan {
+  creates: EventDraft[];
+  /** Existing markers replaced by a shift or leave on the same day. */
+  deletes: CalendarEvent[];
+}
+
+/** Rest-day markers for included OFF entries, and markers a new shift replaces (see header). */
+export function planRestMarkers(batch: DraftBatch, rows: ReviewRow[], template: RotaTemplate, newId: () => string): MarkerPlan {
+  const creates: EventDraft[] = [];
+  const deletes = new Map<string, CalendarEvent>();
+  for (const row of rows) {
+    if (!row.include || !row.date) continue;
+    const draft = batch.shifts.find((s) => s.draftId === row.id);
+    const date = draft?.date.value;
+    if (!draft || !date) continue;
+    if (row.kind === 'off' && (row.status === 'off' || (row.status === 'cancelled' && row.decision === 'remove'))) {
+      const def = template.codes.find((c) => norm(c.code) === norm(draft.code.value));
+      if (!def) continue;
+      creates.push({
+        id: newId(),
+        calendarId: batch.calendarId,
+        title: def.label,
+        kind: 'rest',
+        timing: 'all-day',
+        startDate: date,
+        endDate: addLocalDays(date, 1),
+        zone: batch.zone ?? template.zone,
+        shiftCode: def.code,
+        source: { type: 'rota-import', importBatchId: batch.batchId, sourceFingerprint: batch.sourceFingerprint },
+      });
+    } else if ((row.status === 'new' || row.status === 'changed' || row.status === 'leave') && row.issues.length === 0) {
+      for (const m of row.replacesMarkers) deletes.set(m.id, m);
     }
   }
-  return plan;
+  return { creates, deletes: [...deletes.values()] };
+}
+
+export function markerOperations(plan: MarkerPlan): BatchOperation[] {
+  return [...plan.creates.map((draft): BatchOperation => ({ op: 'create', draft })), ...plan.deletes.map((e): BatchOperation => ({ op: 'delete', id: e.id, expectedRevision: e.revision }))];
+}
+
+export interface ImportCounts {
+  /** Everything new in the calendar: shifts, leave days and rest-day markers. */
+  added: number;
+  addedShifts: number;
+  leave: number;
+  restDays: number;
+  changed: number;
+  removed: number;
+  duplicates: number;
+  /** Rows that write nothing (duplicates, excluded, kept or not yet answered). */
+  skipped: number;
+}
+
+/** What approving would write, from the proposal and the user's choices (markers: one per included rest day). */
+export function importCounts(rows: ReviewRow[], proposal: ImportProposal): ImportCounts {
+  const addedIds = new Set(proposal.additions.map((a) => a.draftId));
+  const updatedIds = new Set(proposal.updates.map((u) => u.proposed.draftId));
+  const inc = rows.filter((r) => r.include);
+  const addedShifts = inc.filter((r) => r.status === 'new' && addedIds.has(r.id)).length;
+  const leave = inc.filter((r) => r.status === 'leave' && addedIds.has(r.id)).length;
+  const restDays = inc.filter((r) => r.status === 'off').length;
+  const changed = inc.filter((r) => r.status === 'changed' && (addedIds.has(r.id) || updatedIds.has(r.id))).length;
+  const removed = inc.filter((r) => r.status === 'cancelled' && r.decision === 'remove').length;
+  const duplicates = inc.filter((r) => r.status === 'duplicate').length;
+  const added = addedShifts + leave + restDays;
+  return { added, addedShifts, leave, restDays, changed, removed, duplicates, skipped: rows.length - added - changed - removed };
+}
+
+/** Plain-language summary under the review list. */
+export function summaryText(counts: ImportCounts): string {
+  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const parts: string[] = [];
+  if (counts.addedShifts) parts.push(`add ${plural(counts.addedShifts, 'shift')}`);
+  if (counts.restDays) parts.push(`mark ${plural(counts.restDays, 'rest day')}`);
+  if (counts.leave) parts.push(`add ${plural(counts.leave, 'leave day')}`);
+  if (counts.changed) parts.push(`change ${plural(counts.changed, 'shift')}`);
+  if (counts.removed) parts.push(`remove ${plural(counts.removed, 'shift')}`);
+  const lead = parts.length ? `This will ${parts.join(', ')}.` : 'Nothing will change.';
+  return counts.duplicates ? `${lead} ${plural(counts.duplicates, 'shift is', 'shifts are')} already in your calendar.` : lead;
 }

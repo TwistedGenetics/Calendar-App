@@ -1160,3 +1160,32 @@
   font-weight: 700;
   color: var(--warning);
 }
+
+/* ---------- Rota review: things the recogniser asks you to check (DraftBatch.warnings) ---------- */
+.rv-warnings {
+  list-style: none;
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+}
+.rv-warnings li {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius);
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+.rv-warnings svg {
+  flex: none;
+  width: 1.05rem;
+  height: 1.05rem;
+  margin-top: 0.15rem;
+  color: var(--warning);
+}
+.m-review .rv-warnings {
+  margin: 0 1rem 0.75rem;
+}

@@ -8,8 +8,14 @@
 import { err, ok } from '@synclife/contracts';
 import type {
   AccountInfo,
+  ApprovalDecisions,
   BatchOperation,
+  BatchResult,
   CalendarEvent,
+  DraftBatch,
+  ImportProposal,
+  ImportReceipt,
+  RepositoryAdapter,
   ConflictRecord,
   ContractError,
   EventDraft,
@@ -22,11 +28,13 @@ import type {
   Unsubscribe,
 } from '@synclife/contracts';
 import { randomUuid } from '../domain/ids';
-import type { ImportPlan } from '../domain/rota';
+import { markerOperations, type ImportCounts, type MarkerPlan } from '../domain/rota';
+import type { RotaImportAdapter } from '@synclife/rota-import';
+import { createUiRotaAdapter } from '../services/rota';
 import type { CalendarId, UserId } from '../domain/types';
 import { deviceZone, toInstant } from '../domain/zoned';
 import { describeError } from '../model/errors';
-import { copyAsDraft, draftFromEditor, inversePatch, patchFromEditor, type EditorValues } from '../model/mapping';
+import { copyAsDraft, draftFromEditor, patchFromEditor, type EditorValues } from '../model/mapping';
 import { engine } from '../services/engine';
 import { accountStatus, parseServerUrl, type AppConnection, type ConnectionConfig } from '../services/connection';
 import { createDemoConnection } from '../services/demoConnection';
@@ -39,8 +47,12 @@ export type SaveOutcome =
   | { ok: false; code: ContractError['code']; message: string; fieldErrors: Record<string, string>; conflict: boolean };
 
 export interface ImportRequest {
-  plan: ImportPlan;
-  batchId: string;
+  batch: DraftBatch;
+  proposal: ImportProposal;
+  decisions: ApprovalDecisions;
+  /** Rest-day markers added to the same atomic batch (domain/rota.ts, ui-004). */
+  markers: MarkerPlan;
+  counts: ImportCounts;
   calendarId: CalendarId;
   coverageUntil: LocalDate | null;
 }
@@ -53,7 +65,8 @@ export interface Commands {
   saveEvent(values: EditorValues, draftId: string): Promise<SaveOutcome>;
   deleteEvent(viewId: string): Promise<void>;
   undo(action: UndoAction): Promise<void>;
-  applyImport(request: ImportRequest): Promise<Result<ImportBatch>>;
+  /** Approves a reviewed rota through @synclife/rota-import: one atomic batch on the user's own work calendar. */
+  importRota(request: ImportRequest): Promise<Result<ImportBatch>>;
   undoImport(id: string): Promise<void>;
   /** Returns false if the name was not changed (the field should show the stored name again). */
   renameCalendar(id: CalendarId, name: string): Promise<boolean>;
@@ -96,6 +109,8 @@ export interface Controller {
   connect(): Promise<void>;
   connection(): AppConnection;
   repo(): UiRepository | null;
+  rota: RotaImportAdapter;
+  ocrEngine: string | null;
   commands: Commands;
   dispose(): void;
 }
@@ -184,6 +199,7 @@ export function createController(deps: ControllerDeps): Controller {
   })();
   let current: UiRepository | null = null;
   let unsubs: Unsubscribe[] = [];
+  const { adapter: rota, engine: ocrEngine } = createUiRotaAdapter(deps.platform);
   let generation = 0;
 
   const detach = () => {
@@ -380,38 +396,60 @@ export function createController(deps: ControllerDeps): Controller {
     }
   }
 
-  async function applyImport(request: ImportRequest): Promise<Result<ImportBatch>> {
+  async function importRota(request: ImportRequest): Promise<Result<ImportBatch>> {
     const repo = requireRepo();
     if (!repo) return err('unknown', 'Not connected');
     const s = getState();
-    const { plan } = request;
-    const operations: BatchOperation[] = [
-      ...plan.creates.map((draft): BatchOperation => ({ op: 'create', draft })),
-      ...plan.updates.map(({ existing, patch }): BatchOperation => ({ op: 'update', id: existing.eventId, patch, expectedRevision: existing.revision })),
-      ...plan.deletes.map((e): BatchOperation => ({ op: 'delete', id: e.eventId, expectedRevision: e.revision })),
-    ];
-    const r = await repo.applyBatch({ batchId: request.batchId, operations }, { operationId: newId() });
-    if (!r.ok) return r;
-    const inverse: BatchOperation[] = operations
-      .map((op, i): BatchOperation => {
-        const after = r.value.events[i]!;
-        if (op.op === 'create') return { op: 'delete', id: after.id, expectedRevision: after.revision };
-        const before = s.records[op.id]!;
-        if (op.op === 'update') return { op: 'update', id: op.id, patch: inversePatch(before, op.patch) as EventPatch, expectedRevision: after.revision };
-        return { op: 'create', draft: copyAsDraft(before, newId()) };
-      })
-      .reverse();
+    const { proposal } = request;
+    const markerOps = markerOperations(request.markers);
+    let captured: BatchResult | null = null;
+    // approve() writes ONE batch; the UI's rest-day markers join that same atomic batch.
+    const forApproval: RepositoryAdapter = {
+      ...repo,
+      async applyBatch(batch, meta) {
+        const merged = batch.batchId === proposal.batchId && markerOps.length ? { ...batch, operations: [...batch.operations, ...markerOps] } : batch;
+        const r = await repo.applyBatch(merged, meta);
+        if (r.ok) captured = r.value;
+        return r;
+      },
+    };
+    const approved = await rota.approve(proposal, request.decisions, forApproval, { operationId: newId(), approvedBy: s.household.actingUserId, now: toInstant(now()) });
+    if (!approved.ok) return approved;
+    let receipt: ImportReceipt = approved.value;
+    if (receipt.applied.operations.length === 0 && markerOps.length) {
+      // Only markers to write (every shift was already in the calendar).
+      const r = await repo.applyBatch({ batchId: proposal.batchId, operations: markerOps }, { operationId: newId() });
+      if (!r.ok) return r;
+      captured = r.value;
+    }
+    const result = captured as BatchResult | null;
+    if (markerOps.length && result) {
+      const after = result.events.slice(result.events.length - markerOps.length);
+      const replaced = new Map(request.markers.deletes.map((e) => [e.id, e]));
+      const undoMarkers = markerOps
+        .map((op, i): BatchOperation => {
+          if (op.op === 'create') return { op: 'delete', id: op.draft.id, expectedRevision: after[i]!.revision };
+          const id = (op as { id: string }).id;
+          return repo.supports.restore === 'native' ? { op: 'restore', id, expectedRevision: after[i]!.revision } : { op: 'create', draft: copyAsDraft(replaced.get(id)!, newId()) };
+        })
+        .reverse();
+      receipt = {
+        ...receipt,
+        applied: { batchId: proposal.batchId, operations: [...receipt.applied.operations, ...markerOps] },
+        inverse: { ...receipt.inverse, operations: [...undoMarkers, ...receipt.inverse.operations] },
+      };
+    }
     const batch: ImportBatch = {
-      id: request.batchId,
+      id: proposal.batchId,
       calendarId: request.calendarId,
-      counts: plan.counts,
-      addedCount: plan.creates.length,
-      inverse: { batchId: newId(), operations: inverse },
+      counts: request.counts,
+      addedCount: request.counts.added,
+      receipt,
       at: now(),
       undone: false,
       previousCoverage: s.coverage,
     };
-    dispatch({ type: 'writeResult', events: r.value.events });
+    if (result) dispatch({ type: 'writeResult', events: result.events });
     dispatch({ type: 'importApplied', batch, coverageUntil: request.coverageUntil });
     return ok(batch);
   }
@@ -420,9 +458,11 @@ export function createController(deps: ControllerDeps): Controller {
     const repo = requireRepo();
     const batch = getState().imports.find((b) => b.id === id);
     if (!repo || !batch || batch.undone) return;
-    const r = await repo.applyBatch(batch.inverse, { operationId: newId() });
+    const r = await rota.undo(batch.receipt, repo, { operationId: newId() });
     if (!r.ok) return toastError(r.error, 'undo');
-    dispatch({ type: 'writeResult', events: r.value.events });
+    const window = { start: toInstant(now().getTime() - 3 * YEAR_MS), end: toInstant(now().getTime() + 3 * YEAR_MS) };
+    const listed = await repo.listEvents({ window, includeDeleted: true });
+    if (listed.ok) dispatch({ type: 'changes', events: listed.value, calendars: [] });
     dispatch({ type: 'importUndone', id });
   }
 
@@ -622,6 +662,8 @@ export function createController(deps: ControllerDeps): Controller {
     connect,
     connection: () => conn,
     repo: () => current,
+    rota,
+    ocrEngine: ocrEngine?.name ?? null,
     dispose: () => {
       generation++;
       detach();
@@ -631,7 +673,7 @@ export function createController(deps: ControllerDeps): Controller {
       saveEvent,
       deleteEvent,
       undo,
-      applyImport,
+      importRota,
       undoImport,
       renameCalendar,
       resolveConflict,

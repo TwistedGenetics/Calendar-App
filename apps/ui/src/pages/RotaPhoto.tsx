@@ -3,19 +3,25 @@
 // rota content is used anywhere in this repository.
 import { useId } from 'react';
 import { formatShortDate, minutesToHHMM } from '../domain/dates';
-import type { RotaRow } from '../domain/rota';
 import { shiftDef } from '../data/demo';
 
 const INK = '#1D232C';
 const RULE = '#9AA3AE';
 
-function printedTime(row: RotaRow): string {
-  const def = shiftDef(row.source ?? row.code.value);
+export interface PhotoEntry {
+  id: string;
+  date: Date;
+  /** What the sheet shows for the day (template code). */
+  code: string | null;
+}
+
+function printedTime(row: PhotoEntry): string {
+  const def = shiftDef(row.code);
   if (!def || def.start === null || def.end === null) return '–      –';
   return `${minutesToHHMM(def.start)} – ${minutesToHHMM(def.end)}`;
 }
 
-export function RotaPhoto({ title, rows, focusRow, tall }: { title: string; rows: RotaRow[]; focusRow: number | null; tall?: boolean }) {
+export function RotaPhoto({ title, entries: rows, focusRow, tall }: { title: string; entries: PhotoEntry[]; focusRow: number | null; tall?: boolean }) {
   const W = 520;
   const H = 400;
   const left = 70;
@@ -47,7 +53,7 @@ export function RotaPhoto({ title, rows, focusRow, tall }: { title: string; rows
         {focusRow !== null ? <rect x={left} y={top + focusRow * rowH} width={cols[3]! + 10} height={rowH} fill="#FFE27A" opacity="0.6" /> : null}
         {rows.map((r, i) => {
           const y = top + i * rowH;
-          const def = shiftDef(r.source ?? r.code.value);
+          const def = shiftDef(r.code);
           return (
             <g key={r.id} fontFamily="Inter, Arial, sans-serif" fill={INK}>
               <text x={left + 12} y={y + 30} fontSize="19">

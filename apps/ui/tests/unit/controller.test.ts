@@ -2,10 +2,11 @@ import { NOW } from './setup';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IDS } from '@synclife/contracts/fixtures';
-import { demoAnchor } from '../../src/data/demo';
-import { dateKey } from '../../src/domain/dates';
 import { sequentialUuids } from '../../src/domain/ids';
-import { planImport, recognitionFingerprint, sampleRecognition } from '../../src/domain/rota';
+import type { DraftBatch } from '@synclife/contracts';
+import { approvalDecisions, emptyChoices, importCounts, planRestMarkers, reviewRows, type RowChoices } from '../../src/domain/rota';
+import { sampleRota } from '../../src/data/sampleRota';
+import { templateFor } from '../../src/services/rota';
 import type { EditorValues } from '../../src/model/mapping';
 import { contentOf, createHarness } from './harness';
 
@@ -132,39 +133,72 @@ test('delete is a soft delete through the adapter, with an undo that restores th
   assert.equal(h.state.toast?.message, 'Restored “BBQ”');
 });
 
-test('rota import is one atomic batch and its undo puts the calendar back exactly', async () => {
+/** Reads Sam's synthetic sample through the controller's real rota adapter and answers its questions. */
+async function samImport(h: Awaited<ReturnType<typeof createHarness>>, choices?: (b: DraftBatch) => RowChoices) {
+  const template = templateFor(IDS.sam, 'Sam', 'Europe/London');
+  const sample = sampleRota(NOW, 'second', 'Sam');
+  const read = await h.controller.rota.extract({ kind: 'ocr', name: 'sample', document: sample.document }, template, { calendarId: IDS.samWork, now: '2026-12-01T10:30:00Z' });
+  assert.ok(read.ok);
+  let batch = (read as { ok: true; value: DraftBatch }).value;
+  for (const [i, change] of [
+    [8, { end: '16:00' }],
+    [13, { code: 'N' }],
+  ] as const) batch = (h.controller.rota.reviseDraft(batch, batch.shifts[i]!.draftId, change) as { ok: true; value: DraftBatch }).value;
+  const events = Object.values(h.state.records).filter((e) => !e.deletedAt);
+  const proposal = h.controller.rota.compare(batch, events);
+  const picked = choices?.(batch) ?? { excluded: new Set<string>(), decisions: new Map([[batch.shifts[5]!.draftId, 'remove' as const]]) };
+  const rows = reviewRows(batch, proposal, events, picked);
+  return {
+    batch,
+    request: {
+      batch,
+      proposal,
+      decisions: approvalDecisions(rows, proposal),
+      markers: planRestMarkers(batch, rows, template, uuid),
+      counts: importCounts(rows, proposal),
+      calendarId: 'sam-work' as const,
+      coverageUntil: batch.dateRange!.end,
+    },
+  };
+}
+
+test('rota import goes through rota-import approve() as ONE atomic batch, and its undo puts the calendar back', async () => {
   const h = await createHarness({ user: 'sam' });
   const before = h.state.events.map(contentOf).sort();
   const coverageBefore = h.state.coverage;
-  const rec = sampleRecognition(demoAnchor(NOW), 'sam', 'Sam', 'sample', true);
-  rec.rows[8]!.end = { value: 16 * 60, confidence: 'high' };
-  rec.rows[13]!.code = { value: 'N', confidence: 'high' };
-  rec.rows[13]!.start = { value: 22 * 60, confidence: 'high' };
-  rec.rows[13]!.end = { value: 6 * 60, confidence: 'high' };
-  rec.rows[5]!.decision = 'remove';
-  const batchId = uuid();
-  const plan = planImport(rec, h.state.events, {
-    calendarId: 'sam-work',
-    calendarUuid: IDS.samWork,
-    batchId,
-    sourceFingerprint: recognitionFingerprint(rec),
-    zone: 'Europe/London',
-    newId: uuid,
-  });
-  const r = await h.commands.applyImport({ plan, batchId, calendarId: 'sam-work', coverageUntil: dateKey(rec.dateRange.end) });
-  assert.ok(r.ok);
-  // 7 shifts + 4 rest days + 1 leave day added; Tue 29 Dec changed; Sat 2 Jan's night removed (by choice) and marked OFF.
-  assert.deepEqual(plan.counts, { added: 11, changed: 1, removed: 1, skipped: 1 });
+  const { batch, request } = await samImport(h);
+  const r = await h.commands.importRota(request);
+  assert.ok(r.ok, r.ok ? '' : r.error.message);
+  if (!r.ok) return;
+  assert.deepEqual([request.counts.added, request.counts.changed, request.counts.removed], [11, 1, 1]);
+  const imported = h.state.events.filter((e) => e.importBatchId === batch.batchId);
+  assert.equal(imported.length, 12, '6 shifts + 1 leave day + 5 rest-day markers (Sat 2 Jan replaced by OFF)');
+  assert.ok(imported.filter((e) => e.type === 'rest').every((e) => e.allDay && e.shiftCode === 'OFF'), 'markers use the v0.2 rest kind');
+  assert.equal(h.state.events.filter((e) => e.calendarId === 'sam-work' && e.start.toISOString().startsWith('2027-01-02') && e.type === 'shift').length, 0, 'the night was removed by choice');
+  const stored = h.backend().inspect.event(request.proposal.updates[0]!.existing.id)!;
+  assert.deepEqual([stored.shiftCode, stored.revision], ['L', 2], 'Tue 29 Dec changed in place, revision checked');
   assert.equal(h.state.coverage.sam, '2027-01-10', 'rota coverage extended to the end of the import');
-  assert.equal(h.state.events.filter((e) => e.importBatchId === batchId).length, 13, '11 added + 1 OFF marker + 1 changed');
-  assert.equal(h.state.imports[0]!.inverse.operations.length, 14);
+  const receipt = h.state.imports[0]!.receipt;
+  assert.equal(receipt.applied.operations.length, 6 + 1 + 1 + 1 + 5, 'creates, update, delete and markers in one batch');
+  assert.equal(receipt.inverse.operations.length, receipt.applied.operations.length);
 
-  await h.commands.undoImport(batchId);
+  await h.commands.undoImport(batch.batchId);
   assert.deepEqual(h.state.events.map(contentOf).sort(), before, 'calendar content is back as it was');
-  assert.equal(h.state.events.filter((e) => e.importBatchId === batchId).length, 0);
+  assert.equal(h.state.events.filter((e) => e.importBatchId === batch.batchId).length, 0);
   assert.deepEqual(h.state.coverage, coverageBefore);
   assert.equal(h.state.imports[0]!.undone, true);
   assert.equal(h.state.toast?.message, 'Import undone. Your calendar is back as it was.');
+});
+
+test('SCENARIOS.duplicateImport: importing the same rota again proposes nothing new', async () => {
+  const h = await createHarness({ user: 'sam' });
+  const first = await samImport(h);
+  assert.ok((await h.commands.importRota(first.request)).ok);
+  await h.idle();
+  const again = await samImport(h, () => emptyChoices());
+  assert.equal(again.request.proposal.additions.length + again.request.proposal.updates.length, 0, 'all shifts are duplicates');
+  assert.equal(again.request.markers.creates.length, 0, 'rest days already marked');
+  assert.equal(again.request.counts.added + again.request.counts.changed + again.request.counts.removed, 0);
 });
 
 test('offline: single edits queue and show as pending; imports are refused with an offline error', async () => {
@@ -176,12 +210,9 @@ test('offline: single edits queue and show as pending; imports are refused with 
   assert.equal(h.state.sync.pendingOperations, 1);
   assert.ok(h.state.events.some((e) => e.eventId === id), 'visible straight away');
   assert.equal(h.backend().inspect.event(id), undefined, 'not on the server yet');
-  const rec = sampleRecognition(demoAnchor(NOW), 'sam', 'Sam', 'sample', true);
-  rec.rows.forEach((row) => (row.include = row.code.value === 'AL'));
-  const batchId = uuid();
-  const plan = planImport(rec, h.state.events, { calendarId: 'sam-work', calendarUuid: IDS.samWork, batchId, sourceFingerprint: 'fp-test-0001', zone: 'Europe/London', newId: uuid });
-  const r = await h.commands.applyImport({ plan, batchId, calendarId: 'sam-work', coverageUntil: null });
-  assert.equal(r.ok ? 'ok' : r.error.code, 'offline');
+  const { request } = await samImport(h);
+  const r = await h.commands.importRota(request);
+  assert.equal(r.ok ? 'ok' : r.error.code, 'offline', 'rota imports need a connection (contract v0.2 rule 2)');
   await h.commands.setOnline(true);
   assert.deepEqual([h.state.sync.status, h.state.sync.pendingOperations], ['online', 0]);
   assert.ok(h.backend().inspect.event(id), 'replayed on reconnect');

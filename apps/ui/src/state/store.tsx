@@ -6,12 +6,13 @@
 // pairing go through the contract AuthAdapter / PairingAdapter. A small set of
 // viewer preferences is kept in localStorage (wrapped in try/catch); tokens never are.
 import { createContext, useContext, useEffect, useMemo, useReducer, useRef, type Dispatch, type ReactNode } from 'react';
-import type { AccountInfo, Calendar, CalendarEvent, ConflictRecord, LocalDate, PlatformServices, Session, SyncState, WriteBatch } from '@synclife/contracts';
+import type { AccountInfo, Calendar, CalendarEvent, ConflictRecord, ImportReceipt, LocalDate, PlatformServices, Session, SyncState } from '@synclife/contracts';
 import { createDefaultPlatform } from '@synclife/platform';
 import { addDays, addMonths, dateKey, startOfDay } from '../domain/dates';
 import type { CalEvent, CalendarDef, CalendarId, Route, TextSize, ThemePref, TogetherSettings, UserId, ViewMode } from '../domain/types';
 import type { Coverage } from '../domain/together';
-import type { ImportPlan } from '../domain/rota';
+import type { ImportCounts } from '../domain/rota';
+import type { RotaImportAdapter } from '@synclife/rota-import';
 import { DEFAULT_CALENDARS, DEFAULT_TOGETHER, DEMO_USER_IDS, demoCoverage } from '../data/demo';
 import { buildHouseholdIndex, demoHouseholdIndex, type HouseholdIndex } from '../model/household';
 import { toViewCalendar, toViewEvents } from '../model/mapping';
@@ -54,14 +55,14 @@ export type Dialog =
   | null;
 
 export interface ImportBatch {
-  /** WriteBatch id of the applied import. */
+  /** WriteBatch id of the applied import (the DraftBatch's batchId). */
   id: string;
   calendarId: CalendarId;
-  counts: ImportPlan['counts'];
+  counts: ImportCounts;
   /** Number of new events the import created. */
   addedCount: number;
-  /** Revision-aware inverse operations for one-step undo. */
-  inverse: WriteBatch;
+  /** From @synclife/rota-import approve(): what was applied and its revision-aware inverse. */
+  receipt: ImportReceipt;
   at: Date;
   undone: boolean;
   previousCoverage: Coverage;
@@ -480,6 +481,10 @@ interface StoreValue {
   /** Camera, files, secure storage and notifications for this runtime (contract PlatformServices). */
   platform: PlatformServices;
   connection: () => import('../services/connection').AppConnection;
+  /** The real rota import pipeline (extract, reviseDraft, compare; approve/undo go through commands). */
+  rota: RotaImportAdapter;
+  /** Name of the on-device OCR engine, or null when photos cannot be read here. */
+  ocrEngine: string | null;
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
@@ -536,7 +541,10 @@ export function StoreProvider({ children, platform: given }: { children: ReactNo
     return () => removeEventListener('hashchange', onHash);
   }, []);
 
-  const value = useMemo(() => ({ state, dispatch, commands: controller.commands, platform, connection: controller.connection }), [state, controller, platform]);
+  const value = useMemo(
+    () => ({ state, dispatch, commands: controller.commands, platform, connection: controller.connection, rota: controller.rota, ocrEngine: controller.ocrEngine }),
+    [state, controller, platform],
+  );
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }
 

@@ -11,7 +11,7 @@ import { readFile, mkdir, writeFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CHANNEL_THRESHOLD, MAX_DIFF_RATIO, comparePng } from './visual-lib.mjs';
+import { CHANNEL_THRESHOLD, MAX_DIFF_RATIO, comparePng, encodePng } from './visual-lib.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -452,16 +452,28 @@ for (const scheme of ['dark', 'light']) {
     assert(await page.getByRole('button', { name: 'Take photo' }).isVisible(), 'camera button');
     assert(await page.getByRole('button', { name: 'Choose file' }).isVisible(), 'file button');
     assert((await page.locator('.vf-corner').count()) === 4, 'corner brackets');
-    const accept = await page.locator('input[type=file]').first().getAttribute('accept');
-    assert(accept === 'image/*,application/pdf', accept);
-    assert((await page.locator('input[capture="environment"]').count()) === 1, 'camera capture input');
+    assert((await page.locator('input[type=file]').count()) === 0, 'no file inputs of its own: PlatformServices picks files');
   });
   await shot(page, `${p}-09-rota-upload`);
 
-  await check(`[${scheme}] rejects unsupported file types`, async () => {
-    await page.locator('input[type=file]').first().setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('D L N') });
-    assert(await page.getByRole('alert').isVisible(), 'error alert');
+  await check(`[${scheme}] files come from PlatformServices: images and PDF accepted, other types refused`, async () => {
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Choose file' }).click()]);
+    const accept = await chooser.element().getAttribute('accept');
+    assert(/application\/pdf/.test(accept) && /image\//.test(accept), accept);
+    await chooser.setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('D L N') });
+    await page.getByRole('alert').waitFor({ timeout: 5000 });
+    assert(/isn’t a photo, screenshot or PDF/.test(await page.getByRole('alert').innerText()), await page.getByRole('alert').innerText());
   });
+
+  if (scheme === 'dark') {
+    await check(`[${scheme}] a photo is refused with an explanation when no on-device OCR engine is available`, async () => {
+      const png = encodePng({ width: 2, height: 2, data: new Uint8Array(16).fill(255) });
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Choose file' }).click()]);
+      await chooser.setFiles({ name: 'rota.png', mimeType: 'image/png', buffer: png });
+      await page.getByRole('alert').filter({ hasText: 'can’t read rota photos yet' }).waitFor({ timeout: 10_000 });
+      assert(await page.getByRole('button', { name: 'Try the sample rota' }).isVisible(), 'sample still offered');
+    });
+  }
 
   await page.getByRole('button', { name: 'Try the sample rota' }).click();
   await page.waitForSelector('.rv-list', { timeout: 10_000 });
@@ -704,13 +716,18 @@ for (const scheme of ['dark', 'light']) {
   await mnav(page, 'Rota Import');
   await check(`[${scheme}] Import Rota: viewfinder, shutter = camera capture, gallery = file picker, flash disabled`, async () => {
     assert((await page.locator('.m-topbar-title').innerText()) === 'Import Rota', 'title');
-    const capture = await page.locator('input[capture]').getAttribute('capture');
-    assert(capture === 'environment', `capture=${capture}`);
     assert(await page.getByRole('button', { name: 'Take photo' }).isVisible(), 'shutter');
     assert(await page.getByRole('button', { name: 'Choose from library' }).isVisible(), 'gallery');
     assert(await page.getByRole('button', { name: /^Flash/ }).isDisabled(), 'flash decorative');
+    // The web PlatformServices offers capturePhoto only where the browser implements the
+    // input "capture" attribute (phones); headless desktop Chromium does not, so the shutter
+    // falls back to an image-only picker there.
+    const camera = await page.evaluate(() => 'capture' in document.createElement('input'));
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Take photo' }).click()]);
-    assert(chooser && (await chooser.element().getAttribute('capture')) === 'environment', 'shutter opens the camera input');
+    const input = chooser.element();
+    if (camera) assert((await input.getAttribute('capture')) === 'environment', 'shutter opens the camera (PlatformServices.capturePhoto)');
+    else assert(/^image\//.test((await input.getAttribute('accept')) ?? '') && !(await input.getAttribute('accept')).includes('pdf'), 'image-only picker without camera support');
+    await chooser.setFiles([]);
     assert(await noOverflow(page), 'no horizontal overflow');
   });
   await shot(page, `${p}-04-import-rota`);
