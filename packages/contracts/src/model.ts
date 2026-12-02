@@ -52,8 +52,15 @@ export interface FamilyCalendar extends CalendarBase {
 
 export type Calendar = WorkCalendar | FamilyCalendar;
 
+/**
+ * v0.2 (ui-004): `rest` marks a rota rest day. A **rota day marker** is an all-day
+ * event on a work calendar with kind `rest` (rest day) or `leave` (annual leave)
+ * and the template's code in `shiftCode`. Markers never block availability and
+ * never count towards work hours.
+ */
 export type EventKind =
   | 'shift'
+  | 'rest'
   | 'work'
   | 'meeting'
   | 'appointment'
@@ -67,7 +74,15 @@ export type EventKind =
 
 export type Weekday = 'MO' | 'TU' | 'WE' | 'TH' | 'FR' | 'SA' | 'SU';
 
-/** RRULE subset. Dates are local to the event's zone. */
+/**
+ * RRULE subset. Dates are local to the event's zone. Semantics (v0.2, engine-002,
+ * RFC 5545): the event's own start is always the first instance and counts towards
+ * `count`; `count` applies before `exceptions`; weeks start on Monday; monthly rules
+ * on a day some months lack skip those months; `byWeekday` limits daily rules and
+ * expands weekly/monthly/yearly rules; instances keep the series' local wall-clock
+ * start and end in its zone (a time in a DST gap moves forward, an ambiguous time
+ * takes the earlier instant). Ordinal weekdays are not supported.
+ */
 export interface Recurrence {
   freq: 'daily' | 'weekly' | 'monthly' | 'yearly';
   /** >= 1 */
@@ -146,8 +161,18 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 /** What a client sends to create an event. The client generates `id` (UUID) so retries are idempotent. */
 export type EventDraft = DistributiveOmit<CalendarEvent, ServerManagedField>;
 
-/** Changes to an existing event. `timing` may change (timed <-> all-day) only by supplying the full timing fields. */
-export type EventPatch = Partial<DistributiveOmit<CalendarEvent, ServerManagedField | 'id' | 'calendarId'>>;
+/** v0.2 (sync-001): optional fields a patch may clear by sending `null`. */
+export const CLEARABLE_EVENT_FIELDS = ['location', 'notes', 'breakMinutes', 'shiftCode', 'recurrence', 'recurrenceOf', 'source'] as const;
+export type ClearableEventField = (typeof CLEARABLE_EVENT_FIELDS)[number];
+
+type PatchOf<T> = { [K in keyof T]?: K extends ClearableEventField ? T[K] | null : T[K] };
+
+/**
+ * Changes to an existing event. `timing` may change (timed <-> all-day) only by
+ * supplying the full timing fields. v0.2: `null` clears a clearable optional field
+ * (wire and in-process alike); `undefined` or an absent key means "unchanged".
+ */
+export type EventPatch = PatchOf<DistributiveOmit<CalendarEvent, ServerManagedField | 'id' | 'calendarId'>>;
 
 /** A single expanded occurrence produced by the calendar engine. */
 export interface Occurrence {

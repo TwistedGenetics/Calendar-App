@@ -79,7 +79,7 @@ export interface DraftShift {
 }
 
 export interface RotaWarning {
-  code: 'person_not_found' | 'ambiguous_date' | 'year_rollover' | 'unknown_code' | 'low_confidence' | 'suspicious_text' | 'other';
+  code: 'person_not_found' | 'ambiguous_date' | 'year_rollover' | 'unknown_code' | 'low_confidence' | 'suspicious_text' | 'clock_change' | 'other';
   message: string;
 }
 
@@ -92,7 +92,14 @@ export interface DraftBatch {
   /** Always the owner's own work calendar. */
   calendarId: CalendarId;
   personRow: FieldEvidence<string>;
+  /** `end` is INCLUSIVE. */
   dateRange: { start: LocalDate; end: LocalDate } | null;
+  /** v0.2 (rota-001): IANA zone of the template used. */
+  zone?: string;
+  /** v0.2: snapshot of the template codes used (the owner's own data, never document text). */
+  codes?: { code: string; label: string; kind: 'shift' | 'off' | 'leave' }[];
+  /** v0.2: every date the user's row covers, including blank cells; excludes unreadable columns. */
+  coveredDates?: LocalDate[];
   shifts: DraftShift[];
   warnings: RotaWarning[];
   createdAt: Instant;
@@ -113,6 +120,8 @@ export interface ImportProposal {
   possibleCancellations: { existing: CalendarEvent; reason: string }[];
   /** Draft IDs with unresolved required fields. */
   unresolvedDraftIds: Uuid[];
+  /** v0.2: why each unresolved draft is blocked. */
+  unresolvedReasons?: Record<Uuid, ('missing_fields' | 'dst_gap' | 'dst_overlap' | 'template_unavailable')[]>;
   blocked: boolean;
 }
 

@@ -48,6 +48,8 @@ export interface ContractError {
   issues?: { path: string; message: string }[];
   /** Present for `conflict`: the authoritative server state. */
   current?: unknown;
+  /** v0.2: stable machine-readable reason, e.g. 'invite_expired', 'membership_revoked', 'rate_limited'. */
+  reason?: string;
 }
 
 export const ok = <T>(value: T): Result<T, never> => ({ ok: true, value });

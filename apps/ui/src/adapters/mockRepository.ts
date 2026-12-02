@@ -138,6 +138,8 @@ export function evaluateOperation(op: BatchOperation, ctx: EvalContext): Result<
   if (op.op === 'delete') {
     return ok({ ...existing, revision: existing.revision + 1, updatedBy: ctx.actor, updatedAt: ctx.now, deletedAt: ctx.now });
   }
+  // Contract v0.2 added `restore`; the UI mock does not implement it yet (Stream A, sprint 2).
+  if (op.op === 'restore') return err('invalid', 'Restore is not supported by the UI mock repository yet.');
   const merged = applyPatch(existing, op.patch);
   if (!merged.ok) return merged;
   return ok({

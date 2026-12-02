@@ -1,6 +1,6 @@
 // Calendar engine contract (implemented by packages/calendar-engine as pure,
 // deterministic functions with no network or clock access - "now" is always passed in).
-import type { Calendar, CalendarEvent, EventDraft, Occurrence } from './model';
+import type { Calendar, CalendarEvent, EventDraft, EventKind, Occurrence } from './model';
 import type { CalendarId, DateRange, EventId, IanaZone, Instant, LocalDate, LocalTime, TimeWindow, UserId } from './primitives';
 
 export interface ValidationIssue {
@@ -55,7 +55,14 @@ export interface AvailabilityRules {
   travelExemptPattern?: string;
 }
 
-/** Known rota coverage per partner. Days after `knownUntil` are UNKNOWN, never free. null = always known. */
+/**
+ * Known rota coverage per partner. Days after `knownUntil` are UNKNOWN, never free. null = always known.
+ * v0.2 semantics (engine-002): a work-calendar owner with no coverage entry (or an unparsable
+ * `knownUntil`) is unknown on every day. Travel and rest buffers apply only to `shift` and `work`
+ * occurrences on work calendars; "overnight" is judged in `AvailabilityInput.zone` (ending exactly
+ * at local midnight is not overnight); busy blocks include their buffers; all-day occurrences,
+ * including rota day markers, never block.
+ */
 export interface RotaCoverage {
   userId: UserId;
   knownUntil: LocalDate | null;
@@ -96,6 +103,8 @@ export interface BusyBlock {
 
 export interface DayAvailability {
   date: LocalDate;
+  /** v0.2 (optional): waking window as instants (correct on DST days). */
+  wake?: { start: Instant; end: Instant };
   status: 'good' | 'limited' | 'none' | 'unknown';
   unknownFor: UserId[];
   windows: FreeWindow[];
@@ -118,9 +127,33 @@ export interface CalendarEngine {
   resolveLocalDateTime(date: LocalDate, time: LocalTime, zone: IanaZone, policy: DstPolicy): LocalResolution;
   /** Expands events (recurring or not) into occurrences intersecting the window; skips tombstones and exceptions. */
   expandEvents(events: CalendarEvent[], window: TimeWindow): Occurrence[];
-  detectClashes(occurrences: Occurrence[], options?: { ignoreAllDay?: boolean }): Clash[];
+  detectClashes(occurrences: Occurrence[], options?: ClashOptions): Clash[];
   calculateAvailability(input: AvailabilityInput): DayAvailability[];
-  calculateWorkHours(occurrences: Occurrence[], calendarId: CalendarId, window: TimeWindow): WorkHours;
+  /** Counts occurrences whose start is in the window, whole (an overnight shift counts once). Default kinds: shift, work. */
+  calculateWorkHours(occurrences: Occurrence[], calendarId: CalendarId, window: TimeWindow, options?: { kinds?: EventKind[] }): WorkHours;
+}
+
+/** `ignoreAllDay` defaults to false; clash warnings should pass true. */
+export interface ClashOptions {
+  ignoreAllDay?: boolean;
+  sameCalendarOnly?: boolean;
+  acrossCalendarsOnly?: boolean;
+}
+
+/** v0.2 (engine-001) */
+export interface ExpandOptions {
+  /** Per-series cap for this call; defaults to the engine's own limit. */
+  maxPerSeries?: number;
+}
+
+export interface ExpansionResult {
+  occurrences: Occurrence[];
+  /** Series whose expansion hit the cap in this window. */
+  truncated: EventId[];
+}
+
+export interface CalendarEngineV2 extends CalendarEngine {
+  expandEventsDetailed(events: CalendarEvent[], window: TimeWindow, options?: ExpandOptions): ExpansionResult;
 }
 
 export const ENGINE_DEFAULT_RULES: AvailabilityRules = {

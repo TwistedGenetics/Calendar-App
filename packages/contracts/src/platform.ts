@@ -26,7 +26,16 @@ export interface LocalNotification {
   privacy: 'hide-details' | 'show';
 }
 
+/** v0.2 (platform-001): typed platform failures. `message` is safe to show. */
+export type PlatformErrorCode = 'invalid_argument' | 'unsupported_type' | 'file_too_large' | 'permission_denied' | 'unavailable' | 'storage_unavailable' | 'internal';
+export interface PlatformErrorShape {
+  code: PlatformErrorCode;
+  message: string;
+}
+
 export interface NotificationService {
+  /** v0.2: true where the OS delivers scheduled notifications while the app is closed (iOS/Android); false on web and Electron. */
+  readonly deliversWhenClosed?: boolean;
   permission(): Promise<'granted' | 'denied' | 'prompt'>;
   requestPermission(): Promise<'granted' | 'denied'>;
   schedule(notification: LocalNotification): Promise<void>;

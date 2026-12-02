@@ -41,7 +41,7 @@ function local(instant: string, zone = FIXTURE_ZONE): { date: string; time: stri
   return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}`, weekday: parts.weekday! };
 }
 
-test('contract version is 0.1.0', () => assert.equal(CONTRACT_VERSION, '0.1.0'));
+test('contract version is 0.2.0', () => assert.equal(CONTRACT_VERSION, '0.2.0'));
 
 test('every fixture calendar and event passes its validator', () => {
   for (const c of [...CALENDARS, OUTSIDER_CALENDAR]) assert.ok(parseCalendar(c).ok, c.name);
