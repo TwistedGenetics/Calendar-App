@@ -51,9 +51,10 @@ export function SyncStatus({ placement }: { placement: 'sidebar' | 'mobile' }) {
             </button>
           ) : null}
           {status === 'offline' ? (
-            <span className="badge warn">
+            // Household server mode: an unreachable server is not "Offline" (ISS-032).
+            <span className="badge warn" title={state.connectionProblem === 'unreachable' ? `Can’t reach ${state.connection.label}. Changes wait on this device until it can be reached.` : undefined}>
               <LuCloudOff aria-hidden="true" />
-              Offline
+              {state.connectionProblem === 'unreachable' ? 'Can’t reach server' : 'Offline'}
             </span>
           ) : showSyncing ? (
             <span className="badge accent">

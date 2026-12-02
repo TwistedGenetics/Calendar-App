@@ -20,24 +20,34 @@ function useForm() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [errors, setErrors] = useState<Errors>({});
-  const run = async (fn: () => Promise<FormOutcome>, check?: () => Errors) => {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  /** Resolves to the outcome on success, or null when the form shows errors. */
+  const run = async (fn: () => Promise<FormOutcome>, check?: () => Errors): Promise<FormOutcome | null> => {
     const local = check?.() ?? {};
     if (Object.keys(local).length) {
       setErrors(local);
       setMessage(null);
-      return false;
+      return null;
     }
     setBusy(true);
     setMessage(null);
     setErrors({});
     const r = await fn();
+    // A successful sign-in replaces this screen; don't update a form that is gone.
+    if (!mounted.current) return r.ok ? r : null;
     setBusy(false);
     if (!r.ok) {
       setMessage(r.message);
       setErrors(r.fieldErrors);
-      return false;
+      return null;
     }
-    return true;
+    return r;
   };
   return { busy, message, errors, run };
 }
@@ -105,15 +115,17 @@ function Shell({ title, sub, children, onBack, backLabel }: { title: string; sub
 
 function ChooseConnection({ onBack }: { onBack?: () => void }) {
   const { state, dispatch, commands } = useStore();
-  const [mode, setMode] = useState<ConnectionMode>(state.connection.mode);
-  const [url, setUrl] = useState(state.connection.serverUrl ?? '');
+  // Coming back from a pending server's sign-in shows that server again (ISS-030).
+  const shown = state.pendingConnection ?? state.connection;
+  const [mode, setMode] = useState<ConnectionMode>(shown.mode);
+  const [url, setUrl] = useState(shown.serverUrl ?? '');
   const form = useForm();
   const go = async (next: AuthScreen) => {
-    const ok = await form.run(
+    const r = await form.run(
       () => commands.useConnection(mode === 'server' ? { mode, serverUrl: url } : { mode }),
       (): Errors => (mode === 'server' && !url.trim() ? { serverUrl: 'Enter your household server’s address.' } : {}),
     );
-    if (ok) dispatch({ type: 'showAuth', screen: next });
+    if (r?.ok && !r.switched) dispatch({ type: 'showAuth', screen: next });
   };
   return (
     <Shell title="Sign in or create an account" sub="Choose where your household’s calendars live." onBack={onBack} backLabel="Back">
@@ -157,12 +169,18 @@ function ChooseConnection({ onBack }: { onBack?: () => void }) {
   );
 }
 
+/** The connection sign-in and create-account act on: the pending one chosen on "Connect to", else the current one. */
+function useAuthTarget() {
+  const { state, authConnection } = useStore();
+  return { view: state.pendingConnection ?? state.connection, demo: authConnection().demo };
+}
+
 function SignIn() {
-  const { state, dispatch, commands, connection } = useStore();
+  const { dispatch, commands } = useStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const form = useForm();
-  const demo = connection().demo;
+  const { view, demo } = useAuthTarget();
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void form.run(
@@ -176,7 +194,7 @@ function SignIn() {
     );
   };
   return (
-    <Shell title="Sign in" sub={state.connection.mode === 'demo' ? 'Demo (on this device)' : `Household server: ${state.connection.label}`} onBack={() => dispatch({ type: 'showAuth', screen: 'choose' })}>
+    <Shell title="Sign in" sub={view.mode === 'demo' ? 'Demo (on this device)' : `Household server: ${view.label}`} onBack={() => dispatch({ type: 'showAuth', screen: 'choose' })}>
       <form className="card acct-card" onSubmit={submit} noValidate aria-label="Sign in">
         <FormAlert message={form.message} />
         <Field label="Email" error={form.errors.email}>
@@ -217,7 +235,8 @@ function SignIn() {
 }
 
 function CreateAccount() {
-  const { state, dispatch, commands } = useStore();
+  const { dispatch, commands } = useStore();
+  const { view } = useAuthTarget();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -236,7 +255,7 @@ function CreateAccount() {
     );
   };
   return (
-    <Shell title="Create Account" sub={state.connection.mode === 'demo' ? 'Demo (on this device): this account lasts until you close the app.' : `Household server: ${state.connection.label}`} onBack={() => dispatch({ type: 'showAuth', screen: 'choose' })}>
+    <Shell title="Create Account" sub={view.mode === 'demo' ? 'Demo (on this device): this account lasts until you close the app.' : `Household server: ${view.label}`} onBack={() => dispatch({ type: 'showAuth', screen: 'choose' })}>
       <form className="card acct-card" onSubmit={submit} noValidate aria-label="Create account">
         <FormAlert message={form.message} />
         <Field label="Your name" error={form.errors.displayName} hint="Shown to your partner.">
@@ -424,9 +443,16 @@ export function AccountFlow({ titlebar = null, mobile = false }: { titlebar?: Re
 }
 
 function AccountScreens() {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, commands } = useStore();
   const status = state.account.status;
-  const back = status === 'ready' ? () => dispatch({ type: 'showAuth', screen: null }) : undefined;
+  // Back to the household this device is still signed in to: nothing was switched (ISS-030).
+  const back =
+    status === 'ready'
+      ? () => {
+          commands.cancelConnection();
+          dispatch({ type: 'showAuth', screen: null });
+        }
+      : undefined;
   if (status === 'needs-household' && !state.authScreen) return <SetUpHousehold />;
   if (status === 'waiting-for-partner' && !state.authScreen) return <InvitePartner />;
   const screen = state.authScreen ?? 'choose';

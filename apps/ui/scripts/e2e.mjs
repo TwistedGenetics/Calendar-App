@@ -37,6 +37,8 @@ if (!existsSync(path.join(dist, 'index.html'))) {
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://x');
+  // ISS-032: a "household server" on this origin that answers every request with a server error.
+  if (url.pathname.startsWith('/__e2e/http-500/')) return res.writeHead(500, { 'content-type': 'text/plain' }).end('Internal error');
   const file = path.join(dist, url.pathname === '/' ? 'index.html' : path.normalize(url.pathname));
   if (!file.startsWith(dist)) return res.writeHead(403).end();
   try {
@@ -90,15 +92,20 @@ async function newPage({ width, height, scheme, mobile = false, frame = true }) 
   });
   const page = await context.newPage();
   const errors = [];
+  // Console errors a check provokes on purpose (for example a server address the page's CSP blocks).
+  // Matched against the message and the URL it refers to; anything else still fails the run.
+  const expected = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+    if (m.type() !== 'error') return;
+    const text = `${m.text()} ${m.location()?.url ?? ''}`;
+    if (!expected.some((re) => re.test(text))) errors.push(`console: ${text}`);
   });
   await page.clock.setFixedTime(FIXED_NOW);
   await page.goto(`${base}/${frame && !mobile ? '?frame=mac' : ''}#/calendar/month`);
   // Calendar data arrives asynchronously from the repository adapter; the shell is aria-busy until then.
   await page.waitForSelector('.app[aria-busy="false"]');
-  return { page, context, errors };
+  return { page, context, errors, expected };
 }
 
 const visual = [];
@@ -779,7 +786,7 @@ for (const scheme of ['dark', 'light']) {
 // ---------------------------------------------------------------- Accounts and pairing (demo connection, real sync stack)
 for (const scheme of ['dark', 'light']) {
   console.log(`\nAccounts (${scheme})`);
-  const { page, context, errors } = await newPage({ width: 1440, height: 900, scheme });
+  const { page, context, errors, expected } = await newPage({ width: 1440, height: 900, scheme });
   const tag = `[accounts ${scheme}]`;
   const field = (label) => page.getByLabel(label, { exact: true });
   await nav(page, 'Settings');
@@ -877,9 +884,53 @@ for (const scheme of ['dark', 'light']) {
     const meta = await page.locator('.cal-toggle-meta').allTextContents();
     assert(/You: Owner/.test(meta[1]) && /You: View only/.test(meta[0]), meta.join(' / '));
   });
+  const account = () => page.getByRole('region', { name: 'Account and household' });
+  const status = page.locator('.sidebar .sync-status');
+  /** Settings > Change > Household server > address > Sign in: the server's own sign-in form. */
+  const openServerSignIn = async (address) => {
+    await nav(page, 'Settings');
+    await account().getByRole('button', { name: 'Change' }).click();
+    await page.getByRole('group', { name: 'Connect to' }).getByRole('button', { name: 'Household server' }).click();
+    await field('Server address').fill(address);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor({ timeout: 5000 });
+  };
+  const submitServerSignIn = async () => {
+    await field('Email').fill('sam@example.invalid');
+    await field('Password').fill('long enough password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    const alert = page.getByRole('alert');
+    await alert.waitFor({ timeout: 10_000 });
+    return (await alert.innerText()).trim();
+  };
+  /** Back from the server's sign-in, then Back from "Connect to": the household this device is still in. */
+  const backToHousehold = async () => {
+    await page.getByRole('button', { name: 'Back' }).click();
+    await page.getByRole('heading', { name: 'Sign in or create an account' }).waitFor({ timeout: 5000 });
+    await page.getByRole('button', { name: 'Back' }).click();
+    await account().waitFor({ timeout: 5000 });
+  };
+  const stillInSamsHousehold = async () => {
+    const text = await account().innerText();
+    assert(/Sam/.test(text) && /Household with Jamie/.test(text) && /Demo \(on this device\)/.test(text), text);
+    await status.getByText('1 change waiting to sync').waitFor({ timeout: 5000 });
+  };
+
+  await check(`${tag} an offline change waits in the queue before switching is tried`, async () => {
+    await nav(page, 'Settings');
+    await page.getByRole('switch', { name: 'Simulate offline' }).click();
+    await status.getByText('Offline').waitFor({ timeout: 5000 });
+    await nav(page, 'Calendar');
+    await page.getByRole('button', { name: 'New Event' }).click();
+    await page.waitForSelector('dialog.sheet[open]');
+    await page.getByLabel('Title').fill('Kept while switching');
+    await page.getByRole('button', { name: 'Add event' }).click();
+    await page.waitForSelector('dialog.sheet:not([open])', { state: 'attached' });
+    await status.getByText('1 change waiting to sync').waitFor({ timeout: 5000 });
+  });
   await check(`${tag} household server: the address is checked, then the server's own sign-in opens`, async () => {
     await nav(page, 'Settings');
-    await page.getByRole('region', { name: 'Account and household' }).getByRole('button', { name: 'Change' }).click();
+    await account().getByRole('button', { name: 'Change' }).click();
     await page.getByRole('group', { name: 'Connect to' }).getByRole('button', { name: 'Household server' }).click();
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     assert(await page.getByText('Enter your household server’s address.').isVisible(), 'address required');
@@ -893,13 +944,55 @@ for (const scheme of ['dark', 'light']) {
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.getByText('Household server: calendar.example.invalid').waitFor({ timeout: 5000 });
     assert(await page.getByLabel('Email').isVisible() && await page.getByLabel('Password', { exact: true }).isVisible(), 'server sign-in form');
-    await page.getByRole('button', { name: 'Back' }).click(); // to "Connect to"
-    await field('Server address').waitFor({ timeout: 5000 });
-    // ISS-030: backing out of a server sign-in does not return to the previous household; the demo is one click away.
-    await page.getByRole('group', { name: 'Connect to' }).getByRole('button', { name: 'Demo' }).click();
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await page.getByRole('button', { name: 'Continue as Sam' }).click();
-    await page.locator('.sidebar').waitFor({ timeout: 5000 });
+  });
+  await check(`${tag} ISS-032: a server blocked by the page's connect-src is "can't reach", not "offline"`, async () => {
+    expected.push(/calendar\.example\.invalid/);
+    const text = await submitServerSignIn();
+    assert(text === 'Can’t reach calendar.example.invalid. Check the address or try again later.', text);
+  });
+  await check(`${tag} ISS-030: Back returns to "Connect to" with the server kept, then to the household, which never changed`, async () => {
+    await page.getByRole('button', { name: 'Back' }).click();
+    await page.getByRole('heading', { name: 'Sign in or create an account' }).waitFor({ timeout: 5000 });
+    assert((await page.getByRole('group', { name: 'Connect to' }).getByRole('button', { name: 'Household server', pressed: true }).count()) === 1, 'server still chosen');
+    assert((await field('Server address').inputValue()) === 'https://calendar.example.invalid', 'address kept');
+    await page.getByRole('button', { name: 'Back' }).click();
+    await account().waitFor({ timeout: 5000 });
+    await stillInSamsHousehold();
+    await nav(page, 'Calendar');
+    await page.locator('.month-grid .pill', { hasText: 'Kept while switching' }).first().waitFor({ timeout: 5000 });
+  });
+  await check(`${tag} ISS-032: a server that answers with an error is named, and nothing changes`, async () => {
+    expected.push(/__e2e\/http-500|status of 500/);
+    await openServerSignIn(`${base}/__e2e/http-500`);
+    const host = new URL(base).host;
+    const text = await submitServerSignIn();
+    assert(text === `${host} had a problem and couldn’t finish. Try again later.`, text);
+    await backToHousehold();
+    await stillInSamsHousehold();
+  });
+  await check(`${tag} ISS-032: an address that isn't a SYNC LIFE server is explained`, async () => {
+    expected.push(/no-server-here|status of 404/);
+    await openServerSignIn(`${base}/no-server-here`);
+    const text = await submitServerSignIn();
+    assert(text === `${new URL(base).host} answered, but it doesn’t look like a SYNC LIFE server. Check the address.`, text);
+    await backToHousehold();
+    await stillInSamsHousehold();
+  });
+  await check(`${tag} ISS-032: with the device offline the sign-in says so, and sends nothing`, async () => {
+    await context.setOffline(true);
+    try {
+      await openServerSignIn('https://offline.example.invalid');
+      const text = await submitServerSignIn();
+      assert(text === 'You’re offline. Connect and try again.', text);
+    } finally {
+      await context.setOffline(false);
+    }
+    await backToHousehold();
+    await stillInSamsHousehold();
+  });
+  await check(`${tag} after all that, the queued change replays to the household it was made in`, async () => {
+    await page.getByRole('switch', { name: 'Simulate offline' }).click();
+    await page.waitForFunction(() => document.querySelector('.sidebar .sync-status')?.classList.contains('idle'), null, { timeout: 5000 });
   });
   await check(`${tag} no console or page errors`, async () => assert(errors.length === 0, errors.join(' | ')));
   await context.close();

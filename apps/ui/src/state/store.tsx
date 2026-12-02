@@ -20,7 +20,7 @@ import { eventLabel } from '../model/labels';
 import { engine } from '../services/engine';
 import { createController, type Commands } from './controller';
 import { readThemePref, writeThemePref } from '../theme/preference';
-import { DEMO_LABEL, type AccountStatus, type ConnectionConfig, type ConnectionMode } from '../services/connection';
+import { DEMO_LABEL, type AccountStatus, type ConnectionConfig, type ConnectionMode, type ConnectionProblem } from '../services/connection';
 
 export interface PrivacySettings {
   deleteRotaImages: boolean;
@@ -103,7 +103,12 @@ export interface State {
   /** Presentation slot of the signed-in member (first member of the household -> 'jamie'). */
   currentUser: UserId;
   account: AccountView;
+  /** The connection in use: its household stays active until a sign-in elsewhere succeeds (ISS-030). */
   connection: ConnectionView;
+  /** A connection chosen on "Connect to" that is not signed in yet (sign-in and create-account use it). */
+  pendingConnection: ConnectionView | null;
+  /** Household server mode: why sync is offline (device offline or server unreachable), for the status badge. */
+  connectionProblem: ConnectionProblem | null;
   authScreen: AuthScreen | null;
   /** True until the adapter has answered for the first time. */
   loading: boolean;
@@ -173,6 +178,8 @@ export type Action =
   | { type: 'seenNotifications' }
   | { type: 'resetDemo' }
   | { type: 'connection'; connection: ConnectionView }
+  | { type: 'pendingConnection'; connection: ConnectionView | null }
+  | { type: 'connectionProblem'; problem: ConnectionProblem | null }
   | { type: 'account'; status: AccountStatus; info: AccountInfo | null; demoHousehold: boolean }
   | { type: 'invite'; invite: { code: string; expiresAt: string } }
   | { type: 'showAuth'; screen: AuthScreen | null }
@@ -257,6 +264,8 @@ export function initialState(now: Date, hash = '', ignoreStored = false): State 
     currentUser,
     account: { status: 'unknown', info: null, demoHousehold: false, invite: null },
     connection: { mode: 'demo', label: DEMO_LABEL, serverUrl: null },
+    pendingConnection: null,
+    connectionProblem: null,
     authScreen: null,
     loading: true,
     household: demoHouseholdIndex(DEMO_USER_IDS[currentUser]),
@@ -433,7 +442,11 @@ export function reducer(state: State, action: Action): State {
     case 'seenNotifications':
       return { ...state, notificationsSeen: true };
     case 'connection':
-      return { ...state, connection: action.connection };
+      return { ...state, connection: action.connection, connectionProblem: null };
+    case 'pendingConnection':
+      return { ...state, pendingConnection: action.connection };
+    case 'connectionProblem':
+      return state.connectionProblem === action.problem ? state : { ...state, connectionProblem: action.problem };
     case 'account': {
       const sameAccount = state.account.info?.userId === action.info?.userId && state.account.info?.householdId === action.info?.householdId;
       const base = sameAccount ? state : reducer(state, { type: 'signedOutData' });
@@ -481,6 +494,8 @@ interface StoreValue {
   /** Camera, files, secure storage and notifications for this runtime (contract PlatformServices). */
   platform: PlatformServices;
   connection: () => import('../services/connection').AppConnection;
+  /** The connection sign-in and create-account use: the pending one, else the active one. */
+  authConnection: () => import('../services/connection').AppConnection;
   /** The real rota import pipeline (extract, reviseDraft, compare; approve/undo go through commands). */
   rota: RotaImportAdapter;
   /** Name of the on-device OCR engine, or null when photos cannot be read here. */
@@ -542,7 +557,7 @@ export function StoreProvider({ children, platform: given }: { children: ReactNo
   }, []);
 
   const value = useMemo(
-    () => ({ state, dispatch, commands: controller.commands, platform, connection: controller.connection, rota: controller.rota, ocrEngine: controller.ocrEngine }),
+    () => ({ state, dispatch, commands: controller.commands, platform, connection: controller.connection, authConnection: controller.authConnection, rota: controller.rota, ocrEngine: controller.ocrEngine }),
     [state, controller, platform],
   );
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

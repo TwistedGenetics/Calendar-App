@@ -29,7 +29,6 @@ import type { DraftChanges } from '@synclife/rota-import';
 import { useStore } from '../state/store';
 import { formatShortDate, minutesToHHMM, parseDateKey, parseHHMM } from '../domain/dates';
 import { toInstant } from '../domain/zoned';
-import { describeError } from '../model/errors';
 import {
   approvalDecisions,
   emptyChoices,
@@ -310,7 +309,7 @@ export function RotaPage({ mobile }: { mobile?: boolean }) {
     });
     setImporting(false);
     if (!r.ok) {
-      setImportError(describeError(r.error, 'import', state.household));
+      setImportError(commands.explain(r.error, 'import'));
       return;
     }
     setResult({ batchId: r.value.id, counts });
