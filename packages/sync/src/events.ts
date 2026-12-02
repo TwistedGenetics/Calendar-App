@@ -52,20 +52,15 @@ export function materializeDelete(current: CalendarEvent, ctx: Omit<WriteContext
   return { ...current, revision: current.revision + 1, updatedBy: ctx.userId, updatedAt: ctx.now, deletedAt: ctx.now };
 }
 
-/** v0.2: revives a tombstone, keeping its ID (callers check authorisation and the revision first). */
+/**
+ * v0.2: revives a tombstone, keeping its ID (callers check authorisation and the revision first).
+ * SL-DATA-001: every content field of the tombstone comes back unchanged (tombstones are never
+ * redacted, on the server or in a client cache); only revision, updatedBy and updatedAt move on.
+ */
 export function materializeRestore(current: CalendarEvent, ctx: Omit<WriteContext, 'householdId'>): Result<CalendarEvent> {
   const next: Record<string, unknown> = { ...current, revision: current.revision + 1, updatedBy: ctx.userId, updatedAt: ctx.now };
   delete next.deletedAt;
   return parseCalendarEvent(next);
-}
-
-/** Cached tombstones keep only what sync needs: deleted content (notes, location) is dropped. */
-export function redactTombstone(event: CalendarEvent): CalendarEvent {
-  if (!event.deletedAt) return event;
-  const copy: Record<string, unknown> = { ...event };
-  delete copy.notes;
-  delete copy.location;
-  return copy as unknown as CalendarEvent;
 }
 
 const HOUR = 3_600_000;
