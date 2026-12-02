@@ -6,6 +6,8 @@
 
 Mockup labels and example shifts are fictional and are used only as synthetic demonstration data (DESIGN.md). Where the mockup and DESIGN.md disagree, the mockup governs visuals; deviations needed for functional requirements are listed below for owner decision.
 
+3. **2 Dec 00:36 — formal design approval.** The owner approved the latest desktop and mobile designs, Day Mode and Night Mode, as the definitive baseline: [`approved/`](approved/) (see DESIGN.md, "Approved visual baseline"). The checklist below is kept as the historical record of the fidelity pass.
+
 ## Fidelity checklist (gap analysis against the Phase 1 build)
 
 ### Desktop (crop: `desktop-window.png`)

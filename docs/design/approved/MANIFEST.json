@@ -1,0 +1,380 @@
+{
+  "approvedBy": "Product owner",
+  "approvedAt": "2026-12-02T00:36:00Z",
+  "approval": "SYNC LIFE - FORMAL DESIGN APPROVAL: latest desktop and mobile mockups, Day Mode and Night Mode",
+  "sourceCommit": "23b1716 (integration; screens rendered at 313c593 / feature/ui de965fc)",
+  "renderedWith": "Playwright 1.63 headless Chromium, clock frozen 2026-12-01T10:30 Europe/London, desktop 1440x900 @1x, mobile 390x844 @2x, tablet 1024x768",
+  "screens": [
+    {
+      "file": "desktop-dark-01-month.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "926bf278dcf535fab90faef40b80c4b1d21cde76d83fc7182c5ed96a40079e74"
+    },
+    {
+      "file": "desktop-dark-02-notifications.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "90ef40b5db6159fc9a159cacceaa07d81f82178fd4267202ea4b79a6bc546204"
+    },
+    {
+      "file": "desktop-dark-03-week.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "0ba4e34eb60a4525d3a71b7d7dadc8f317b07c3dd0f83a77e1bbf1972110bc30"
+    },
+    {
+      "file": "desktop-dark-04-day.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "96592a035c26e95eccb8504451f1d355dffff6154627ef5f5b9a0796755d4609"
+    },
+    {
+      "file": "desktop-dark-05-event-readonly.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "dbf3cf0eb6a6e31aae58039883ebed968854ac395011c94f5004d3d4e5598110"
+    },
+    {
+      "file": "desktop-dark-06-agenda.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "c2016c781fc1e6d11d360aa36b5c3f9566570d5f0b8c047a591ce1fd2c030a6c"
+    },
+    {
+      "file": "desktop-dark-07-together.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "2ef4c866c86290feb3f732375040295ecf24c45bdd8e0e9795f9b70ea5c0a857"
+    },
+    {
+      "file": "desktop-dark-08-availability.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "6c419ea9e8e9f8a29aa77a24b2b8b20b0d76f15ea110f656338885f271747161"
+    },
+    {
+      "file": "desktop-dark-09-rota-upload.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "4715858c4a873b15e12060bffcf462de54dd557b311a7abab072847babf8cfb4"
+    },
+    {
+      "file": "desktop-dark-10-rota-review.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "6c0c6a91137adf41b223d232254d713fd074b7ecdc609cd72ddb120eb8b52c28"
+    },
+    {
+      "file": "desktop-dark-11-rota-review-blocked.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "e6d534e44f2664d6eef6e93f7ba96a222de8d8ec092b3c9b509410f476663937"
+    },
+    {
+      "file": "desktop-dark-12-calendars.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "040700a416949f824b147822d6a69810e999597e2be3da491c5c2840afbe63dc"
+    },
+    {
+      "file": "desktop-dark-13-search.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "1f1bd8cab87c297ea0bdeb65dc80cf8f9ae9cd2ebe097b5b372878690983deb5"
+    },
+    {
+      "file": "desktop-dark-14-settings.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "82abee4e58c33aca95b840cfcdf19a445784b48d73c56a93270b2163aa5bdda2"
+    },
+    {
+      "file": "desktop-dark-15-sync-offline.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "21f0a5ad8e6efdc6d02448616e2c735516d0d658cbb5da52dcd7818fdb6a034b"
+    },
+    {
+      "file": "desktop-dark-16-conflict.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "c6c9021e632bdca10b8260165cfb60e8d4138cb9d89bcb1be071098a63b079a7"
+    },
+    {
+      "file": "desktop-light-01-month.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "8dea22afbae37f3efcea496f696a68478e146d6121d4958b1d5438818ffa21dd"
+    },
+    {
+      "file": "desktop-light-02-notifications.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "a4162163f28a15b93e84537c4dc3bd43ae623ed698ee25b77fb4c4ee2146033f"
+    },
+    {
+      "file": "desktop-light-03-week.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "3cc18e619de66b6e6ce3e839ec78048b2f295f7079ad58fdedb72fffe3e0f3ab"
+    },
+    {
+      "file": "desktop-light-04-day.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "6aad77cfd8b46c8017a0918d13cd02c021371aff227aeedbe98112e0e5a50f6f"
+    },
+    {
+      "file": "desktop-light-05-event-readonly.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "01f8609623c31a1e8292db8d53ee39e558114242599151e5410b72a6a924733d"
+    },
+    {
+      "file": "desktop-light-06-agenda.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "00644c56b11ff468b88db4f0658ab159e18d13e4c345e85649f75db6b124a831"
+    },
+    {
+      "file": "desktop-light-07-together.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "7fe7c9d952d14754ee2a8656729650820b5ea62de5501b6ffd5b88b38a259b20"
+    },
+    {
+      "file": "desktop-light-08-availability.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "89d7a74ffe79871040e4c18358dafd78dca4c3b7d92c7ca4250ac098d6d885a9"
+    },
+    {
+      "file": "desktop-light-09-rota-upload.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "ca163f16bcc6c72ffb40c3b215b7a438b15caea3d61596264eb649dc70fe8f32"
+    },
+    {
+      "file": "desktop-light-10-rota-review.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "15f97ff1d70980e40e15a27fd4906ade4652e1cb9306f1fae41ceef1ee8e35b6"
+    },
+    {
+      "file": "desktop-light-11-rota-review-blocked.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "0e7559844137b6bbda9301715c17ab5d06bff9f1c5835b62cd8dfb64b6908566"
+    },
+    {
+      "file": "desktop-light-12-calendars.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "d5fe358a9cdd064e651841dcc3ad2e3f72712c11afe5fe3cf8b176cd4196d81e"
+    },
+    {
+      "file": "desktop-light-13-search.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "592ba423030473cdc02bcac4c510028324cd7bf5c8cfbe5eee02b73cfa90f3d6"
+    },
+    {
+      "file": "desktop-light-14-settings.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "57a000dbf0f323966ea1f66bf34b70fca28e8732df6489d05979d450367491fb"
+    },
+    {
+      "file": "mobile-dark-01-welcome.png",
+      "platform": "mobile",
+      "theme": "night",
+      "pixels": "780x1688",
+      "sha256": "322e3d390b742bd8bc5ab4cbed51878d67cc73c89c4c96a340e2009d047623a9"
+    },
+    {
+      "file": "mobile-dark-02-month.png",
+      "platform": "mobile",
+      "theme": "night",
+      "pixels": "780x1688",
+      "sha256": "32ea7b0f063bc59f97081579021ffeeb87f4e7b2fe5acb6810333caf648c6a32"
+    },
+    {
+      "file": "mobile-dark-03-agenda.png",
+      "platform": "mobile",
+      "theme": "night",
+      "pixels": "780x1688",
+      "sha256": "0073cb72d8423464d5058d75dc555620c38e3100428dc99bae77a5e982d814ee"
+    },
+    {
+      "file": "mobile-dark-04-import-rota.png",
+      "platform": "mobile",
+      "theme": "night",
+      "pixels": "780x1688",
+      "sha256": "5a604cd5de9b2ac8e43a9dfa7e920557949f9dc07d739d614fd6cd97708d8e41"
+    },
+    {
+      "file": "mobile-dark-05-review-shifts.png",
+      "platform": "mobile",
+      "theme": "night",
+      "pixels": "780x1688",
+      "sha256": "386e1879cc0d8dba89280809818d6b58a95adca31ff0cab4a00e620c9f95a4ca"
+    },
+    {
+      "file": "mobile-dark-06-together-time.png",
+      "platform": "mobile",
+      "theme": "night",
+      "pixels": "780x1688",
+      "sha256": "13c393fa2593bda436c1551b2ecb9d4ca312780a5935b35af1c2d63d647534ab"
+    },
+    {
+      "file": "mobile-dark-07-availability.png",
+      "platform": "mobile",
+      "theme": "night",
+      "pixels": "780x1688",
+      "sha256": "5ff0b41b2295a4462a9fd6c72f1f7d12a394dc99673f8b0ba9c213480366d614"
+    },
+    {
+      "file": "mobile-dark-08-menu.png",
+      "platform": "mobile",
+      "theme": "night",
+      "pixels": "780x1688",
+      "sha256": "a18bce7f4e1d3ffb2db855c6fddf0dff6b2504bb649cee12af77bba16fa830cd"
+    },
+    {
+      "file": "mobile-dark-09-event.png",
+      "platform": "mobile",
+      "theme": "night",
+      "pixels": "780x1688",
+      "sha256": "c5a05de03c1dfff40982e1f61009170f7c52d7b629f6f03de4ebd6ee30c0f14f"
+    },
+    {
+      "file": "mobile-dark-10-calendars.png",
+      "platform": "mobile",
+      "theme": "night",
+      "pixels": "780x1688",
+      "sha256": "42fe8c6520b30d67ca7a58b5aa334cb5a5882938a92e741b67a3856c0474c854"
+    },
+    {
+      "file": "mobile-dark-11-settings.png",
+      "platform": "mobile",
+      "theme": "night",
+      "pixels": "780x1688",
+      "sha256": "096b12202d160fc2c735945671a4cce8c19bdab4f568bc4593c15bfd2a4c574c"
+    },
+    {
+      "file": "mobile-light-01-welcome.png",
+      "platform": "mobile",
+      "theme": "day",
+      "pixels": "780x1688",
+      "sha256": "c887072d7c0a5ade2a1ac66a339dc88199003de582d3a0110218b314d6b17e07"
+    },
+    {
+      "file": "mobile-light-02-month.png",
+      "platform": "mobile",
+      "theme": "day",
+      "pixels": "780x1688",
+      "sha256": "5c4cf984b0bd6227d5448afb2f487a05fe157ecec0ded0e57035252f5666a9de"
+    },
+    {
+      "file": "mobile-light-03-agenda.png",
+      "platform": "mobile",
+      "theme": "day",
+      "pixels": "780x1688",
+      "sha256": "abe21af0dc2cdb49be26bb7bb631f416b081e5c33ff162d6a7c361b45d026ad7"
+    },
+    {
+      "file": "mobile-light-04-import-rota.png",
+      "platform": "mobile",
+      "theme": "day",
+      "pixels": "780x1688",
+      "sha256": "d06cb7a28d76fb8ffa0145eca532be066d6bb8c47abd6f30b173128a306017b5"
+    },
+    {
+      "file": "mobile-light-05-review-shifts.png",
+      "platform": "mobile",
+      "theme": "day",
+      "pixels": "780x1688",
+      "sha256": "2d03dfcecdcd4bca193012f349fdacede60d91e83f7c9641efbed2d44b9f5686"
+    },
+    {
+      "file": "mobile-light-06-together-time.png",
+      "platform": "mobile",
+      "theme": "day",
+      "pixels": "780x1688",
+      "sha256": "959915bcc0bc99eb0f32915d15dca69905cea9e4a9c5b918bd502d3beec4e935"
+    },
+    {
+      "file": "mobile-light-07-availability.png",
+      "platform": "mobile",
+      "theme": "day",
+      "pixels": "780x1688",
+      "sha256": "4429c0635035fae1b1a7a17185fddebd7142335fe70a989f8f246f32e71a6d66"
+    },
+    {
+      "file": "mobile-light-08-menu.png",
+      "platform": "mobile",
+      "theme": "day",
+      "pixels": "780x1688",
+      "sha256": "eb36dd3e264d5286f4ca98cc503c4d58370ac531d11dd135e4255812d3818ee1"
+    },
+    {
+      "file": "mobile-light-09-event.png",
+      "platform": "mobile",
+      "theme": "day",
+      "pixels": "780x1688",
+      "sha256": "6a30478e5a5e05614d32ad0b014e21e32650fff00238b67e64c689e9040892e7"
+    },
+    {
+      "file": "mobile-light-10-calendars.png",
+      "platform": "mobile",
+      "theme": "day",
+      "pixels": "780x1688",
+      "sha256": "28cea7103944b88f940aa038cf8c69a3025edd032c8d69c09125f4fe8761d13b"
+    },
+    {
+      "file": "mobile-light-11-settings.png",
+      "platform": "mobile",
+      "theme": "day",
+      "pixels": "780x1688",
+      "sha256": "1e3c6612f4412af8c46fd1e7cabee20f009f1706697d8a332cf9082f91f64bcd"
+    },
+    {
+      "file": "tablet-light-01-month.png",
+      "platform": "tablet",
+      "theme": "day",
+      "pixels": "1024x768",
+      "sha256": "88dc3ebbaf4d4edee825d53e463c9062559e58a66ad32434c77754a690795392"
+    }
+  ]
+}
