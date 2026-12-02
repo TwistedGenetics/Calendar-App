@@ -211,7 +211,10 @@ case "$cmd" in
     done
     cp -- "$src" "$DB"
     chmod 600 "$DB"
+    # Cursors the devices got from the replaced database must not skip anything: fence them.
+    node_cmd "$REPO/backend/server/main.ts" fence --db "$DB" --previous "$DB.before-restore-$stamp" >/dev/null
     say "restored $src to $DB (the previous files are kept as $DB.before-restore-$stamp*)"
+    say "every device will pull everything again; changes made after the backup are gone"
     say "start the server again"
     ;;
   daily)

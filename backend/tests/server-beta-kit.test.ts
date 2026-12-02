@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { api, okValue } from './server-helpers';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SCRIPT = path.join(ROOT, 'backend/beta/synclife-server.sh');
@@ -99,24 +100,38 @@ describe('beta household-server kit (backend/beta)', () => {
     }
   });
 
-  test('serve starts the real server; backup is a checked 0600 copy; restore is refused while it runs, then works', async () => {
+  test('serve starts the real server; backup is a checked 0600 copy; restore is refused while it runs, then works and fences old cursors', async () => {
     const first = await serve();
+    const url = first.url;
     assert.equal(first.listening.deletedEventRetentionDays, 45, 'owner settings reach the server');
-    assert.equal(await healthOf(first.url), 'ok');
-    const signUp = await fetch(`${first.url}/v1/auth/sign-up`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'kit@example.test', password: 'correct horse battery staple', displayName: 'Kit' }),
-    });
-    assert.equal(signUp.status, 200);
+    assert.equal(await healthOf(url), 'ok');
+    // A paired household with one event, through the HTTP API.
+    const account = async (email: string, displayName: string) =>
+      okValue<{ token: string }>(await api(url, 'POST', '/v1/auth/sign-up', { body: { email, password: 'correct horse battery staple', displayName } })).token;
+    const kit = await account('kit@example.test', 'Kit');
+    const partner = await account('partner@example.test', 'Partner');
+    okValue(await api(url, 'POST', '/v1/household', { token: kit, body: { name: 'Kit household', workCalendar: { name: 'Kit Work', color: '#4389EE' } } }));
+    const invite = okValue<{ code: string }>(await api(url, 'POST', '/v1/invites', { token: kit, body: { ttlMinutes: 60 } }));
+    okValue(await api(url, 'POST', '/v1/invites/accept', { token: partner, body: { code: invite.code, workCalendar: { name: 'Partner Work', color: '#A16CE5' } } }));
+    const family = okValue<{ id: string; kind: string }[]>(await api(url, 'GET', '/v1/calendars', { token: kit })).find((c) => c.kind === 'family')!.id;
+    const addEvent = async (title: string) => {
+      const id = crypto.randomUUID();
+      const draft = { id, calendarId: family, title, kind: 'social', timing: 'timed', start: '2026-12-20T10:00:00Z', end: '2026-12-20T11:00:00Z', zone: 'Europe/London' };
+      okValue(await api(url, 'POST', '/v1/events', { token: kit, body: { draft, meta: { operationId: crypto.randomUUID() } } }));
+      return id;
+    };
+    const before = await addEvent('Before the backup (synthetic)');
     assert.equal((statSync(DB).mode & 0o777).toString(8), '600', 'database is owner-only');
 
     const b = run(['backup']);
     assert.equal(b.status, 0, b.stderr);
     const backup = path.join(BACKUPS, readdirSync(BACKUPS).find((f) => /^synclife-\d{8}T\d{6}Z\.db$/.test(f))!);
-    assert.match(b.stdout, /"schemaVersion":2,"users":1/);
+    assert.match(b.stdout, /"schemaVersion":2,"users":2/);
     assert.equal((statSync(backup).mode & 0o777).toString(8), '600');
     assert.equal((statSync(BACKUPS).mode & 0o777).toString(8), '700');
+    // After the backup: one more event, and a device that has synced it (its cursor is ahead of the backup).
+    await addEvent('After the backup (synthetic)');
+    const ahead = okValue<{ cursor: string }>(await api(url, 'GET', '/v1/changes', { token: kit })).cursor;
 
     const refused = run(['restore', backup]);
     assert.equal(refused.status, 2);
@@ -131,10 +146,25 @@ describe('beta household-server kit (backend/beta)', () => {
     assert.equal(restored.status, 0, restored.stderr);
     assert.ok(readdirSync(path.dirname(DB)).some((f) => f.startsWith('synclife.db.before-restore-')), 'the replaced database is kept');
     const again = new DatabaseSync(DB, { readOnly: true });
-    assert.equal((again.prepare('SELECT display_name AS n FROM users').get() as { n: string }).n, 'Kit');
+    assert.equal((again.prepare("SELECT display_name AS n FROM users WHERE email = 'kit@example.test'").get() as { n: string }).n, 'Kit');
     again.close();
     const second = await serve();
     assert.equal(await healthOf(second.url), 'ok', 'starts on the restored database');
+    // The device's cursor from the replaced database forces a full pull; the full pull matches the backup.
+    const stale = await api(second.url, 'GET', `/v1/changes?cursor=${encodeURIComponent(ahead)}`, { token: kit });
+    assert.equal(stale.status, 400);
+    assert.equal(!stale.body.ok && stale.body.error.reason, 'cursor_expired');
+    const full = okValue<{ cursor: string; events: { id: string }[] }>(await api(second.url, 'GET', '/v1/changes', { token: kit }));
+    assert.deepEqual(full.events.map((e) => e.id), [before], 'the event made after the backup is gone; the earlier one is back');
+    assert.ok(Number(full.cursor.split(':')[1]) > Number(ahead.split(':')[1]), 'new cursors are past every old one');
+    // Even after the restored database has moved on, the old cursor never becomes valid again (it would skip changes).
+    const addAfter = async () => {
+      const draft = { id: crypto.randomUUID(), calendarId: family, title: 'After the restore (synthetic)', kind: 'social', timing: 'timed', start: '2026-12-21T10:00:00Z', end: '2026-12-21T11:00:00Z', zone: 'Europe/London' };
+      okValue(await api(second.url, 'POST', '/v1/events', { token: kit, body: { draft, meta: { operationId: crypto.randomUUID() } } }));
+    };
+    for (let i = 0; i < 3; i++) await addAfter();
+    const still = await api(second.url, 'GET', `/v1/changes?cursor=${encodeURIComponent(ahead)}`, { token: kit });
+    assert.equal(!still.body.ok && still.body.error.reason, 'cursor_expired', 'still a full pull, never a partial one');
     await stop(second.child);
 
     const bad = path.join(dir, 'not-a-database.db');
