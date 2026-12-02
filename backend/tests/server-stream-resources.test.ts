@@ -347,7 +347,12 @@ describe('over HTTP: real timers, counted', () => {
       okValue(await api(t.url, 'POST', '/v1/auth/sign-out', { token: extra, body: {} })); // sign-out
       okValue(await api(t.url, 'POST', '/v1/household/remove-partner', { token: jamie, body: {} })); // revocation
       await waitFor(released, 'every stream released');
-      assert.ok(t.server.handler.streamStats().changeEvents < 4 * 30, `coalesced: ${t.server.handler.streamStats().changeEvents} notifications for 30 writes x 4 streams`);
+      // With real timers, whether writes fall inside one coalescing window (10 ms here) depends on the
+      // runner's speed (CI run 46810004320 saw no coalescing: 124). Coalescing itself is proven with
+      // fake timers above ("a burst to a fast consumer is coalesced"); here the bound holds by construction: never more than one notification
+      // per write per stream, plus one first-chunk cursor per stream (no amplification).
+      const sent = t.server.handler.streamStats().changeEvents;
+      assert.ok(sent <= 4 * 30 + 4, `at most one notification per write per stream: ${sent} for 30 writes x 4 streams`);
     } finally {
       await t.stop();
     }
