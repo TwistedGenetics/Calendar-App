@@ -8,12 +8,12 @@
 //   node --import tsx --test backend/tests/rls.test.ts
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseCalendar, parseCalendarEvent } from '@synclife/contracts';
 import type { CalendarEvent } from '@synclife/contracts';
-import { AUTHZ_MATRIX, EVENTS, IDS, fixtureId } from '@synclife/contracts/fixtures';
+import { AUTHZ_MATRIX, EVENTS, IDS, MARKER_EVENTS, SCENARIOS, fixtureId } from '@synclife/contracts/fixtures';
 import { applyFile, findPgBin, jsonb, lit, runSql, startCluster } from './pg-harness';
 import type { Cluster, SqlResult } from './pg-harness';
 
@@ -92,7 +92,10 @@ describe('PostgreSQL migrations and RLS (throwaway local cluster)', { skip: bin 
   before(() => {
     cluster = startCluster(bin!);
     applyFile(cluster, path.join(BACKEND, 'local', 'supabase-emulation.sql'));
-    applyFile(cluster, path.join(BACKEND, 'migrations', '0001_init.sql'));
+    // Every versioned migration, in order (0001_init, 0002_contract_v02, ...).
+    for (const file of readdirSync(path.join(BACKEND, 'migrations')).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort()) {
+      applyFile(cluster, path.join(BACKEND, 'migrations', file));
+    }
     ok(su(`insert into auth.users (id) values ${Object.values(UID).map((u) => `(${lit(u)})`).join(', ')};`), 'users');
     HH.jamie = pair('jamie', 'sam', ['Jamie & Sam', 'Family', 'Sam Work']);
     HH.other = pair('outsider', 'robin', ['Casey & Robin', 'Other Family', 'Robin Work']);
@@ -286,16 +289,25 @@ describe('PostgreSQL migrations and RLS (throwaway local cluster)', { skip: bin 
       assert.equal(ok(as('jamie', 'select count(*) from public.operation_log where user_id <> auth.uid();')), '0', 'op log is private');
     });
 
-    test('tombstones: delete is idempotent, stale edits conflict, edit at the tombstone revision restores', () => {
+    test('tombstones (v0.2): delete is idempotent, any edit of a tombstone conflicts, restore is explicit and keeps identity', () => {
       const id = EVENTS.lakeDistrict.id;
       const t = json<CalendarEvent>(as('jamie', `select public.sync_delete_event(${lit(crypto.randomUUID())}, ${lit(id)}, 1);`, { commit: true }));
       assert.ok(t.deletedAt);
       assert.equal(t.revision, 2);
       assert.equal(json<CalendarEvent>(as('sam', `select public.sync_delete_event(${lit(crypto.randomUUID())}, ${lit(id)}, 1);`, { commit: true })).revision, 2);
       fails(as('sam', `select public.sync_update_event(${lit(crypto.randomUUID())}, ${lit(id)}, ${jsonb({ title: 'x' })}, 1);`), 'SL409');
-      const restored = json<CalendarEvent>(as('sam', `select public.sync_update_event(${lit(crypto.randomUUID())}, ${lit(id)}, ${jsonb({ notes: 'Back on' })}, 2);`, { commit: true }));
-      assert.equal(restored.deletedAt, undefined);
-      assert.equal(restored.revision, 3);
+      const atTombstone = fails(as('sam', `select public.sync_update_event(${lit(crypto.randomUUID())}, ${lit(id)}, ${jsonb({ notes: 'Back on' })}, 2);`), 'SL409');
+      assert.match(atTombstone.message ?? '', /event_deleted/);
+      assert.ok(parseCalendarEvent(JSON.parse(atTombstone.detail!)).ok, 'conflict detail carries the tombstone');
+      fails(as('sam', `select public.sync_restore_event(${lit(crypto.randomUUID())}, ${lit(id)}, 1);`), 'SL409', 'stale restore');
+      fails(as('outsider', `select public.sync_restore_event(${lit(crypto.randomUUID())}, ${lit(id)}, 2);`), 'SL404', 'outsider sees nothing');
+      fails(as('sam', `update public.events set deleted_at = null, title = 'sneaky', revision = 3 where id = ${lit(id)};`), 'SL422', 'a direct restore cannot edit');
+      const restored = json<CalendarEvent>(as('sam', `select public.sync_restore_event(${lit(crypto.randomUUID())}, ${lit(id)}, 2);`, { commit: true }));
+      assert.deepEqual([restored.id, restored.revision, restored.deletedAt, restored.title], [id, 3, undefined, EVENTS.lakeDistrict.title]);
+      const notDeleted = fails(as('sam', `select public.sync_restore_event(${lit(crypto.randomUUID())}, ${lit(id)}, 3);`), 'SL409');
+      assert.match(notDeleted.message ?? '', /not_deleted/);
+      const edited = json<CalendarEvent>(as('sam', `select public.sync_update_event(${lit(crypto.randomUUID())}, ${lit(id)}, ${jsonb({ notes: 'Back on' })}, 3);`, { commit: true }));
+      assert.equal(edited.revision, 4);
     });
 
     test('a batch with one failing operation changes nothing', () => {
@@ -371,6 +383,76 @@ describe('PostgreSQL migrations and RLS (throwaway local cluster)', { skip: bin 
       fails(direct('start_at, end_at, start_date, end_date', `'all-day', 'Europe/London', '2026-12-10T10:00:00Z', '2026-12-10T11:00:00Z', '2026-12-12', '2026-12-13'`), '23514', 'no mixed timing');
       fails(direct('start_at, end_at', `'timed', 'Mars/Olympus', '2026-12-10T10:00:00Z', '2026-12-10T11:00:00Z'`), 'SL422', 'IANA zone');
       fails(as('jamie', create(timedDraft(CAL.family, { recurrenceOf: { seriesId: EVENTS.samEarly.id, originalStartDate: '2026-12-01' } }))), 'SL422', 'series in same calendar');
+    });
+  });
+
+  describe('contract v0.2', () => {
+    test('rota rest-day markers (kind rest) are accepted and round-trip through the validators', () => {
+      const marker = toDraft(MARKER_EVENTS.samRestDay, CAL.samWork);
+      marker.id = crypto.randomUUID();
+      const e = json<CalendarEvent>(as('sam', create(marker), { commit: true }));
+      assert.equal(e.kind, 'rest');
+      assert.ok(parseCalendarEvent(e).ok);
+      fails(as('jamie', create({ ...marker, id: crypto.randomUUID() })), '42501', 'still owner-only');
+      fails(as('sam', create({ ...marker, id: crypto.randomUUID(), kind: 'nap' })), '23514', 'unknown kinds stay refused');
+    });
+
+    test(`null clears optional fields: ${SCENARIOS.clearOptionalField}`, () => {
+      const d = timedDraft(CAL.family, { location: 'Park', notes: 'Bring a ball', breakMinutes: 10 });
+      ok(as('jamie', create(d), { commit: true }));
+      const e = json<CalendarEvent>(as('jamie', `select public.sync_update_event(${lit(crypto.randomUUID())}, ${lit(d.id)}, ${jsonb({ location: null, breakMinutes: null })}, 1);`, { commit: true }));
+      assert.ok(!('location' in e) && !('breakMinutes' in e));
+      assert.equal(e.notes, 'Bring a ball', 'absent keys are unchanged');
+      fails(as('jamie', `select public.sync_update_event(${lit(crypto.randomUUID())}, ${lit(d.id)}, ${jsonb({ title: null })}, 2);`), 'SL422');
+    });
+
+    test(`batch restore keeps identity: ${SCENARIOS.restoreKeepsIdentity}`, () => {
+      const d = timedDraft(CAL.family, { title: 'Dinner (batch restore)' });
+      ok(as('jamie', create(d), { commit: true }));
+      ok(as('jamie', `select public.sync_delete_event(${lit(crypto.randomUUID())}, ${lit(d.id)}, 1);`, { commit: true }));
+      const batch = { batchId: crypto.randomUUID(), operations: [{ op: 'restore', id: d.id, expectedRevision: 2 }, { op: 'update', id: d.id, patch: { notes: 'Back on' }, expectedRevision: 3 }] };
+      const r = json<{ events: CalendarEvent[] }>(as('sam', `select public.sync_apply_batch(${lit(crypto.randomUUID())}, ${jsonb(batch)});`, { commit: true }));
+      assert.deepEqual(r.events.map((e) => [e.id, e.revision, e.deletedAt]), [[d.id, 3, undefined], [d.id, 4, undefined]]);
+      assert.equal(ok(su(`select count(*) from public.events where title = 'Dinner (batch restore)';`)), '1', 'no copy was created');
+    });
+
+    test('calendar rename: either partner for Family, owner only for work, revision-checked (RPC and direct)', () => {
+      const rename = (actor: Actor, id: string, name: string, revision: number, commit = false) =>
+        as(actor, `select public.sync_update_calendar(${lit(crypto.randomUUID())}, ${lit(id)}, ${jsonb({ name })}, ${revision});`, { commit });
+      const fam = json<{ name: string; revision: number; kind: string; ownerId: null }>(rename('sam', CAL.family, 'Home', 1, true));
+      assert.deepEqual([fam.name, fam.revision], ['Home', 2]);
+      assert.ok(parseCalendar(fam).ok);
+      const stale = fails(rename('jamie', CAL.family, 'Ours', 1), 'SL409');
+      assert.equal((JSON.parse(stale.detail!) as { name: string }).name, 'Home');
+      fails(rename('jamie', CAL.samWork, 'Mine', 1), '42501', 'not the owner');
+      fails(rename('outsider', CAL.family, 'x', 2), 'SL404', 'outsider sees nothing');
+      ok(rename('sam', CAL.samWork, 'Sam Rota', 1));
+      fails(as('jamie', `select public.sync_update_calendar(${lit(crypto.randomUUID())}, ${lit(CAL.family)}, ${jsonb({ name: 'x', color: '#000000' })}, 2);`), 'SL422', 'name only');
+      fails(as('jamie', `update public.calendars set name = 'Direct' where id = ${lit(CAL.family)};`), 'SL409', 'direct write must bump the revision');
+      assert.equal(ok(as('jamie', `update public.calendars set name = 'Direct', revision = revision + 1 where id = ${lit(CAL.samWork)} returning id;`)), '', 'RLS hides another owner’s work calendar from updates');
+      fails(as('jamie', `update public.calendars set color = '#000000', revision = revision + 1 where id = ${lit(CAL.family)};`), '42501', 'colour is not client-writable');
+    });
+
+    test('paged change feed: hasMore pages cover exactly what sync_pull returns', () => {
+      const all = json<{ cursor: string; events: CalendarEvent[]; calendars: unknown[] }>(as('sam', 'select public.sync_pull(0);'));
+      const seen: string[] = [];
+      let since = 0;
+      let pages = 0;
+      for (;;) {
+        const page = json<{ cursor: string; hasMore?: boolean; events: CalendarEvent[]; calendars: { id: string }[] }>(as('sam', `select public.sync_pull_page(${since}, 4);`));
+        pages++;
+        assert.ok(page.events.length + page.calendars.length <= 4);
+        for (const e of page.events) assert.ok(parseCalendarEvent(e).ok);
+        for (const c of page.calendars) assert.ok(parseCalendar(c).ok, 'family calendar keeps ownerId: null');
+        seen.push(...page.events.map((e) => e.id), ...page.calendars.map((c) => c.id));
+        since = Number(page.cursor.split(':')[1]);
+        if (!page.hasMore) {
+          assert.equal(page.cursor, all.cursor);
+          break;
+        }
+      }
+      assert.ok(pages > 1);
+      assert.equal(seen.length, all.events.length + all.calendars.length);
     });
   });
 
