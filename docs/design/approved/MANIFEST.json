@@ -424,6 +424,69 @@
       "theme": "day",
       "pixels": "1024x768",
       "sha256": "88dc3ebbaf4d4edee825d53e463c9062559e58a66ad32434c77754a690795392"
+    },
+    {
+      "file": "desktop-dark-20-skip-link.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "b5cd01b893dd7e717fb53ee56cac58eb2f22b7827a482d659fec5410fdb14a2c"
+    },
+    {
+      "file": "desktop-dark-21-server-sign-in.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "afced50ae376a2cf697e6852ead4f6413f1516efa4520485593eb475f8da1b4c"
+    },
+    {
+      "file": "desktop-dark-22-session-ended.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "7f06529a9b11097e9711bd01046342343ae7f6945b92d91367813556084c2e3d"
+    },
+    {
+      "file": "desktop-dark-23-editor-leave.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "5722e4a942ca441aa223b3f88a25021b351adb6460f6ed6147c45d70ad908436"
+    },
+    {
+      "file": "desktop-dark-24-rota-review-leave.png",
+      "platform": "desktop",
+      "theme": "night",
+      "pixels": "1440x900",
+      "sha256": "c9665749aba5aac35257dd5b450f446e36d8666dd96b8628101fd1571f71b919"
+    },
+    {
+      "file": "desktop-light-21-server-sign-in.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "d82c8e5925b108dca90fc97ad37e37792efce7cd641879646245cf11d153fbd6"
+    },
+    {
+      "file": "desktop-light-22-session-ended.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "043390a0863ed1c866e40c77ebdaf4055fa45e70b6f7c9441ff6258c0bb2b157"
+    },
+    {
+      "file": "desktop-light-23-editor-leave.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "a5933687c12e44b49e48d1a5de40427d3d7ffce9eb865becf835df16daa27fbd"
+    },
+    {
+      "file": "desktop-light-24-rota-review-leave.png",
+      "platform": "desktop",
+      "theme": "day",
+      "pixels": "1440x900",
+      "sha256": "2bbd949005e6db46360d39b846fb2d5a59126d6b4bbecf76c1022c05370502ce"
     }
   ],
   "revisions": [
@@ -476,6 +539,23 @@
       "added": [
         "desktop-dark-19-rota-reading.png",
         "desktop-light-19-rota-reading.png"
+      ]
+    },
+    {
+      "at": "2026-12-02",
+      "by": "Lead developer (Claude), ADR-017 as amended by review 01; flagged for owner veto",
+      "sourceCommit": "feature/ui a10409a (integration c2cd91a); states test build apps/ui/tests/e2e/states-entry.tsx for 21-22-23",
+      "reason": "Nine new screen states, not changes to approved screens: the keyboard skip link (ISS-061), household-server sign-in with \"Stay signed in\" (ISS-058, ADR-020), sign-in after a session ended (ISS-058), the editor Work/Leave type with the explicit \"This leave replaces my shifts\" confirmation (ISS-049, ISS-060), and the rota review question on an all-day leave row (rota-004, ISS-060). Existing components and tokens only; each passes the accessibility audits. The 60 approved screens are unchanged (visual --strict: 60 match).",
+      "added": [
+        "desktop-dark-20-skip-link.png",
+        "desktop-dark-21-server-sign-in.png",
+        "desktop-dark-22-session-ended.png",
+        "desktop-dark-23-editor-leave.png",
+        "desktop-dark-24-rota-review-leave.png",
+        "desktop-light-21-server-sign-in.png",
+        "desktop-light-22-session-ended.png",
+        "desktop-light-23-editor-leave.png",
+        "desktop-light-24-rota-review-leave.png"
       ]
     }
   ]
