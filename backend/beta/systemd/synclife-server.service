@@ -1,0 +1,17 @@
+# SYNC LIFE household server as a systemd user unit (template; no secrets).
+# `synclife-server.sh install-systemd` fills in the paths and writes it to
+# ~/.config/systemd/user.
+[Unit]
+Description=SYNC LIFE household server
+
+[Service]
+Environment=SYNCLIFE_ENV=__ENV__
+ExecStart=/bin/bash __SCRIPT__ serve
+Restart=always
+RestartSec=30
+# Restart=always also covers a start before Tailscale has its address (the bind fails, it tries again).
+StandardOutput=append:__LOGDIR__/server.log
+StandardError=append:__LOGDIR__/server.err.log
+
+[Install]
+WantedBy=default.target
