@@ -45,3 +45,29 @@ npm test                          # all packages and UI unit tests
 npm run test:contracts            # contract package only
 npm run build && npm run test:e2e # UI bundle and Playwright checks
 ```
+
+---
+
+# Sprint 2 kickoff (2 December 2026)
+
+**Authority:** the product owner's formal design approval and instruction of 2 Dec 00:36: approved Day/Night baseline; continue all five streams; replace simulated functionality with working implementations; secure shared sync; intelligent rota photo recognition and import; native iOS IPA and Android APK sideloading; free iOS signing and PWA installation as alternatives; **no Apple Developer membership and no paid services without approval**; automated tests, documentation and visual regression testing. ChatGPT remains the independent engineering authority.
+
+**Baseline:** `integration` at the sprint-2 kickoff commit, with contract **v0.2.0** (provisional, additive; see `docs/contract-proposals/LEAD-v0.2-PLAN.md`). Approved visuals: `docs/design/approved/` (no visual change without updating the baseline in the same commit).
+
+## Ownership changes for sprint 2
+| Stream | Added paths |
+| --- | --- |
+| C Sync | `backend/server/**` (self-hosted sync server), `docs/sync/**` |
+| D Rota import | OCR engine adapters and image preprocessing inside `packages/rota-import/**`; native text-recognition bridge interfaces are declared here and implemented by E |
+| E Platform | `apps/web/**` (PWA shell: manifest, service worker, icons, install support), `.github/workflows/platform-*.yml`, native text-recognition and secure-storage plugin bridges in `apps/mobile/**` and `apps/desktop/**` |
+| A UI | Visual regression tests and the approved-baseline comparison in `apps/ui/**`; UI flows for sign-in and pairing |
+
+`docs/design/approved/**` is lead-owned: Stream A proposes baseline updates in its branch under `docs/ui/baseline-proposals/` and the lead promotes them.
+
+## Third-party code policy (npm registry unreachable in this environment)
+- Prefer declaring an npm dependency (lead installs and locks it on a networked machine).
+- Where a working implementation needs third-party code now, a stream may **vendor** a prebuilt, permissively licensed (MIT, Apache-2.0, BSD, ISC) distribution obtained through the GitHub git proxy or already present on this machine, inside its own owned paths under a `vendor/` folder, with its LICENSE, exact version, source URL and SHA-256 of each file. Never GPL or AGPL. Report every vendored item; the lead records them in `docs/THIRD-PARTY.md`.
+- Nothing may download code at runtime from a CDN. OCR language data ships with the app (local processing by default).
+
+## Non-negotiables (unchanged)
+No production deployment, cloud activation, paid service, public installer publication, real rota photos or personal data. Local throwaway services for tests are fine. Workflows stay manual-dispatch; the owner runs them.
