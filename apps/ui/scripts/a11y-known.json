@@ -1,1 +1,22 @@
-{ "contrast": [], "structure": [] }
+{
+  "contrast": [],
+  "structure": [],
+  "reflow": [
+    {
+      "screen": "availability",
+      "reason": "ISS-061 finding: at 200% text the mobile top bar (.m-topbar) and the Month/Agenda/Availability tabs (.segmented.m-tabs) do not wrap (page 413 px on 390). Not fixed in sprint 4: needs a layout change on approved mobile screens."
+    },
+    {
+      "screen": "menu",
+      "reason": "ISS-061 finding: same top bar and tabs behind the menu sheet at 200% text. Not fixed in sprint 4."
+    },
+    {
+      "screen": "review shifts",
+      "reason": "ISS-061 finding: at 200% text the Review Shifts intro (.rv-intro) and the light review sheet (.rv-sheet) are wider than 390 px (page 421 px). Not fixed in sprint 4: approved Review Shifts layout."
+    },
+    {
+      "screen": "calendars",
+      "reason": "ISS-061 finding: at 200% text the calendar cards (.cal-cards > section.card) end 2 px past 390 px (page 435 px with the layout viewport). Not fixed in sprint 4."
+    }
+  ]
+}

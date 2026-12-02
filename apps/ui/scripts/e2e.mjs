@@ -197,7 +197,12 @@ async function compareVisual(name, png) {
 
 async function shot(page, name) {
   if (!takeShots && !runVisual) {
-    if (runA11y) await auditScreen(page, name, null);
+    if (runA11y) {
+      // The same settling as before a capture (a theme or route change applies on the next frames).
+      await page.waitForTimeout(120);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await auditScreen(page, name, null);
+    }
     return;
   }
   await page.waitForTimeout(120);
@@ -1448,7 +1453,21 @@ if (runA11y) {
     // 200 % text (the operating system's largest text sizes) at a phone width: every rem doubles.
     const sheet = await page.evaluateHandle(() => [...document.styleSheets].find((s) => s.href?.endsWith('app.css')));
     await page.evaluate((s) => s.insertRule(':root, :root[data-text-size] { font-size: 200% !important; }', s.cssRules.length), sheet);
-    const overflow = () => page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, width: window.innerWidth }));
+    // Against the device width: with mobile emulation an overflowing page widens the layout viewport
+    // (innerWidth grows with it), so scrollWidth <= innerWidth would always hold.
+    const DEVICE_WIDTH = 390;
+    const overflow = () =>
+      page.evaluate((limit) => {
+        const wide = [];
+        for (const el of document.querySelectorAll('body *')) {
+          const r = el.getBoundingClientRect();
+          if (r.right <= limit + 1 || r.width === 0 || el.closest('[aria-hidden="true"]')) continue;
+          // Only the outermost offender of each branch, for a readable report.
+          if (el.parentElement && el.parentElement.getBoundingClientRect().right > limit + 1) continue;
+          wide.push(`${el.tagName.toLowerCase()}${[...el.classList].slice(0, 2).map((c) => `.${c}`).join('')} (right edge ${Math.round(r.right)} px)`);
+        }
+        return { scroll: document.documentElement.scrollWidth, width: limit, layoutViewport: window.innerWidth, wide: wide.slice(0, 6) };
+      }, DEVICE_WIDTH);
     const screens = [
       ['month', async () => setView(page, 'Month')],
       ['agenda', async () => setView(page, 'Agenda')],
@@ -1464,8 +1483,10 @@ if (runA11y) {
         await go();
         await page.waitForTimeout(100);
         const o = await overflow();
-        a11yReport.reflow.push({ screen: name, ...o });
-        assert(o.scroll <= o.width, `page is ${o.scroll} px wide in a ${o.width} px viewport`);
+        const k = knownA11y.reflow?.find((x) => x.screen === name);
+        a11yReport.reflow.push({ screen: name, ...o, ...(k ? { known: k.reason } : {}) });
+        if (o.scroll > o.width && k) console.log(`      known (${k.reason}): ${o.scroll} px wide; ${o.wide.join('; ')}`);
+        assert(o.scroll <= o.width || k, `page is ${o.scroll} px wide on a ${o.width} px screen: ${o.wide.join('; ')}`);
       });
     }
     await check('[reflow] no console or page errors', async () => assert(errors.length === 0, errors.join(' | ')));
