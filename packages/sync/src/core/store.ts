@@ -170,7 +170,11 @@ export interface SyncStore {
   eventsSince(householdId: HouseholdId, since: number, limit: number): EventRecord[];
   calendarsSince(householdId: HouseholdId, since: number, limit: number): CalendarRecord[];
   countEvents(householdId?: HouseholdId): number;
-  /** ADR-021: deletes tombstones whose deletedAt is before `before`; returns what was removed. */
+  /**
+   * ADR-021: deletes tombstones whose deletedAt is before `before`; returns what was removed.
+   * A tombstone that a remaining event still names as its series (`recurrenceOf.seriesId`)
+   * is kept until that event is purged too, so the remaining event stays valid and editable.
+   */
   purgeTombstones(before: Instant): { id: EventId; householdId: HouseholdId; seq: number }[];
   insertPurgedEvent(row: PurgedEventRow): void;
   getPurgedEvent(id: EventId): PurgedEventRow | undefined;

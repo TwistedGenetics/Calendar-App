@@ -471,7 +471,17 @@ export function openSqliteStore(dbPath: string, options: OpenOptions = {}): Sqli
     countEvents: (householdId) =>
       Number((householdId ? one('SELECT count(*) AS n FROM events WHERE household_id = ?', householdId) : one('SELECT count(*) AS n FROM events'))!.n),
     purgeTombstones: (before) => {
-      const rows = all("SELECT id, household_id, seq FROM events WHERE deleted = 1 AND json_extract(data, '$.deletedAt') < ?", before).map((r) => ({
+      // Series still named by an event that stays (live or a newer tombstone) are kept.
+      const rows = all(
+        `SELECT e.id, e.household_id, e.seq FROM events e
+         WHERE e.deleted = 1 AND json_extract(e.data, '$.deletedAt') < ?
+           AND NOT EXISTS (
+             SELECT 1 FROM events o
+             WHERE o.id <> e.id AND json_extract(o.data, '$.recurrenceOf.seriesId') = e.id
+               AND NOT (o.deleted = 1 AND json_extract(o.data, '$.deletedAt') < ?))`,
+        before,
+        before,
+      ).map((r) => ({
         id: str(r.id),
         householdId: str(r.household_id),
         seq: Number(r.seq),

@@ -1,6 +1,6 @@
 // In-memory SyncStore (browser-safe). Rows are copied on the way in and out, like
 // a database, and transactions keep an undo log so a failed operation leaves no trace.
-import type { CalendarId, EventId, HouseholdId, Instant, UserId } from '@synclife/contracts';
+import type { CalendarEvent, CalendarId, EventId, HouseholdId, Instant, UserId } from '@synclife/contracts';
 import { clone } from '../util';
 import type { CalendarRecord, EventRecord, HouseholdRow, InviteRow, MemberRow, OperationLogRow, PurgedEventRow, RefreshTokenRow, SessionFamilyRow, SessionRow, SyncStore, UserRow } from './store';
 
@@ -198,9 +198,13 @@ export function createMemoryStore(): MemoryStore {
         .map((r) => clone(r)),
     countEvents: (householdId) => [...events.raw()].filter((r) => !householdId || r.event.householdId === householdId).length,
     purgeTombstones(before) {
+      const expired = (e: CalendarEvent) => Boolean(e.deletedAt && e.deletedAt < before);
+      // Series still named by an event that stays (live or a newer tombstone) are kept.
+      const named = new Set<EventId>();
+      for (const r of events.values()) if (r.event.recurrenceOf && !expired(r.event)) named.add(r.event.recurrenceOf.seriesId);
       const out: { id: EventId; householdId: HouseholdId; seq: number }[] = [];
-      for (const r of events.values()) {
-        if (r.event.deletedAt && r.event.deletedAt < before) {
+      for (const r of [...events.values()]) {
+        if (expired(r.event) && !named.has(r.event.id)) {
           out.push({ id: r.event.id, householdId: r.event.householdId, seq: r.seq });
           events.delete(r.event.id);
         }

@@ -53,6 +53,22 @@ describe('retention on the server (core)', () => {
     assert.notEqual(outsider.reason, 'restore_expired', 'another household learns nothing');
   });
 
+  test('a series tombstone that a remaining event still names is kept until that event goes too', () => {
+    const { backend, clock, tokens } = world();
+    const series = expectOk(backend.createEvent(tokens.jamie, { ...draft(), title: 'Swim (synthetic series)', recurrence: { freq: 'weekly', interval: 1 } } as EventDraft, op()));
+    const moved = expectOk(backend.createEvent(tokens.jamie, { ...draft(), title: 'Swim (moved, synthetic)', recurrenceOf: { seriesId: series.id, originalStartDate: '2026-12-27' } } as EventDraft, op()));
+    expectOk(backend.deleteEvent(tokens.jamie, series.id, rev(1)));
+    clock.advance(31 * DAY);
+    backend.maintenance();
+    assert.ok(backend.inspect.event(series.id)?.deletedAt, 'the series is still named by a live event');
+    expectOk(backend.updateEvent(tokens.sam, moved.id, { notes: 'Still editable (synthetic)' }, rev(1)), 'the remaining event stays editable');
+    expectOk(backend.deleteEvent(tokens.sam, moved.id, rev(2)));
+    clock.advance(31 * DAY);
+    backend.maintenance();
+    assert.deepEqual([backend.inspect.event(series.id), backend.inspect.event(moved.id)], [undefined, undefined], 'both go once the occurrence is old too');
+    assert.equal(expectErr(backend.restoreEvent(tokens.jamie, moved.id, rev(3)), 'not_found').reason, 'restore_expired');
+  });
+
   test('the period is configurable within 7-365 days', () => {
     const clock = new ManualClock();
     const week = createMemoryBackend({ seed: createFixtureSeed(), clock: clock.now, deletedEventRetentionDays: 7 });

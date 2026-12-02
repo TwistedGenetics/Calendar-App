@@ -147,6 +147,33 @@ describe('retention over HTTP (ADR-021)', () => {
   });
 });
 
+describe('retention keeps a named series (SQLite)', () => {
+  test('a series tombstone named by a remaining event is kept until that event is purged too', async () => {
+    const t = await startTestServer({ sessionTtlMinutes: 400 * 24 * 60 });
+    try {
+      const jamie = t.server.core.auth.issueToken(IDS.jamie);
+      const base = { calendarId: IDS.family, kind: 'social', timing: 'timed', start: '2026-12-20T10:00:00Z', end: '2026-12-20T11:00:00Z', zone: 'Europe/London' };
+      const seriesId = uuid();
+      const movedId = uuid();
+      okValue(await api(t.url, 'POST', '/v1/events', { token: jamie, body: { draft: { ...base, id: seriesId, title: 'Swim (synthetic series)', recurrence: { freq: 'weekly', interval: 1 } }, meta: op() } }));
+      okValue(await api(t.url, 'POST', '/v1/events', { token: jamie, body: { draft: { ...base, id: movedId, title: 'Swim (moved, synthetic)', recurrenceOf: { seriesId, originalStartDate: '2026-12-27' } }, meta: op() } }));
+      okValue(await api(t.url, 'POST', `/v1/events/${seriesId}/delete`, { token: jamie, body: { meta: rev(1) } }));
+      t.clock.advance(31 * DAY);
+      t.server.core.maintenance();
+      const kept = t.server.store.db.prepare('SELECT count(*) AS n FROM events WHERE id = ?').get(seriesId) as { n: number };
+      assert.equal(Number(kept.n), 1, 'the series is still named by a live event');
+      okValue(await api(t.url, 'PATCH', `/v1/events/${movedId}`, { token: jamie, body: { patch: { notes: 'Still editable' }, meta: rev(1) } }));
+      okValue(await api(t.url, 'POST', `/v1/events/${movedId}/delete`, { token: jamie, body: { meta: rev(2) } }));
+      t.clock.advance(31 * DAY);
+      assert.ok(t.server.core.maintenance().tombstones >= 2);
+      const left = t.server.store.db.prepare('SELECT count(*) AS n FROM events WHERE id IN (?, ?)').get(seriesId, movedId) as { n: number };
+      assert.equal(Number(left.n), 0);
+    } finally {
+      await t.stop();
+    }
+  });
+});
+
 describe('/v1/health', () => {
   test('reports the contract version', async () => {
     const t = await startTestServer({ seed: false });
