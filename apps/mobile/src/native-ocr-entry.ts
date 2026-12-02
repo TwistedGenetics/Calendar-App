@@ -50,7 +50,7 @@ export function registerNativeOcr(globalObject: object = globalThis, observe?: (
   const native = nativePlatform(globalObject);
   if (!native.ok) return { registered: false, reason: native.reason };
   const { cap, platform } = native;
-  const fs = nativePlugin<FilesystemLike & { rmdir?(options: { path: string; directory: string; recursive: boolean }): Promise<void> }>(
+  const fs = nativePlugin<FilesystemLike>(
     cap,
     NATIVE_OCR_PLUGINS.filesystem.name,
     NATIVE_OCR_PLUGINS.filesystem.methods,

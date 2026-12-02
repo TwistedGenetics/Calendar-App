@@ -64,7 +64,7 @@ export function createMobilePlatform(modules: MobileModules, options: CapacitorP
 
 export interface MobileOcrModules {
   Capacitor: CapacitorCoreLike;
-  Filesystem: FilesystemLike & { rmdir?(options: { path: string; directory: string; recursive: boolean }): Promise<void> };
+  Filesystem: FilesystemLike;
   /** @capacitor-mlkit/text-recognition (Android). */
   TextRecognition?: MlKitTextRecognitionPlugin;
   /** The SYNC LIFE Vision plugin (iOS). */

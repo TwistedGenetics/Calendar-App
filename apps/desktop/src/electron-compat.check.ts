@@ -12,7 +12,8 @@ type MainModule = Pick<
 >;
 
 // The real modules must satisfy the narrow views main.ts and preload.ts rely on.
-export const mainCompat = (m: MainModule): ElectronMainModule => m;
+// The window type is Electron's own: dialogs take the windows that BrowserWindow makes.
+export const mainCompat = (m: MainModule): ElectronMainModule<Electron.BrowserWindow> => m;
 export const preloadCompat = (m: Pick<typeof Electron, 'contextBridge' | 'ipcRenderer'>): ElectronPreloadModule => m;
 
 // The hardened options must be valid real BrowserWindow options.

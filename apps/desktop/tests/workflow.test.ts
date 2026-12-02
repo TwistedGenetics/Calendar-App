@@ -200,14 +200,10 @@ test('household server: checked before anything is built, then the same normalis
   assert.match(job(w, 'manifest'), /--server "\$SERVER_ORIGIN"/);
 });
 
-test('the never-run plugin and Electron type checks are advisory: the only step allowed to fail', async () => {
+test('the Electron and Capacitor plugin type checks are required: no step may fail quietly', async () => {
   const w = await code();
-  assert.equal(count(w, /continue-on-error: true/g), 1);
-  const typings = steps(job(w, 'checks')).find((st) => st.includes('id: typings')) ?? '';
-  assert.match(typings, /continue-on-error: true/);
-  assert.match(typings, /tsconfig\.electron-check\.json/);
-  assert.match(typings, /tsconfig\.plugins-check\.json/);
-  assert.match(typings, /::warning title=Advisory type checks::/);
-  assert.match(job(w, 'checks'), /typings: \$\{\{ steps\.typings\.outcome \}\}/);
-  assert.match(job(w, 'manifest'), /--advisory "Type checks against the installed Electron and Capacitor packages: \$\{TYPINGS:-not run\}"/);
+  assert.equal(count(w, /continue-on-error/g), 0);
+  const typecheck = steps(job(w, 'checks')).find((st) => st.includes('npm run typecheck')) ?? '';
+  assert.match(typecheck, /npm run typecheck && node_modules\/\.bin\/tsc --noEmit -p apps\/desktop\/tsconfig\.electron-check\.json && node_modules\/\.bin\/tsc --noEmit -p apps\/mobile\/tsconfig\.plugins-check\.json/);
+  assert.doesNotMatch(w, /\|\| true|--advisory/);
 });

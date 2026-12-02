@@ -25,7 +25,7 @@ All installers come from one GitHub workflow, *Platform candidates* (`.github/wo
    - Linux or Windows (PowerShell): `sha256sum <file>` / `Get-FileHash <file>`
    - Never install a file whose checksum differs, or one that someone sent you outside this workflow.
 
-Runner time is free for public repositories with standard runners. Each manifest lists the minutes used (expected roughly 45 to 75 minutes per run in total, about half of it on macOS; measured figures replace this estimate after the first run).
+Runner time is free for public repositories with standard runners. The first run (2 Dec 2026) took under 6 minutes from start to finish: about 12 billed minutes counting each job rounded up, 3 of them on macOS. Each run's manifest lists its own build minutes. Sizes from that run: DMG 122 MB, APK 58 MB (debug), IPA 4.4 MB, PWA zip 3.4 MB. The IPA is small because the iPhone app is the web bundle and the 3 MB text-recognition core plus a thin native shell; it has no bundled browser engine (the Mac app does) and no ML Kit model (the Android app does).
 
 ## 2. Mac
 

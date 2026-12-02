@@ -85,7 +85,6 @@ jobs:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     outputs:
       server_origin: ${{ steps.settings.outputs.server_origin }}
-      typings: ${{ steps.typings.outcome }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -106,22 +105,11 @@ jobs:
           headless-shell-zip-sha256: ${{ env.BASELINE_HEADLESS_SHELL_ZIP_SHA256 }}
           chrome-zip-sha256: ${{ env.BASELINE_CHROME_ZIP_SHA256 }}
           inter-sha256: ${{ env.BASELINE_INTER_SHA256 }}
-      - name: Typecheck (workspace and shells)
+      - name: Typecheck (workspace, shells, and the Electron and Capacitor plugin interfaces against the installed packages)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           mkdir -p logs
-          npm run typecheck 2>&1 | tee logs/typecheck.txt
-      # Advisory: the local Electron and Capacitor plugin interfaces against the installed
-      # packages. Never run before; the shipped shells do not depend on them (the mobile shell
-      # calls the bridge directly), so a mismatch is reported in the manifest, not fatal.
-      - id: typings
-        name: Advisory type checks against the installed Electron and Capacitor packages
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        continue-on-error: true
-        run: |
-          mkdir -p logs
-          { node_modules/.bin/tsc --noEmit -p apps/desktop/tsconfig.electron-check.json && node_modules/.bin/tsc --noEmit -p apps/mobile/tsconfig.plugins-check.json; } 2>&1 | tee logs/typings-advisory.txt \
-            || { echo "::warning title=Advisory type checks::The Electron or Capacitor plugin interfaces differ from the installed packages (logs/typings-advisory.txt)."; exit 1; }
+          { npm run typecheck && node_modules/.bin/tsc --noEmit -p apps/desktop/tsconfig.electron-check.json && node_modules/.bin/tsc --noEmit -p apps/mobile/tsconfig.plugins-check.json; } 2>&1 | tee logs/typecheck.txt
       - name: Stream E unit tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
@@ -338,6 +326,7 @@ jobs:
           ipa=$(ls SyncLife-unsigned-*.ipa | head -n 1)
           web="$APP_DIR/public"
           check 'IPA is intact' unzip -tq "$ipa"
+          check 'the IPA itself holds the web bundle and the pinned OCR core' bash -c "for f in index.html app.js app.css native-shell.js ocr/rota-ocr-worker.js ocr/eng.traineddata; do unzip -l '$ipa' \"Payload/App.app/public/\$f\" > /dev/null || { echo \"missing \$f\"; exit 1; }; done; unzip -p '$ipa' Payload/App.app/public/ocr/tesseract-core-simd-lstm.wasm | shasum -a 256 | grep -q '^$OCR_CORE_SHA256' && echo \"\$(unzip -l '$ipa' 'Payload/App.app/public/*' | tail -n 1 | awk '{print \$2, \"web files,\", \$1, \"bytes unpacked\"}')\""
           check 'unsigned (signed on the phone with a free Apple ID)' bash -c "if codesign -dv '$APP_DIR' 2>/dev/null; then echo 'unexpected signature'; exit 1; fi; echo unsigned"
           check 'bundle id' /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_DIR/Info.plist"
           check 'minimum iOS' /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_DIR/Info.plist"
@@ -511,14 +500,13 @@ jobs:
       - name: Merge the parts
         env:
           JOB_RESULTS: 'checks ${{ needs.checks.result }}, pwa ${{ needs.pwa.result }}, macos-dmg ${{ needs.macos-dmg.result }}, ios-ipa ${{ needs.ios-ipa.result }}, android-apk ${{ needs.android-apk.result }}'
-          TYPINGS: ${{ needs.checks.outputs.typings }}
         run: |
           mkdir -p parts
           find downloaded -path '*/parts/*.json' -exec cp {} parts/ \;
           status=0
           node packages/platform/tooling/candidate-manifest.mjs merge --dir parts --out candidate-manifest.json --md candidate-manifest.md \
             --commit "$GITHUB_SHA" --ref "$GITHUB_REF_NAME" --uploaded "$UPLOAD_INSTALLERS" --jobs "$JOB_RESULTS" \
-            --server "$SERVER_ORIGIN" --advisory "Type checks against the installed Electron and Capacitor packages: ${TYPINGS:-not run}" || status=$?
+            --server "$SERVER_ORIGIN" || status=$?
           cat candidate-manifest.md >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

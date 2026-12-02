@@ -92,7 +92,13 @@ export interface MlKitTextRecognitionPlugin {
 }
 
 /** Subset of @capacitor/filesystem used for the scratch copy. */
-export interface FilesystemLike {
-  writeFile(options: { path: string; data: string; directory: string; recursive?: boolean }): Promise<{ uri: string }>;
-  deleteFile(options: { path: string; directory: string }): Promise<void>;
+/**
+ * The part of @capacitor/filesystem the scratch files use. D is the directory type: the
+ * bridge takes the plain string ('CACHE'); the package types it as its `Directory` enum,
+ * whose values are those strings (plugin-compat.check.ts checks both).
+ */
+export interface FilesystemLike<D extends string = string> {
+  writeFile(options: { path: string; data: string; directory: D; recursive?: boolean }): Promise<{ uri: string }>;
+  deleteFile(options: { path: string; directory: D }): Promise<void>;
+  rmdir?(options: { path: string; directory: D; recursive: boolean }): Promise<void>;
 }

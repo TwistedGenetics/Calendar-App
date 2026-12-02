@@ -59,7 +59,7 @@ Web and Electron reminders fire only while the app runs; web sessions end on rel
 
 ## Decisions needed from the owner
 - **App ID:** placeholder `com.example.synclife` is used everywhere. It should be the reverse of a domain the owner controls.
-- **Workflow minutes:** agent estimate roughly 5-8 min (Linux checks), 10-15 (Android) and 10-15 (macOS) per run; macOS minutes are billed at a multiplier on private repositories.
+- **Workflow minutes:** first estimate (sprint 1) roughly 5-8 min (Linux checks), 10-15 (Android) and 10-15 (macOS) per run, superseded by the measured figures under Sprint 4; macOS minutes are billed at a multiplier on private repositories.
 
 ## Contract proposals
 - 001: typed `PlatformErrorCode` and a `deliversWhenClosed` flag on notifications.
@@ -200,7 +200,7 @@ Tests: conformance suite for every adapter; Chrome (`web-secure-storage.browser.
 ## Build candidates (ISS-063)
 `.github/workflows/platform-candidates.yml` replaces the three manual workflows. Push to `candidate/**`: checks, then the four builds and their checks (macOS: `codesign --verify --deep --strict`, `Signature=adhoc`, no Team ID, arm64, `app.asar`, fuses, `hdiutil verify`; iOS: unsigned, bundle id, minimum iOS, CSP meta, pinned OCR core; Android: `apksigner verify`, certificate SHA-256, `aapt2` badging, `allowBackup` false, CSP meta, pinned OCR core; PWA: zip, `SHA256SUMS.txt`, shell files, CSP tokens, pinned OCR core), and a manifest job; only the manifest (30 days) and logs (14 days) are uploaded. Installers (3 days) only on a manual run started by the repository owner with `upload_installers`. `contents: read`; actions pinned to commit SHAs (tags checked with `git ls-remote` on 2 Dec 2026); no token kept; Android secrets in two step environments only.
 
-Minutes per run (estimate; the manifest records measured build minutes): checks about 15 (Linux), PWA about 4 (Linux), DMG about 10 (macOS), IPA about 20 (macOS), APK about 12 (Linux), manifest about 1: roughly 60 in total, 30 of them macOS. Free for public repositories with standard runners.
+Measured on the first run (46902191639, 2 Dec 2026, `candidate/sprint4-1` at `a22d167`, no server, no installers uploaded): checks 2 min 9 s, PWA 21 s, DMG 56 s (macOS), IPA 1 min 43 s (macOS), APK 3 min 13 s, manifest 13 s; 5 min 41 s from start to finish. Billed per job, rounded up: 12 minutes, 3 of them macOS.
 
 ## Open issues
 - `docs/ISSUES.md` ISS-024 still names `platform-build.yml` (lead's file).
@@ -221,3 +221,11 @@ Minutes per run (estimate; the manifest records measured build minutes): checks 
 **ISS-050 (Stream A `849c802`, merged locally as `fafc119`).** The UI now starts a second instance of `/ocr/rota-ocr-worker.js` to prepare photos (rota-import `createBrowserImagePreparer`). Measured in Chrome: PWA, desktop and mobile fallback start exactly two workers (one sent only `prepare`, one `init` + `recognize`), both the pinned URL; the mobile native path starts exactly one (`prepare` only) and loads no OCR core or language data. Neither worker ends after a read: by design both are kept for the next photo and end only on cancel, time-out or failure. A second photo on the same page starts no new worker (verify-pwa 38/38).
 
 **Open: PWA "stay signed in" will not survive a reload.** Stream C stores the session as `synclife.session.v1:<ns>` in `SecureStorage`; the PWA store persists only keys that start with `persist:` (sprint 4 interim rule), so the session stays in memory although `protection` is `'non-extractable-key'` and the UI offers "stay signed in". Native shells and the desktop persist every key, so phones and the Mac are not affected. Either C writes persistent sessions under `persist:`, or E drops the prefix rule and persists every key encrypted, as `docs/sync/SESSIONS.md` §6 describes (then verify-pwa's "nothing persisted at start-up" check needs revising because the demo session would be written). Lead's decision.
+
+## First candidate run (46902191639, 2 Dec 2026) and ISS-073
+
+All six jobs succeeded on `candidate/sprint4-1` (`a22d167`): PWA zip 3,445,945 bytes (7/7 checks), DMG 121,688,047 (9/9), IPA 4,384,534 (9/9), debug APK 57,828,746 (10/10). Xcode 26.3; `cap add ios` used Swift Package Manager and left `@capacitor-mlkit/text-recognition` out of the iPhone app with the expected warning.
+
+**The IPA is 4.4 MB and complete.** The job's checks read `App.app/public` in the archive that was zipped: meta CSP, `native-shell.js`, and the OCR core with the pinned SHA-256. The size fits: the web folder is 8 MB unpacked (3.4 MB as the PWA zip) and the native part is a thin WKWebView shell. The workflow now also checks the IPA file itself (web files present, OCR core hash read from inside the zip).
+
+**ISS-073 (advisory type checks failed).** Only the Electron check ran (the plugin check came after it in the same command): `dialog.showOpenDialog` takes Electron's own window type, which the narrow `BrowserWindowLike` cannot stand in for. `ElectronMainModule`, `BrowserWindowConstructorLike` and `DialogLike` are now generic in the window type (default unchanged, so `main.ts` and the tests are as before), and the check uses `Electron.BrowserWindow`. Reproduced and fixed against Electron 45.5.0's published `electron.d.ts`. The plugin check then showed one mismatch: `@capacitor/filesystem` types `directory` as its `Directory` enum where the local interface said `string`. `FilesystemLike` is generic in the directory type; the check proves the real plugin takes our calls with `Directory` and that `'CACHE'`, the string sent over the bridge, is one of its values. That check was run here against the plugins' TypeScript sources at the pinned tags (the built packages are not installable here), so the next candidate run is its first run against the real packages. Both checks are required again: no `continue-on-error` is left in the workflow. No tsconfig was loosened.

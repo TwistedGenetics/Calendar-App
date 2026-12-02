@@ -25,7 +25,7 @@ export interface CapacitorScratchFiles extends OcrScratchFiles {
   purgeAll(): Promise<void>;
 }
 
-export function createCapacitorScratchFiles(fs: FilesystemLike & { rmdir?(options: { path: string; directory: string; recursive: boolean }): Promise<void> }, name: () => string = randomName): CapacitorScratchFiles {
+export function createCapacitorScratchFiles(fs: FilesystemLike, name: () => string = randomName): CapacitorScratchFiles {
   const written = new Map<string, string>(); // file URL -> relative path
   return {
     async write(bytes, extension) {

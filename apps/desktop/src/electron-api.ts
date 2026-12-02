@@ -91,9 +91,10 @@ export interface BrowserWindowLike {
   restore(): void;
 }
 
-export interface BrowserWindowConstructorLike {
-  new (options: BrowserWindowOptionsLike): BrowserWindowLike;
-  getAllWindows(): BrowserWindowLike[];
+/** W is the window type the constructor makes; dialogs take that same type as their parent. */
+export interface BrowserWindowConstructorLike<W extends BrowserWindowLike = BrowserWindowLike> {
+  new (options: BrowserWindowOptionsLike): W;
+  getAllWindows(): W[];
 }
 
 export interface PermissionRequestDetailsLike {
@@ -137,8 +138,8 @@ export interface OpenDialogOptionsLike {
   filters: { name: string; extensions: string[] }[];
 }
 
-export interface DialogLike {
-  showOpenDialog(window: BrowserWindowLike, options: OpenDialogOptionsLike): Promise<{ canceled: boolean; filePaths: string[] }>;
+export interface DialogLike<W extends BrowserWindowLike = BrowserWindowLike> {
+  showOpenDialog(window: W, options: OpenDialogOptionsLike): Promise<{ canceled: boolean; filePaths: string[] }>;
 }
 
 export interface SafeStorageLike {
@@ -168,13 +169,13 @@ export interface AppLike {
   enableSandbox(): void;
 }
 
-export interface ElectronMainModule {
+export interface ElectronMainModule<W extends BrowserWindowLike = BrowserWindowLike> {
   app: AppLike;
-  BrowserWindow: BrowserWindowConstructorLike;
+  BrowserWindow: BrowserWindowConstructorLike<W>;
   protocol: ProtocolLike;
   session: { defaultSession: SessionLike };
   ipcMain: IpcMainLike;
-  dialog: DialogLike;
+  dialog: DialogLike<W>;
   safeStorage: SafeStorageLike;
   shell: { openExternal(url: string): Promise<void> };
   Notification: NotificationConstructorLike;
