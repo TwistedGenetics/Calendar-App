@@ -1,3 +1,64 @@
+/* Inter 4.0, shipped with the app (ISS-054; SIL OFL 1.1, apps/ui/fonts/README.md), so every device
+   renders the approved screens' font, not a fallback. Same-origin files only. The weight ranges
+   repeat how the baseline renderer matched the installed static faces (650 and 750 are Bold, 450 is
+   Medium); Inter Display only has the weights the display text uses. font-display: block, so text never paints in a fallback first and then shifts. */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 1 400;
+  font-display: block;
+  src: url('../../fonts/Inter-Regular.otf') format('opentype');
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 401 500;
+  font-display: block;
+  src: url('../../fonts/Inter-Medium.otf') format('opentype');
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 501 600;
+  font-display: block;
+  src: url('../../fonts/Inter-SemiBold.otf') format('opentype');
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 601 799;
+  font-display: block;
+  src: url('../../fonts/Inter-Bold.otf') format('opentype');
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 800 1000;
+  font-display: block;
+  src: url('../../fonts/Inter-ExtraBold.otf') format('opentype');
+}
+@font-face {
+  font-family: 'Inter Display';
+  font-style: normal;
+  font-weight: 401 500;
+  font-display: block;
+  src: url('../../fonts/InterDisplay-Medium.otf') format('opentype');
+}
+@font-face {
+  font-family: 'Inter Display';
+  font-style: normal;
+  font-weight: 601 799;
+  font-display: block;
+  src: url('../../fonts/InterDisplay-Bold.otf') format('opentype');
+}
+@font-face {
+  font-family: 'Inter Display';
+  font-style: normal;
+  font-weight: 800 1000;
+  font-display: block;
+  src: url('../../fonts/InterDisplay-ExtraBold.otf') format('opentype');
+}
+
 /* Base: reset, typography, shared primitives. Colours come from tokens.ts (app.css). */
 *,
 *::before,
@@ -56,6 +117,24 @@ select,
 textarea {
   font: inherit;
   color: inherit;
+  /* Form controls don't inherit the page's text-rendering: the same value as the page. */
+  text-rendering: optimizeLegibility;
+}
+/* On high-density screens (phones, Retina) glyphs are drawn unhinted at their exact positions. With
+   the app's own Inter files (ISS-054) this is what reproduces the approved phone screens pixel for
+   pixel; kerning and ligatures stay on. Standard-density screens keep optimizeLegibility, as approved. */
+@media (min-resolution: 1.5dppx) {
+  body,
+  button,
+  input,
+  select,
+  textarea {
+    text-rendering: geometricPrecision;
+  }
+  /* Text drawn inside pictures (the sample rota "photo") keeps the page's standard value. */
+  svg text {
+    text-rendering: optimizeLegibility;
+  }
 }
 
 button {

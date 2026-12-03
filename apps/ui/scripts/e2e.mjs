@@ -103,7 +103,7 @@ const PLAYWRIGHT_SYNC_STYLE = 'body {}';
 const PAINT_CSP = CSP.replace("style-src 'self'", `style-src 'self' 'sha256-${createHash('sha256').update(PLAYWRIGHT_SYNC_STYLE).digest('base64')}'`);
 const paintOnSecondPage = !onChromium || process.env.E2E_PAINT_PAGE === '1';
 
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.otf': 'font/otf' };
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://x');
   // ISS-032: a "household server" on this origin that answers every request with a server error.
@@ -124,6 +124,18 @@ const server = http.createServer(async (req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
+// ISS-054: `--no-system-inter` runs the browser with a fontconfig that leaves the system's Inter
+// out (DejaVu and Liberation stay), to prove the screens are drawn with the Inter files the app
+// ships: the visual comparison must still match. A check below proves Inter really is unavailable.
+const noSystemInter = process.argv.includes('--no-system-inter');
+let browserEnv = process.env;
+if (noSystemInter) {
+  const conf = path.join(root, 'test-results/fonts-without-inter.conf');
+  await mkdir(path.dirname(conf), { recursive: true });
+  // The system's own configuration (so every other font and rendering setting is as usual), minus Inter.
+  await writeFile(conf, `<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig>\n  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>\n  <selectfont><rejectfont><glob>*/inter/*</glob><pattern><patelt name="family"><string>Inter</string></patelt></pattern><pattern><patelt name="family"><string>Inter Display</string></patelt></pattern></rejectfont></selectfont>\n</fontconfig>\n`);
+  browserEnv = { ...process.env, FONTCONFIG_FILE: conf };
+}
 async function launch() {
   if (browserName === 'webkit') {
     try {
@@ -140,9 +152,9 @@ async function launch() {
     }
   }
   try {
-    return await chromium.launch();
+    return await chromium.launch({ env: browserEnv });
   } catch {
-    return await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+    return await chromium.launch({ executablePath: '/usr/bin/google-chrome', env: browserEnv });
   }
 }
 console.log(`Browser: ${browserName}${onChromium ? '' : ' (functional and accessibility checks; visual comparison is Chromium-only)'}`);
@@ -229,7 +241,14 @@ async function compareVisual(name, png) {
   });
 }
 
+/** ISS-054: the bundled faces each screen actually used ("Inter 601 799", ...), over the whole run. */
+const facesUsed = new Set();
+async function noteFaces(page) {
+  const used = await page.evaluate(() => [...document.fonts].filter((f) => f.status === 'loaded').map((f) => `${f.family.replace(/["']/g, '')} ${f.weight}`)).catch(() => []);
+  for (const f of used) facesUsed.add(f);
+}
 async function shot(page, name) {
+  await noteFaces(page);
   if (!takeShots && !runVisual) {
     if (runA11y) {
       // The same settling as before a capture (a theme or route change applies on the next frames).
@@ -1678,6 +1697,56 @@ if (runA11y) {
 
 // ---------------------------------------------------------------- Theme: System follows the OS live; choice kept per device
 {
+  // ---------------------------------------------------------------- the app's own Inter (ISS-054)
+  console.log('\nFonts: Inter is the app\'s own, from its origin');
+  {
+    const { page, context, errors } = await newPage({ width: 1440, height: 900, scheme: 'light' });
+    const fontRequests = [];
+    page.on('response', (r) => { if (/\.otf$/.test(new URL(r.url()).pathname)) fontRequests.push({ url: r.url(), status: r.status(), type: r.headers()['content-type'] }); });
+    await page.reload();
+    await page.waitForSelector('.app[aria-busy="false"]');
+    await page.evaluate(() => document.fonts.ready);
+    await check('[fonts] every Inter face is declared from the app\'s own origin; the ones this screen needs loaded from it', async () => {
+      const faces = await page.evaluate(() => [...document.fonts].map((f) => ({ family: f.family.replace(/["']/g, ''), weight: f.weight, status: f.status, display: f.display })));
+      assert(faces.length > 0 && faces.every((f) => /^Inter( Display)?$/.test(f.family) && f.display === 'block'), JSON.stringify(faces));
+      assert(faces.some((f) => f.family === 'Inter' && f.status === 'loaded') && faces.some((f) => f.family === 'Inter Display' && f.status === 'loaded'), `loaded: ${JSON.stringify(faces.filter((f) => f.status === 'loaded'))}`);
+      assert(!faces.some((f) => f.status === 'error'), `a face failed to load: ${JSON.stringify(faces.filter((f) => f.status === 'error'))}`);
+      assert(fontRequests.length > 0 && fontRequests.every((r) => r.url.startsWith(`${base}/fonts/`) && r.status === 200), JSON.stringify(fontRequests));
+      const sources = await page.evaluate(() => [...document.styleSheets].flatMap((s) => [...s.cssRules]).filter((r) => r.constructor.name === 'CSSFontFaceRule').map((r) => r.style.getPropertyValue('src')));
+      assert(sources.length === faces.length && sources.every((src) => /^url\("\.\/fonts\/Inter(Display)?-[A-Za-z]+\.otf"\) format\("opentype"\)$/.test(src)), `sources must be same-origin files, no local() or data: ${sources.join(' | ')}`);
+    });
+    if (onChromium) {
+      await check('[fonts] the text on screen is drawn with those files, not a system font (Chromium reports the font per element)', async () => {
+        const cdp = await context.newCDPSession(page);
+        await cdp.send('DOM.enable');
+        await cdp.send('CSS.enable');
+        const { root: doc } = await cdp.send('DOM.getDocument', { depth: 0 });
+        const seen = [];
+        for (const selector of ['.brand-name', '.period-title', '.nav-item', '.rail-title-btn', 'button.btn']) {
+          const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: doc.nodeId, selector });
+          assert(nodeId, `no element for ${selector}`);
+          const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId });
+          seen.push(`${selector}: ${fonts.map((f) => `${f.postScriptName}${f.isCustomFont ? '' : ' (SYSTEM)'}`).join(', ')}`);
+          assert(fonts.length > 0 && fonts.every((f) => f.isCustomFont && /^Inter(Display)?-/.test(f.postScriptName)), seen.at(-1));
+        }
+        console.log(`      ${seen.join('; ')}`);
+      });
+      await check(`[fonts] ${noSystemInter ? 'this run has NO system Inter (fontconfig without it): the visual comparison above is of the app\'s own files' : 'system Inter is installed here (run with --no-system-inter to compare without it)'}`, async () => {
+        const blank = await context.newPage();
+        await blank.goto('about:blank');
+        const w = await blank.evaluate(() => {
+          const width = (family) => { const c = document.createElement('canvas').getContext('2d'); c.font = `40px ${family}`; return c.measureText('Household calendar 12:30').width; };
+          return { inter: width('Inter, monospace'), none: width('"No Such Font 0", monospace') };
+        });
+        await blank.close();
+        if (noSystemInter) assert(w.inter === w.none, `Inter still resolves outside the app (${w.inter} px against ${w.none} px for a missing font)`);
+        else assert(w.inter !== w.none, 'expected the baseline renderer\'s system Inter here');
+      });
+    }
+    await check('[fonts] no console or page errors (font-src is the app\'s own origin)', async () => assert(errors.length === 0, errors.join(' | ')));
+    await context.close();
+  }
+
   console.log('\nTheme (System / Day / Night)');
   const { page, context, errors } = await newPage({ width: 1440, height: 900, scheme: 'light' });
   const theme = () => page.evaluate(() => document.documentElement.dataset.theme);
@@ -1706,6 +1775,15 @@ if (runA11y) {
   await context.close();
 }
 
+// ISS-054: only faces some screen uses are shipped (apps/ui/fonts): every declared face must have loaded somewhere.
+{
+  const declared = (await readFile(path.join(dist, 'app.css'), 'utf8')).match(/@font-face\{[^}]*\}/g) ?? [];
+  const all = declared.map((r) => `${/font-family:"?([^;"]+)"?/.exec(r)?.[1]} ${/font-weight:([^;}]+)/.exec(r)?.[1]}`);
+  await check('[fonts] every shipped Inter face is used by some screen of this run', async () => {
+    const unused = all.filter((f) => !facesUsed.has(f));
+    assert(all.length > 0 && unused.length === 0, `declared ${all.length}; never loaded: ${unused.join(', ') || '-'}; used: ${[...facesUsed].join(', ')}`);
+  });
+}
 await browser.close();
 server.close();
 

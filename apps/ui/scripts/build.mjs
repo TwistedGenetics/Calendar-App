@@ -4,7 +4,7 @@
 // The output is a static bundle that Electron (macOS) and Capacitor (iOS/Android)
 // can load later; it uses a classic IIFE script so it also opens from file://.
 import * as esbuild from 'esbuild';
-import { mkdir, readFile, writeFile, copyFile, rm } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile, copyFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -46,15 +46,54 @@ export const buildOptions = (overrides = {}) => ({
   define: { 'process.env.NODE_ENV': '"production"' },
   logLevel: 'info',
   plugins: [tokensPlugin],
+  // The bundled Inter faces (apps/ui/fonts) are copied to dist/fonts/ under their own names, with
+  // fonts/OFL.txt beside them: the layout the shells accept (packages/platform/tooling/ui-bundle.ts).
+  loader: { '.otf': 'file' },
+  assetNames: 'fonts/[name]',
   ...overrides,
 });
+
+export const THIRD_PARTY_NOTICES = 'THIRD-PARTY-NOTICES.txt';
+
+/**
+ * The licence notices of every npm package whose code is in the bundle (legalComments is 'none',
+ * so none travel inside app.js): taken from esbuild's list of bundled files, each package's own
+ * LICENSE file, sorted by name. The same inputs give the same bytes. A bundled package without a
+ * licence file stops the build.
+ */
+export async function thirdPartyNotices(metafile) {
+  const packages = new Map();
+  for (const input of Object.keys(metafile.inputs)) {
+    const m = /^(.*node_modules\/((?:@[^/]+\/)?[^/]+))\//.exec(input.replace(/\\/g, '/'));
+    if (m && !m[2].startsWith('@synclife/')) packages.set(m[2], path.resolve(process.cwd(), m[1]));
+  }
+  const parts = [
+    'SYNC LIFE: third-party notices',
+    '',
+    'The app bundle (app.js) contains code from the packages below; each is followed by its licence.',
+    'The Inter font files are in fonts/, under the SIL Open Font License 1.1 (fonts/OFL.txt).',
+    '',
+  ];
+  for (const name of [...packages.keys()].sort()) {
+    const dir = packages.get(name);
+    const pkg = JSON.parse(await readFile(path.join(dir, 'package.json'), 'utf8'));
+    const file = (await readdir(dir)).sort().find((f) => /^(licen[sc]e|copying)(\.(md|txt))?$/i.test(f));
+    if (!file) throw new Error(`${name}: no licence file to include in ${THIRD_PARTY_NOTICES}`);
+    const text = (await readFile(path.join(dir, file), 'utf8')).replace(/\r\n/g, '\n').trim();
+    parts.push('='.repeat(72), `${name} ${pkg.version} (${typeof pkg.license === 'string' ? pkg.license : 'see below'})`, '='.repeat(72), '', text, '');
+  }
+  return `${parts.join('\n')}\n`;
+}
 
 async function main() {
   const outdir = path.join(root, 'dist');
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
-  await esbuild.build(buildOptions());
+  const built = await esbuild.build(buildOptions({ metafile: true }));
   await copyFile(path.join(root, 'index.html'), path.join(outdir, 'index.html'));
+  // The OFL asks for the licence to travel with the font files.
+  await copyFile(path.join(root, 'fonts/OFL.txt'), path.join(outdir, 'fonts/OFL.txt'));
+  await writeFile(path.join(outdir, THIRD_PARTY_NOTICES), await thirdPartyNotices(built.metafile));
   const css = await readFile(path.join(outdir, 'app.css'), 'utf8');
   if (!css.includes('--canvas')) throw new Error('Design tokens missing from app.css');
 
