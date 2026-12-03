@@ -276,6 +276,63 @@ async function main() {
     } finally {
       await rm(otherDir, { recursive: true, force: true });
     }
+
+    // Bundled fonts: a build whose UI ships a font the way Stream A's bundle will ship Inter
+    // (fonts/ + licence + @font-face), served by the real protocol handler.
+    const fontDir = await mkdtemp(path.join(os.tmpdir(), 'synclife-desktop-font-'));
+    try {
+      const ui = await tsImport('../../../packages/platform/tooling/ui-bundle.ts', import.meta.url);
+      const uiDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../ui/dist');
+      const realFonts = (await ui.listUiBundleFiles(uiDist)).filter(ui.isFontFile);
+      const realFamilies = ui.declaredFontFamilies(await readFile(path.join(uiDist, 'app.css'), 'utf8'));
+      const fontUi = await ui.makeUiBundleWithFont(uiDist, path.join(fontDir, 'ui'));
+      await buildDesktop({ uiDist: fontUi.uiDist, outDir: path.join(fontDir, 'out'), ocr: false, quiet: true });
+      const fake = createFakeElectron(userData);
+      loadWithFakeElectron(path.join(fontDir, 'out', 'main.cjs'), fake.electron);
+      await new Promise((r) => setTimeout(r, 20));
+      const fontHandler = fake.rec.protocolHandler.h;
+      const font = await fontHandler({ url: `app://synclife/${fontUi.fontFile}`, method: 'GET' });
+      const licence = await fontHandler({ url: `app://synclife/${fontUi.licenceFile}`, method: 'GET' });
+      const notices = await fontHandler({ url: 'app://synclife/SHELL-NOTICES.txt', method: 'GET' });
+      const noticesText = await notices.text();
+      check('fonts in fonts/ ship in the app with their licence and are served by app:// with a font content type and nosniff; shell notices present', () => {
+        assert.equal(font.status, 200);
+        assert.equal(font.headers.get('content-type'), 'font/otf');
+        assert.equal(notices.status, 200);
+        assert.match(noticesText, /electron 45\.5\.0 \(MIT\)[\s\S]*LICENSES\.chromium\.html/);
+        assert.equal(font.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(licence.status, 200);
+      });
+      if (withBrowser) {
+        const c = await ocrChecks();
+        const browser = await launchChrome();
+        const foreign = await c.startForeignServer();
+        const server = await serveHandler(fontHandler, c.PROBE_SCRIPT, c.PROBE_PATH);
+        try {
+          const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', locale: 'en-GB', timezoneId: 'Europe/London', userAgent: ELECTRON_UA });
+          const page = await context.newPage();
+          const watch = c.watchContext(context, page);
+          await c.installOcrSpy(page);
+          await page.clock.setFixedTime(c.SYNTHETIC_NOW);
+          await page.goto(`${server.base}/index.html`);
+          await page.waitForSelector('#root > *', { timeout: 10_000 });
+          const families = [...realFamilies, ui.FIXTURE_FONT_FAMILY];
+          await checkAsync(`fonts load from the app origin under the desktop font-src; a font from elsewhere is refused (bundle's own: ${realFonts.length} files, families ${realFamilies.join(', ') || 'none yet'})`, async () => {
+            const r = await c.checkBundledFonts(page, families, foreign.base);
+            const requested = c.fontRequests(watch.requests, foreign.base);
+            assert.deepEqual(c.fontProblems(r, families, [...realFonts, fontUi.fontFile], server.base, requested), []);
+            assert.equal(foreign.hits(), 0);
+            return `${requested.map((u) => new URL(u).pathname).join(', ')} loaded; foreign font ${r.foreign}`;
+          });
+        } finally {
+          await browser.close();
+          server.close();
+          foreign.close();
+        }
+      }
+    } finally {
+      await rm(fontDir, { recursive: true, force: true });
+    }
     console.log(results.map((r) => `ok - ${r}`).join('\n'));
     console.log(`verify-bundle: ${results.length} checks passed`);
   } finally {

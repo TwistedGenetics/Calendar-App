@@ -16,6 +16,7 @@
 // Chrome: Playwright's Chromium if installed, else $SYNCLIFE_CHROME or /usr/bin/google-chrome.
 // --screenshots also writes the offline render to docs/platform/screenshots/ (the other
 // screens match docs/design/approved, so they are not duplicated).
+import { declaredFontFamilies, isFontFile, listUiBundleFiles, makeUiBundleWithFont, FIXTURE_FONT_FAMILY } from '../../../packages/platform/tooling/ui-bundle';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile, appendFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -44,6 +45,9 @@ import {
   startForeignServer,
   watchContext,
   workerRecords,
+  checkBundledFonts,
+  fontProblems,
+  fontRequests,
   ocrWorkerProblems,
   describeWorkers,
   type UiRead,
@@ -81,6 +85,8 @@ function assert(condition: unknown, message: string): asserts condition {
 
 // ------------------------------------------------------------------ server
 const MIME: Record<string, string> = {
+  '.woff2': 'font/woff2',
+  '.otf': 'font/otf',
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -726,6 +732,57 @@ async function main(): Promise<void> {
       }
     });
     foreign.close();
+
+    console.log('\nBundled fonts (self-hosted, SIL OFL)');
+    {
+      // The real bundle plus a font shipped the way Stream A's bundle will ship Inter
+      // (fonts/ + licence + @font-face); the bundle's own families are checked on the same page.
+      const uiDist = path.join(UI_ROOT, 'dist');
+      const realFonts = (await listUiBundleFiles(uiDist)).filter(isFontFile);
+      const realFamilies = declaredFontFamilies(await readFile(path.join(uiDist, 'app.css'), 'utf8'));
+      const fontUi = await makeUiBundleWithFont(uiDist, path.join(tmp, 'ui-font'));
+      const fontBuild = await buildPwa({ uiDist: fontUi.uiDist, outDir: path.join(tmp, 'font'), ocr: false, quiet: true });
+      const fontServer = await serve(fontBuild.outDir, { useHeadersFile: true });
+      servers.push(fontServer);
+      const foreignFonts = await startForeignServer();
+      const c = await newContext(browser, { width: 1440, height: 900, scheme: 'dark' });
+      const p = await c.newPage();
+      const w = watchContext(c, p);
+      await installOcrSpy(p);
+      const families = [...realFamilies, FIXTURE_FONT_FAMILY];
+      const files = [...realFonts, fontUi.fontFile];
+      try {
+        await go(p, `${fontServer.base}/?frame=mac#/calendar/month`);
+        await check(`fonts ship with their licence, are precached, and load from the app origin under font-src; a font from elsewhere is refused (bundle's own: ${realFonts.length} files, families ${realFamilies.join(', ') || 'none yet'})`, async () => {
+          const precached = fontBuild.precache.map((e) => e.url);
+          for (const f of [...files, fontUi.licenceFile]) {
+            assert((await readFile(path.join(fontBuild.outDir, f))).length > 0, `${f} not in the build`);
+            assert(precached.some((u) => u.endsWith(`/${f}`) || u === f || u === `./${f}`), `${f} not precached (${precached.join(' ')})`);
+          }
+          const r = await checkBundledFonts(p, families, foreignFonts.base);
+          const problems = fontProblems(r, families, files, fontServer.base, fontRequests(w.requests, foreignFonts.base));
+          assert(problems.length === 0, problems.join('; '));
+          assert(foreignFonts.hits() === 0, 'the foreign font server was contacted');
+          return `${fontRequests(w.requests, foreignFonts.base).map((u) => new URL(u).pathname).join(', ')} loaded; foreign font ${r.foreign}`;
+        });
+        await check('offline: the installed app still loads its fonts from the shell cache', async () => {
+          await p.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 15_000 });
+          await c.setOffline(true);
+          try {
+            await reloadApp(p);
+            const r = await checkBundledFonts(p, families, foreignFonts.base);
+            const missing = families.filter((f) => !r.loaded[f]);
+            assert(missing.length === 0, `not loaded offline: ${missing.join(', ')}`);
+            return `${families.join(', ')} loaded offline`;
+          } finally {
+            await c.setOffline(false);
+          }
+        });
+      } finally {
+        await c.close();
+        foreignFonts.close();
+      }
+    }
 
     console.log('\nStrict build without OCR (--no-ocr)');
     const strict = await serve(strictBuild.outDir, { useHeadersFile: true });

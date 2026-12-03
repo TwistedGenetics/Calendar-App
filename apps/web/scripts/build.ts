@@ -14,9 +14,10 @@
 //                  in a separate verified cache. CSP gains 'wasm-unsafe-eval' only here.
 //                  --no-ocr builds the strict variant: no ocr/, no meta tag, script-src 'self'.
 // Nothing is uploaded or published: hosting the output is an owner decision.
+import { listUiBundleFiles } from '../../../packages/platform/tooling/ui-bundle';
 import * as esbuild from 'esbuild';
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildOcrBundle, OCR_DIR, writeOcrBundle, type OcrBundle } from '../../../packages/platform/tooling/ocr-assets';
@@ -120,13 +121,11 @@ export async function buildPwa(options: BuildOptions = {}): Promise<BuildResult>
   const files = new Map<string, Uint8Array>(); // relative path -> bytes, everything precached
 
   // 1. UI bundle, unchanged.
-  const uiEntries = (await readdir(uiDist)).filter((f) => f !== 'index.html' && !f.startsWith('.') && !f.endsWith('.map'));
+  // Top-level files, plus self-hosted fonts and their licence in fonts/ (all precached, so
+  // the installed app shows its own typeface offline).
+  const uiEntries = await listUiBundleFiles(uiDist);
   for (const name of UI_FILES) if (!uiEntries.includes(name)) throw new Error(`UI bundle is missing ${name}`);
-  for (const name of uiEntries) {
-    const src = path.join(uiDist, name);
-    if (!(await stat(src)).isFile()) throw new Error(`Unexpected directory in the UI bundle: ${name} (extend the PWA build first)`);
-    files.set(name, new Uint8Array(await readFile(src)));
-  }
+  for (const name of uiEntries) files.set(name, new Uint8Array(await readFile(path.join(uiDist, name))));
 
   // 2. Entry page.
   const html = transformIndexHtml(await readFile(path.join(uiDist, 'index.html'), 'utf8'), {
@@ -172,7 +171,10 @@ export async function buildPwa(options: BuildOptions = {}): Promise<BuildResult>
     __SW_OCR_VERSION__: JSON.stringify(ocrVersion),
   });
 
-  for (const [rel, bytes] of files) await writeFile(path.join(outDir, rel), bytes);
+  for (const [rel, bytes] of files) {
+    await mkdir(path.dirname(path.join(outDir, rel)), { recursive: true });
+    await writeFile(path.join(outDir, rel), bytes);
+  }
   if (ocrBundle) await writeOcrBundle(outDir, ocrBundle);
   await writeFile(path.join(outDir, 'sw.js'), sw);
   await writeFile(path.join(outDir, '_headers'), headersFile(cspHeader, withOcr));

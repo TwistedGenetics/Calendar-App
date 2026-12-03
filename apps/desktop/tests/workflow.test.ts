@@ -51,9 +51,9 @@ test('one platform workflow: the candidate workflow replaces the three manual on
   assert.deepEqual(files, [FILE]);
 });
 
-test('triggers: push to candidate/** and manual runs only; read-only permissions everywhere', async () => {
+test('triggers: push to candidate/** or beta/**, and manual runs, only; read-only permissions everywhere', async () => {
   const w = await code();
-  assert.match(w, /^on:\n {2}push:\n {4}branches: \['candidate\/\*\*'\]\n {2}workflow_dispatch:\n/m);
+  assert.match(w, /^on:\n {2}push:\n {4}branches: \['candidate\/\*\*', 'beta\/\*\*'\]\n {2}workflow_dispatch:\n/m);
   for (const trigger of ['pull_request', 'schedule:', 'workflow_run', 'release:', 'repository_dispatch', 'workflow_call', 'tags:']) {
     assert.ok(!w.includes(trigger), trigger);
   }
@@ -78,30 +78,48 @@ test('every action is pinned to a full commit SHA; checkout never keeps the toke
   assert.equal(count(w, /persist-credentials: false/g), count(w, /actions\/checkout@/g));
 });
 
-test('installers are uploaded only on a manual run by the repository owner who asked, kept 3 days', async () => {
+test('three modes exactly: candidate/** verifies only; the owner\'s manual run uploads for 3 days; beta/** uploads for 14 days', async () => {
   const w = await code();
+  // Mode 2: manual run by the repository owner who ticked upload_installers.
   const gate = /^ {2}UPLOAD_INSTALLERS: \$\{\{ (.+) \}\}$/m.exec(w)?.[1] ?? '';
-  for (const part of ["github.event_name == 'workflow_dispatch'", 'inputs.upload_installers', 'github.actor == github.repository_owner', 'github.triggering_actor == github.repository_owner']) {
-    assert.ok(gate.split(' && ').includes(part), part);
-  }
-  assert.doesNotMatch(gate, /\|\|/);
+  assert.deepEqual(gate.split(' && '), ["github.event_name == 'workflow_dispatch'", 'inputs.upload_installers', 'github.actor == github.repository_owner', 'github.triggering_actor == github.repository_owner']);
+  // Mode 3: a push (never a manual run) to a beta/** branch.
+  const beta = /^ {2}BETA: \$\{\{ (.+) \}\}$/m.exec(w)?.[1] ?? '';
+  assert.equal(beta, "github.event_name == 'push' && startsWith(github.ref, 'refs/heads/beta/')");
+  // Mode 1 (candidate/**) is every other push: neither flag can be true for it.
+  assert.equal(count(w, /UPLOAD_INSTALLERS:|BETA:/g), 2, 'no job redefines the flags');
+  assert.doesNotMatch(w, /candidate\/[^*']/, 'no special case for a candidate branch');
+
   const uploads = steps(w).filter((s) => s.includes('actions/upload-artifact@'));
-  assert.ok(uploads.length >= 10);
   const installers = uploads.filter((s) => /name: installer-/.test(s));
   assert.deepEqual(installers.map((s) => /name: (installer-[a-z]+)/.exec(s)?.[1]).sort(), ['installer-android', 'installer-ios', 'installer-macos', 'installer-pwa']);
   for (const s of installers) {
-    assert.match(s, /if: \$\{\{ env\.UPLOAD_INSTALLERS == 'true' \}\}/);
-    assert.match(s, /retention-days: 3$/m);
+    // No status function: the implicit success() means every check of that platform passed first.
+    assert.match(s, /if: \$\{\{ env\.UPLOAD_INSTALLERS == 'true' \|\| env\.BETA == 'true' \}\}$/m);
+    assert.match(s, /retention-days: \$\{\{ env\.BETA == 'true' && 14 \|\| 3 \}\}$/m);
     assert.match(s, /if-no-files-found: error/);
   }
-  for (const s of uploads.filter((u) => !installers.includes(u))) {
-    assert.doesNotMatch(s, /\.(dmg|ipa|apk|zip)\b|SyncLife-|SYNC-LIFE-|apps\/web\/dist|release\//, 'manifest, parts and logs only');
+  const combined = uploads.filter((s) => s.includes('steps.beta.outputs.name'));
+  assert.equal(combined.length, 1);
+  assert.match(combined[0] ?? '', /if: \$\{\{ env\.BETA == 'true' \}\}$/m);
+  assert.match(combined[0] ?? '', /path: beta-package\/\n/);
+  assert.match(combined[0] ?? '', /retention-days: 14$/m);
+  for (const s of uploads.filter((u) => !installers.includes(u) && !combined.includes(u))) {
+    assert.doesNotMatch(s, /\.(dmg|ipa|apk|zip)\b|SyncLife-|SYNC-LIFE-|apps\/web\/dist|release\/|beta-/, 'manifest, parts and logs only');
     assert.match(s, /retention-days: (14|30)$/m);
   }
+  // Every step that touches downloaded installers is beta-only.
+  for (const s of steps(job(w, 'manifest')).filter((st) => /installer-\*|beta-package|beta-installers/.test(st))) {
+    assert.match(s, /if: \$\{\{ env\.BETA == 'true' \}\}$/m);
+  }
+  assert.match(job(w, 'manifest'), /candidate-manifest\.mjs package --manifest candidate-manifest\.json --installers beta-installers --out beta-package/);
+  // Beta is demo-only and is told to the settings check, which refuses a server origin.
+  assert.match(job(w, 'checks'), /settings --upload "\$UPLOAD_INSTALLERS" --beta "\$BETA" --diagnostics "\$DIAGNOSTICS"/);
 });
 
 test('nothing is published, notarised, sent to a store or hosted', async () => {
   const w = await code();
+  assert.doesNotMatch(w, /softprops|create-release|upload-release|git tag|git push|actions\/deploy|upload-pages/i);
   assert.doesNotMatch(w, /gh release|npm publish|altool|notarytool|fastlane|upload-to-app-store|-exportArchive|gradlew publish|bundleRelease|deploy-pages|wrangler|firebase|--publish always|--publish onTag/i);
   assert.match(w, /--publish never/);
 });
@@ -111,7 +129,7 @@ test('every build job runs after the checks; the manifest job merges all four pa
   for (const name of ['pwa', 'macos-dmg', 'ios-ipa', 'android-apk']) {
     const j = job(w, name);
     assert.match(j, /\n {4}needs: checks\n/, name);
-    assert.match(j, /candidate-manifest\.mjs part --platform (pwa|macos|ios|android) --file /, name);
+    assert.match(j, /candidate-manifest\.mjs part --platform (pwa|macos|ios|android) --ocr '[^']*on by default[^']*' --file /, `${name} states its on-device OCR`);
     assert.match(j, /\. packages\/platform\/tooling\/candidate-check\.sh/, name);
   }
   const m = job(w, 'manifest');
@@ -135,6 +153,7 @@ test('macOS: ad-hoc signature only, verified; no certificate, account or secret'
   assert.match(j, /lipo -archs/);
   assert.match(j, /hdiutil verify/);
   assert.match(j, /electron-fuses read/);
+  assert.match(j, /Contents\/Resources\/LICENSE\.electron\.txt' && test -s '\$app\/Contents\/Resources\/LICENSES\.chromium\.html'/, 'Electron and Chromium licence texts are in the app');
 });
 
 test('iOS: unsigned build only, no Apple account, team, profile or secret; web folder built before cap sync', async () => {
@@ -186,7 +205,7 @@ test('household server: checked before anything is built, then the same normalis
   const c = job(w, 'checks');
   const settings = c.indexOf('candidate-manifest.mjs settings');
   assert.ok(settings > 0 && settings < c.indexOf('npm ci'), 'settings are checked before npm ci');
-  assert.match(c, /--upload "\$UPLOAD_INSTALLERS" --diagnostics "\$DIAGNOSTICS"/);
+  assert.match(c, /--upload "\$UPLOAD_INSTALLERS" --beta "\$BETA" --diagnostics "\$DIAGNOSTICS"/);
   assert.match(c, /--output "\$GITHUB_OUTPUT"/);
   assert.match(c, /server_origin: \$\{\{ steps\.settings\.outputs\.server_origin \}\}/);
   for (const name of ['pwa', 'macos-dmg', 'ios-ipa', 'android-apk', 'manifest']) {
@@ -205,5 +224,14 @@ test('the Electron and Capacitor plugin type checks are required: no step may fa
   assert.equal(count(w, /continue-on-error/g), 0);
   const typecheck = steps(job(w, 'checks')).find((st) => st.includes('npm run typecheck')) ?? '';
   assert.match(typecheck, /npm run typecheck && node_modules\/\.bin\/tsc --noEmit -p apps\/desktop\/tsconfig\.electron-check\.json && node_modules\/\.bin\/tsc --noEmit -p apps\/mobile\/tsconfig\.plugins-check\.json/);
-  assert.doesNotMatch(w, /\|\| true|--advisory/);
+  assert.doesNotMatch(w, /--advisory/);
+});
+
+test('security validation: npm audit of production dependencies gates the run on high or critical findings', async () => {
+  const c = job(await code(), 'checks');
+  const audit = steps(c).find((st) => st.includes('npm audit')) ?? '';
+  assert.match(audit, /npm audit --omit=dev --audit-level=high 2>&1 \| tee logs\/npm-audit-production\.txt$/m, 'the gating command is the last one and is not softened');
+  assert.equal(count(audit, /\|\| true/g), 2, 'only the two JSON reports may not fail the step');
+  assert.ok(c.indexOf('npm audit') > c.indexOf('npm ci'));
+  assert.equal(count(await code(), /\|\| true/g), 2);
 });

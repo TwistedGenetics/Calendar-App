@@ -397,3 +397,64 @@ export function isLocalRequest(url: string, appOrigin: string): boolean {
     return false;
   }
 }
+
+// ------------------------------------------------------------------ bundled fonts
+
+export interface FontCheck {
+  /** Families asked for, and whether the browser loaded a face for each. */
+  loaded: Record<string, boolean>;
+  /** Outcome of loading a font from another origin: "refused (font-src)" expected. */
+  foreign: string;
+}
+
+/**
+ * Asks the page to load each family the bundle declares, lists the font files it fetched,
+ * and tries a font from another origin (must be refused by font-src before any request).
+ */
+export async function checkBundledFonts(page: Page, families: readonly string[], foreignBase: string): Promise<FontCheck> {
+  return page.evaluate(
+    async ([names, foreign]) => {
+      const loaded: Record<string, boolean> = {};
+      for (const name of names) {
+        try {
+          const faces = await document.fonts.load(`16px "${name}"`);
+          loaded[name] = faces.some((f) => f.status === 'loaded');
+        } catch {
+          loaded[name] = false;
+        }
+      }
+      const before = (window as unknown as { __csp: string[] }).__csp.length;
+      let outcome = 'LOADED';
+      try {
+        const face = new FontFace('SyncLifeForeignFont', `url(${foreign}/font.otf)`);
+        await face.load();
+      } catch {
+        outcome = 'refused';
+      }
+      await new Promise((r) => setTimeout(r, 50));
+      const violation = (window as unknown as { __csp: string[] }).__csp.slice(before).some((v) => v.startsWith('font-src'));
+      return { loaded, foreign: outcome === 'refused' && violation ? 'refused (font-src)' : outcome };
+    },
+    [families, foreignBase] as const,
+  );
+}
+
+/** Font file URLs among the requests a context made (watchContext(...).requests), without the deliberate probe. */
+/** `probeBase`: the other-origin server of checkBundledFonts, whose refused attempt is also logged. */
+export const fontRequests = (requests: readonly string[], probeBase: string) => requests.filter((u) => /\.(woff2?|ttf|otf)(\?|$)/i.test(u) && !u.startsWith(`${probeBase}/`));
+
+/**
+ * Problems with a FontCheck for a bundle that ships `fontFiles` and declares `families`
+ * (empty = ok). `requested` is every font URL the browser asked for (fontRequests).
+ */
+export function fontProblems(result: FontCheck, families: readonly string[], fontFiles: readonly string[], appOrigin: string, requested: readonly string[]): string[] {
+  const problems: string[] = [];
+  if (fontFiles.length > 0 && families.length === 0) problems.push('font files ship but app.css declares no @font-face for them');
+  for (const f of families) if (!result.loaded[f]) problems.push(`"${f}" did not load from the app`);
+  for (const url of requested) {
+    if (new URL(url).origin !== appOrigin) problems.push(`font fetched from ${url}`);
+  }
+  if (families.length > 0 && requested.length === 0) problems.push('no font file was requested');
+  if (result.foreign !== 'refused (font-src)') problems.push(`a font from another origin was not refused by font-src (${result.foreign})`);
+  return problems;
+}

@@ -6,7 +6,13 @@
 #     packaging checks, minutes) and logs. Installers never leave the runner.
 #   - a manual run (Actions > this workflow > Run workflow) by the repository owner with
 #     upload_installers ticked also uploads the installers as artifacts kept 3 days.
-#     Anyone else's manual run, and every push, builds and verifies without uploading them.
+#     Anyone else's manual run builds and verifies without uploading them.
+#   - a push to a branch named beta/** (owner authorisation of 3 Dec 2026: Beta 1 packages
+#     for personal testing) runs the same checks and builds and uploads the four installers
+#     as run artifacts kept 14 days, plus one combined SyncLife-Beta-<name> artifact with
+#     SHA256SUMS.txt and the manifest. Each installer is uploaded only if every check of
+#     its platform passed. Beta builds are demo-only: the run stops at once if a server
+#     origin is set. No release, tag, page or store is involved in any mode.
 # Nothing is published, released, hosted or sent to a store, and no Apple or Google
 # account is used. Signing: the DMG's app is ad-hoc signed (no certificate); the IPA is
 # unsigned (signed on the phone with a free Apple ID, docs/platform/IOS-SIDELOADING.md);
@@ -25,7 +31,7 @@ name: Platform candidates
 
 on:
   push:
-    branches: ['candidate/**']
+    branches: ['candidate/**', 'beta/**']
   workflow_dispatch:
     inputs:
       upload_installers:
@@ -59,6 +65,8 @@ env:
   # Installers leave the runner only on a manual run started (and, for re-runs, re-started)
   # by the repository owner who ticked upload_installers.
   UPLOAD_INSTALLERS: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_installers && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner }}
+  # A push to beta/**: installers are uploaded (14 days), demo data only.
+  BETA: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/beta/') }}
   DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostics }}
   IOS_CONFIGURATION: ${{ inputs.ios_configuration || 'Release' }}
   ANDROID_VARIANT: ${{ inputs.android_variant || 'release' }}
@@ -95,10 +103,20 @@ jobs:
       - id: settings
         name: Candidate settings (household server; installers for everyday use need it)
         run: |
-          node packages/platform/tooling/candidate-manifest.mjs settings --upload "$UPLOAD_INSTALLERS" --diagnostics "$DIAGNOSTICS" \
+          node packages/platform/tooling/candidate-manifest.mjs settings --upload "$UPLOAD_INSTALLERS" --beta "$BETA" --diagnostics "$DIAGNOSTICS" \
             --server "$SERVER_ORIGIN_SETTING" --output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
       - id: install
         run: npm ci --no-audit --no-fund
+      # Owner's condition for Beta 1: security validation of what ships. The registry is
+      # reachable only here. Full report in the logs; high or critical findings in
+      # production dependencies fail the run. Dev tooling is reported, not gating.
+      - name: npm audit (production dependencies; fails on high or critical)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          mkdir -p logs
+          npm audit --json > logs/npm-audit-all.json || true
+          npm audit --omit=dev --json > logs/npm-audit-production.json || true
+          npm audit --omit=dev --audit-level=high 2>&1 | tee logs/npm-audit-production.txt
       - uses: ./.github/actions/baseline-renderer
         with:
           chrome-version: ${{ env.BASELINE_CHROME }}
@@ -180,7 +198,7 @@ jobs:
           check "CSP keeps 'wasm-unsafe-eval' only (no 'unsafe-eval', no 'unsafe-inline')" bash -c "grep -q \"script-src 'self' 'wasm-unsafe-eval'\" '$dist/index.html' && grep -q \"script-src 'self' 'wasm-unsafe-eval'\" '$dist/_headers' && ! grep -Eq \"'unsafe-eval'|'unsafe-inline'\" '$dist/index.html' '$dist/_headers' && echo ok"
           check 'OCR core matches the pinned SHA-256' bash -c "echo '$OCR_CORE_SHA256  $dist/ocr/tesseract-core-simd-lstm.wasm' | sha256sum -c --quiet && echo ok"
           check "household server: ${SERVER_ORIGIN:-none (demo only)}" bash -c "for f in index.html _headers; do test \"\$(grep -o \"connect-src [^;\\\"]*\" '$dist/'\$f | head -n 1)\" = \"connect-src 'self'${SERVER_ORIGIN:+ $SERVER_ORIGIN}\" || { echo \"\$f: unexpected connect-src\"; exit 1; }; done; echo ok"
-          node packages/platform/tooling/candidate-manifest.mjs part --platform pwa --file SyncLife-pwa.zip --checks checks.txt --started "$STARTED" --runner ubuntu-24.04 --out parts/pwa.json
+          node packages/platform/tooling/candidate-manifest.mjs part --platform pwa --ocr 'WebAssembly Tesseract on the device, on by default' --file SyncLife-pwa.zip --checks checks.txt --started "$STARTED" --runner ubuntu-24.04 --out parts/pwa.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
@@ -192,12 +210,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ env.UPLOAD_INSTALLERS == 'true' }}
+        if: ${{ env.UPLOAD_INSTALLERS == 'true' || env.BETA == 'true' }}
         with:
           name: installer-pwa
           path: SyncLife-pwa.zip
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ env.BETA == 'true' && 14 || 3 }}
 
   macos-dmg:
     name: macOS arm64 DMG (ad-hoc signed app, not notarised)
@@ -240,8 +258,10 @@ jobs:
           check 'app.asar present (no loose sources)' bash -c "test -f '$app/Contents/Resources/app.asar' && echo ok"
           check "household server: ${SERVER_ORIGIN:-none (demo only)}" bash -c "grep -aqF 'var define_SYNCLIFE_DESKTOP_CONNECT_default = [${SERVER_ORIGIN:+\"$SERVER_ORIGIN\"}];' '$app/Contents/Resources/app.asar' && echo ok"
           check 'Electron fuses: run-as-node off, asar integrity and asar-only on' bash -c "fuses=\$(FORCE_COLOR=0 npx --no-install electron-fuses read --app '$app') && grep -q 'RunAsNode is Disabled' <<< \"\$fuses\" && grep -q 'EnableEmbeddedAsarIntegrityValidation is Enabled' <<< \"\$fuses\" && grep -q 'OnlyLoadAppFromAsar is Enabled' <<< \"\$fuses\" && echo ok"
+          check 'on-device OCR in the app: meta tag, and the pinned OCR core inside app.asar' bash -c "grep -aq 'name=\"synclife-ocr\"' '$app/Contents/Resources/app.asar' && cd \"\$(mktemp -d)\" && npx --no-install asar extract-file '$PWD/$app/Contents/Resources/app.asar' dist/ui/ocr/tesseract-core-simd-lstm.wasm && shasum -a 256 tesseract-core-simd-lstm.wasm | grep -q '^$OCR_CORE_SHA256' && echo ok"
+          check 'licence texts inside the app: Electron, Chromium, shell notices' bash -c "test -s '$app/Contents/Resources/LICENSE.electron.txt' && test -s '$app/Contents/Resources/LICENSES.chromium.html' && grep -aq 'third-party software in the Mac app' '$app/Contents/Resources/app.asar' && echo ok"
           check 'DMG checksum verifies' hdiutil verify "$dmg"
-          node packages/platform/tooling/candidate-manifest.mjs part --platform macos --file "$dmg" --checks checks.txt --started "$STARTED" --runner macos-15 --out parts/macos.json
+          node packages/platform/tooling/candidate-manifest.mjs part --platform macos --ocr 'WebAssembly Tesseract on the device, on by default' --file "$dmg" --checks checks.txt --started "$STARTED" --runner macos-15 --out parts/macos.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
@@ -253,12 +273,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ env.UPLOAD_INSTALLERS == 'true' }}
+        if: ${{ env.UPLOAD_INSTALLERS == 'true' || env.BETA == 'true' }}
         with:
           name: installer-macos
           path: SYNC-LIFE-*-arm64-adhoc.dmg
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ env.BETA == 'true' && 14 || 3 }}
 
   ios-ipa:
     name: iOS unsigned IPA (Capacitor 8, Xcode 26+)
@@ -335,7 +355,7 @@ jobs:
           check "household server: ${SERVER_ORIGIN:-none (demo only)}" bash -c "test \"\$(grep -o \"connect-src [^;\\\"]*\" '$web/index.html' | head -n 1)\" = \"connect-src 'self' capacitor://localhost https://localhost${SERVER_ORIGIN:+ $SERVER_ORIGIN}\" && echo ok"
           check 'OCR fallback core matches the pinned SHA-256' bash -c "echo '$OCR_CORE_SHA256  $web/ocr/tesseract-core-simd-lstm.wasm' | shasum -a 256 -c --quiet && echo ok"
           check "diagnostics build: $DIAGNOSTICS" bash -c "if [ '$DIAGNOSTICS' = true ]; then grep -q synclife-diagnostics '$web/index.html'; else ! grep -q synclife-diagnostics '$web/index.html'; fi && echo ok"
-          node packages/platform/tooling/candidate-manifest.mjs part --platform ios --file "$ipa" --checks checks.txt --started "$STARTED" --runner macos-15 --out parts/ios.json
+          node packages/platform/tooling/candidate-manifest.mjs part --platform ios --ocr 'WebAssembly Tesseract on the device, on by default (Apple Vision not wired yet)' --file "$ipa" --checks checks.txt --started "$STARTED" --runner macos-15 --out parts/ios.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
@@ -347,12 +367,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ env.UPLOAD_INSTALLERS == 'true' }}
+        if: ${{ env.UPLOAD_INSTALLERS == 'true' || env.BETA == 'true' }}
         with:
           name: installer-ios
           path: SyncLife-unsigned-*.ipa
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ env.BETA == 'true' && 14 || 3 }}
 
   android-apk:
     name: Android APK (owner-signed release, or debug)
@@ -455,7 +475,7 @@ jobs:
           check "household server: ${SERVER_ORIGIN:-none (demo only)}" bash -c "test \"\$(unzip -p '$apk' assets/public/index.html | grep -o \"connect-src [^;\\\"]*\" | head -n 1)\" = \"connect-src 'self' capacitor://localhost https://localhost${SERVER_ORIGIN:+ $SERVER_ORIGIN}\" && echo ok"
           check 'OCR fallback core matches the pinned SHA-256' bash -c "unzip -p '$apk' assets/public/ocr/tesseract-core-simd-lstm.wasm | sha256sum | grep -q '^$OCR_CORE_SHA256' && echo ok"
           check "diagnostics build: $DIAGNOSTICS" bash -c "if [ '$DIAGNOSTICS' = true ]; then unzip -p '$apk' assets/public/index.html | grep -q synclife-diagnostics; else ! unzip -p '$apk' assets/public/index.html | grep -q synclife-diagnostics; fi && echo ok"
-          node packages/platform/tooling/candidate-manifest.mjs part --platform android --file "$apk" --checks checks.txt --started "$STARTED" --runner ubuntu-24.04 --out parts/android.json
+          node packages/platform/tooling/candidate-manifest.mjs part --platform android --ocr 'ML Kit on the device (bundled model), WebAssembly Tesseract as fallback; on by default' --file "$apk" --checks checks.txt --started "$STARTED" --runner ubuntu-24.04 --out parts/android.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
@@ -467,12 +487,12 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ env.UPLOAD_INSTALLERS == 'true' }}
+        if: ${{ env.UPLOAD_INSTALLERS == 'true' || env.BETA == 'true' }}
         with:
           name: installer-android
           path: SyncLife-*.apk
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ env.BETA == 'true' && 14 || 3 }}
 
   manifest:
     name: Candidate manifest (sizes, SHA-256, checks, minutes)
@@ -489,7 +509,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-          sparse-checkout: packages/platform/tooling
+          sparse-checkout: |
+            packages/platform/tooling
+            docs
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -505,7 +527,7 @@ jobs:
           find downloaded -path '*/parts/*.json' -exec cp {} parts/ \;
           status=0
           node packages/platform/tooling/candidate-manifest.mjs merge --dir parts --out candidate-manifest.json --md candidate-manifest.md \
-            --commit "$GITHUB_SHA" --ref "$GITHUB_REF_NAME" --uploaded "$UPLOAD_INSTALLERS" --jobs "$JOB_RESULTS" \
+            --commit "$GITHUB_SHA" --ref "$GITHUB_REF_NAME" --uploaded "$UPLOAD_INSTALLERS" --beta "$BETA" --jobs "$JOB_RESULTS" \
             --server "$SERVER_ORIGIN" || status=$?
           cat candidate-manifest.md >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
@@ -518,3 +540,27 @@ jobs:
             candidate-manifest.md
           if-no-files-found: error
           retention-days: 30
+
+      # Beta only: one download with the four installers, their checksums and the manifest.
+      # Runs only when every job and every check succeeded (the merge step above passed).
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ env.BETA == 'true' }}
+        with:
+          pattern: installer-*
+          path: beta-installers
+      - id: beta
+        name: Assemble the beta package
+        if: ${{ env.BETA == 'true' }}
+        run: |
+          name=$(printf '%s' "${GITHUB_REF_NAME#beta/}" | tr -c 'A-Za-z0-9.-' '-' | cut -c1-40)
+          echo "name=SyncLife-Beta-$name" >> "$GITHUB_OUTPUT"
+          node packages/platform/tooling/candidate-manifest.mjs package --manifest candidate-manifest.json --installers beta-installers --out beta-package
+          cp candidate-manifest.json candidate-manifest.md docs/INSTALL.md beta-package/
+          (cd beta-package && sha256sum -c --quiet SHA256SUMS.txt && ls -l)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ env.BETA == 'true' }}
+        with:
+          name: ${{ steps.beta.outputs.name }}
+          path: beta-package/
+          if-no-files-found: error
+          retention-days: 14

@@ -13,6 +13,7 @@
 //     page CSP does not govern either) or, as on WebViews without DOCUMENT_START_SCRIPT, as an
 //     inline <script> placed right after <head> (exactly what JSInjector does).
 // What only a device can confirm: listed in docs/platform/DEVICE-TEST-PLAN.md.
+import { declaredFontFamilies, isFontFile, listUiBundleFiles, makeUiBundleWithFont, FIXTURE_FONT_FAMILY } from '../../../packages/platform/tooling/ui-bundle';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -39,6 +40,9 @@ import {
   syntheticWordsNormalised,
   watchContext,
   workerRecords,
+  checkBundledFonts,
+  fontProblems,
+  fontRequests,
   ocrWorkerProblems,
   describeWorkers,
   type Watch,
@@ -46,6 +50,7 @@ import {
 import { buildMobileWeb, type MobileWebBuild } from './build-web';
 
 const MOBILE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const UI_DIST = path.join(MOBILE_ROOT, '../ui/dist');
 const REPO = path.resolve(MOBILE_ROOT, '../..');
 const APPROVED = path.join(REPO, 'docs/design/approved');
 /** Android document origin. */
@@ -74,6 +79,8 @@ function assert(condition: unknown, message: string): asserts condition {
 }
 
 const MIME: Record<string, string> = {
+  '.woff2': 'font/woff2',
+  '.otf': 'font/otf',
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -394,6 +401,45 @@ async function main(): Promise<void> {
       });
     } finally {
       await shell.context.close();
+    }
+
+    console.log('\nBundled fonts (self-hosted, SIL OFL)');
+    {
+      const real = await listUiBundleFiles(UI_DIST);
+      const realFamilies = declaredFontFamilies(await readFile(path.join(UI_DIST, 'app.css'), 'utf8'));
+      const foreignFonts = await startForeignServer();
+      // The app's own bundle: whatever fonts it ships must load from the app.
+      shell = await openShell(browser, ocrBuild.outDir, { plugins: { ...SECURE_STORAGE } });
+      try {
+        const { page, watch } = shell;
+        await check(`the UI bundle's own fonts load from the app (${real.filter(isFontFile).length} font files, families: ${realFamilies.join(', ') || 'none yet'})`, async () => {
+          for (const f of real.filter((x) => x.startsWith('fonts/') || isFontFile(x))) assert((await readFile(path.join(ocrBuild.outDir, f))).length > 0, `${f} not in the web folder`);
+          const r = await checkBundledFonts(page, realFamilies, foreignFonts.base);
+          const problems = fontProblems(r, realFamilies, real.filter(isFontFile), APP, fontRequests(watch.requests, foreignFonts.base));
+          assert(problems.length === 0, problems.join('; '));
+          return `foreign font ${r.foreign}`;
+        });
+      } finally {
+        await shell.context.close();
+      }
+      // The same build with a font shipped as Stream A's bundle will ship it (fonts/ + licence + @font-face).
+      const fontUi = await makeUiBundleWithFont(UI_DIST, path.join(tmp, 'ui-font'));
+      const fontBuild = await buildMobileWeb({ uiDist: fontUi.uiDist, outDir: path.join(tmp, 'font'), ocr: false, quiet: true });
+      shell = await openShell(browser, fontBuild.outDir, { plugins: { ...SECURE_STORAGE } });
+      try {
+        const { page, watch } = shell;
+        await check('a font in fonts/ ships with its licence and loads from the app origin under font-src; a font from elsewhere is refused', async () => {
+          for (const f of [fontUi.fontFile, fontUi.licenceFile]) assert((await readFile(path.join(fontBuild.outDir, f))).length > 0, `${f} not in the web folder`);
+          const r = await checkBundledFonts(page, [FIXTURE_FONT_FAMILY], foreignFonts.base);
+          const problems = fontProblems(r, [FIXTURE_FONT_FAMILY], [fontUi.fontFile], APP, fontRequests(watch.requests, foreignFonts.base));
+          assert(problems.length === 0, problems.join('; '));
+          assert(foreignFonts.hits() === 0, 'the foreign font server was contacted');
+          return `${fontRequests(watch.requests, foreignFonts.base).map((u) => new URL(u).pathname).join(', ')} loaded; foreign font ${r.foreign}`;
+        });
+      } finally {
+        await shell.context.close();
+        foreignFonts.close();
+      }
     }
 
     console.log('\nStrict build (--no-ocr), no native recogniser');
