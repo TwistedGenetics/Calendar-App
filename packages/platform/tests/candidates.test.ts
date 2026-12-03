@@ -25,7 +25,8 @@ const tool = manifestTool as {
   };
   summaryMarkdown(manifest: ReturnType<typeof tool.mergeParts>): string;
   normaliseServerOrigin(value: string | undefined): string | null;
-  checkCandidateSettings(input: { upload?: boolean; diagnostics?: boolean; server?: string }): { ok: boolean; errors: string[]; notes: string[]; serverOrigin: string | null };
+  assemblePackage(manifest: unknown, installersDir: string, outDir: string): Promise<string[]>;
+  checkCandidateSettings(input: { upload?: boolean; beta?: boolean; diagnostics?: boolean; server?: string }): { ok: boolean; errors: string[]; notes: string[]; serverOrigin: string | null };
 };
 
 async function tempDir(): Promise<string> {
@@ -213,6 +214,61 @@ test('CLI settings: writes the normalised origin for the build jobs; the manifes
     assert.match(md, /Advisory \(does not fail the candidate\): Type checks: failure/);
     assert.match(tool.summaryMarkdown(tool.mergeParts([], {})), /Household server: \*\*none\*\*/);
     assert.equal(tool.mergeParts([part('pwa', 'x', 1), part('macos', 'macos-15', 1), part('ios', 'macos-15', 1), part('android', 'x', 1)], { advisory: ['x'] }).ok, true, 'advisory notes never fail the merge');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('beta mode: demo-only (a server origin stops the run), never combined with the owner run; the manifest says which mode', () => {
+  const beta = tool.checkCandidateSettings({ beta: true, server: '' });
+  assert.equal(beta.ok, true);
+  assert.ok(beta.notes.some((n) => /beta packages for personal testing .*demo data only/.test(n)));
+  const withServer = tool.checkCandidateSettings({ beta: true, server: 'https://sync.example.org' });
+  assert.equal(withServer.ok, false);
+  assert.match(withServer.errors.join(' '), /Beta packages are demo-only/);
+  assert.equal(tool.checkCandidateSettings({ beta: true, upload: true }).ok, false);
+  const m = tool.mergeParts([], { beta: true } as never) as unknown as { mode: string; installersUploaded: boolean };
+  assert.deepEqual([m.mode, m.installersUploaded], ['beta', true]);
+  assert.match(tool.summaryMarkdown(m as never), /kept 14 days \(beta branch, demo data only\)/);
+  assert.equal((tool.mergeParts([], {}) as unknown as { mode: string }).mode, 'verify');
+  assert.equal((tool.mergeParts([], { uploaded: true }) as unknown as { mode: string }).mode, 'owner');
+});
+
+test('beta package: only from a fully verified manifest, and only files identical to the ones the jobs verified', async () => {
+  const dir = await tempDir();
+  try {
+    const names: Record<string, string> = { pwa: 'SyncLife-pwa.zip', macos: 'SYNC-LIFE-0.1.0-arm64-adhoc.dmg', ios: 'SyncLife-unsigned-Release.ipa', android: 'SyncLife-debug-7.apk' };
+    const parts: Part[] = [];
+    for (const platform of tool.PLATFORMS) {
+      const folder = path.join(dir, 'in', `installer-${platform}`);
+      await mkdir(folder, { recursive: true });
+      const file = path.join(folder, names[platform]!);
+      await writeFile(file, `synthetic ${platform}`);
+      parts.push(await tool.makePart({ platform, file, checksText: 'ok|a check|ok\n', started: 0, finished: 60, runner: 'x' }));
+    }
+    const manifest = tool.mergeParts(parts, {});
+    const lines = await tool.assemblePackage(manifest, path.join(dir, 'in'), path.join(dir, 'out'));
+    assert.equal(lines.length, 4);
+    await run('sha256sum', ['-c', '--quiet', 'SHA256SUMS.txt'], { cwd: path.join(dir, 'out') });
+    assert.equal(await readFile(path.join(dir, 'out', names.ios!), 'utf8'), 'synthetic ios');
+
+    await assert.rejects(tool.assemblePackage({ ...manifest, ok: false }, path.join(dir, 'in'), path.join(dir, 'out2')), /not a fully verified candidate/);
+    await assert.rejects(tool.assemblePackage(tool.mergeParts(parts.slice(1), {}), path.join(dir, 'in'), path.join(dir, 'out3')), /not a fully verified candidate/);
+    await writeFile(path.join(dir, 'in', 'installer-android', names.android!), 'swapped after the checks');
+    await assert.rejects(tool.assemblePackage(manifest, path.join(dir, 'in'), path.join(dir, 'out4')), /differs from the one its job verified/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('each part states how the package reads rota photos, and the summary repeats it', async () => {
+  const dir = await tempDir();
+  try {
+    const file = path.join(dir, 'SyncLife-pwa.zip');
+    await writeFile(file, 'zip');
+    const p = (await tool.makePart({ platform: 'pwa', file, checksText: 'ok|x|y\n', started: 0, finished: 1, runner: 'x', ocr: 'WebAssembly Tesseract on the device, on by default' } as never)) as Part & { ocr: string };
+    assert.equal(p.ocr, 'WebAssembly Tesseract on the device, on by default');
+    assert.match(tool.summaryMarkdown(tool.mergeParts([p], {})), /Rota photos: WebAssembly Tesseract on the device, on by default\./);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -17,7 +17,7 @@
 //     Exits 1 with a message for the owner when they cannot give a usable candidate.
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -43,7 +43,7 @@ async function sha256File(file) {
   return hash.digest('hex');
 }
 
-export async function makePart({ platform, file, checksText, started, finished, runner }) {
+export async function makePart({ platform, file, checksText, started, finished, runner, ocr }) {
   if (!PLATFORMS.includes(platform)) throw new Error(`Unknown platform ${platform}`);
   const base = path.basename(file);
   if (!NAME.test(base)) throw new Error('Unexpected installer file name');
@@ -52,6 +52,8 @@ export async function makePart({ platform, file, checksText, started, finished, 
     platform,
     installer: { file: base, bytes: info.size, sha256: await sha256File(file) },
     checks: parseChecks(checksText),
+    // How this package reads rota photos (stated by the job that built it; its checks prove the files).
+    ocr: typeof ocr === 'string' && ocr ? ocr.slice(0, 200) : null,
     runner,
     minutes: Math.max(0, Math.round(((finished - started) / 60) * 10) / 10),
   };
@@ -91,7 +93,7 @@ export function normaliseServerOrigin(value) {
  * shell's connect-src allows only the app itself, so the apps show the demo and cannot
  * sign in anywhere. Device-test builds (diagnostics) may be demo-only.
  */
-export function checkCandidateSettings({ upload = false, diagnostics = false, server = '' } = {}) {
+export function checkCandidateSettings({ upload = false, beta = false, diagnostics = false, server = '' } = {}) {
   const errors = [];
   let serverOrigin = null;
   try {
@@ -99,14 +101,27 @@ export function checkCandidateSettings({ upload = false, diagnostics = false, se
   } catch (error) {
     errors.push(error.message);
   }
-  if (upload && !diagnostics && serverOrigin === null && errors.length === 0) {
+  if (beta && upload) errors.push('A run is either a beta push or a manual owner run, never both.');
+  if (beta && serverOrigin !== null) {
+    errors.push(
+      'Beta packages are demo-only (fictional data, no server): remove the repository variable SYNCLIFE_SERVER_ORIGIN before pushing a beta/** branch. ' +
+        'Installers for a household server come from the manual owner run.',
+    );
+  }
+  if (!beta && upload && !diagnostics && serverOrigin === null && errors.length === 0) {
     errors.push(
       'Installers for everyday use need the household server, or the apps can only show the demo. ' +
         'Set the repository variable SYNCLIFE_SERVER_ORIGIN (Settings > Secrets and variables > Actions > Variables) to its https origin, ' +
         'or tick diagnostics for a device-test build with demo data only.',
     );
   }
-  const purpose = upload ? (diagnostics ? 'device-test installers (diagnostics on)' : 'installers for everyday use') : 'verification only (no installers uploaded)';
+  const purpose = beta
+    ? 'beta packages for personal testing (installers uploaded for 14 days, demo data only)'
+    : upload
+      ? diagnostics
+        ? 'device-test installers (diagnostics on)'
+        : 'installers for everyday use'
+      : 'verification only (no installers uploaded)';
   const notes = [`Purpose: ${purpose}.`, serverOrigin ? `Household server (connect-src in every shell): ${serverOrigin}.` : 'Household server: none. The apps show the demo and cannot sign in to a server.'];
   return { ok: errors.length === 0, errors, notes, serverOrigin };
 }
@@ -121,7 +136,8 @@ export function mergeParts(parts, meta = {}) {
     schema: 1,
     commit: meta.commit ?? null,
     ref: meta.ref ?? null,
-    installersUploaded: meta.uploaded === true,
+    installersUploaded: meta.uploaded === true || meta.beta === true,
+    mode: meta.beta === true ? 'beta' : meta.uploaded === true ? 'owner' : 'verify',
     ok: missing.length === 0 && failed.length === 0 && jobsNotSucceeded.length === 0,
     missing,
     failed,
@@ -137,11 +153,45 @@ export function mergeParts(parts, meta = {}) {
   };
 }
 
+async function findFile(dir, name) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const found = await findFile(full, name);
+      if (found) return found;
+    } else if (entry.name === name) return full;
+  }
+  return null;
+}
+
+/**
+ * The combined beta package: copies the four installers named in a VERIFIED manifest
+ * from the downloaded artifacts into `outDir` and writes SHA256SUMS.txt. Refuses unless
+ * the manifest is ok and every file has exactly the size and SHA-256 its build job recorded.
+ */
+export async function assemblePackage(manifest, installersDir, outDir) {
+  if (!manifest || manifest.ok !== true || manifest.platforms?.length !== PLATFORMS.length) throw new Error('The manifest is not a fully verified candidate; no package is made.');
+  await mkdir(outDir, { recursive: true });
+  const lines = [];
+  for (const p of manifest.platforms) {
+    if (!NAME.test(p.installer.file)) throw new Error('Unexpected installer file name');
+    const source = await findFile(installersDir, p.installer.file);
+    if (!source) throw new Error(`Installer for ${p.platform} not found: ${p.installer.file}`);
+    const info = await stat(source);
+    const sha = await sha256File(source);
+    if (info.size !== p.installer.bytes || sha !== p.installer.sha256) throw new Error(`Installer for ${p.platform} differs from the one its job verified`);
+    await copyFile(source, path.join(outDir, p.installer.file));
+    lines.push(`${sha}  ${p.installer.file}`);
+  }
+  await writeFile(path.join(outDir, 'SHA256SUMS.txt'), lines.join('\n') + '\n');
+  return lines;
+}
+
 export function summaryMarkdown(m) {
   const lines = [
     `# Build candidate ${m.ok ? 'verified' : 'NOT verified'}`,
     '',
-    `Commit \`${m.commit ?? '?'}\` (${m.ref ?? '?'}). Installers: **${m.installersUploaded ? 'uploaded as artifacts kept 3 days (manual run by the owner)' : 'not uploaded (manifest and logs only)'}**.`,
+    `Commit \`${m.commit ?? '?'}\` (${m.ref ?? '?'}). Installers: **${m.mode === 'beta' ? 'uploaded as artifacts kept 14 days (beta branch, demo data only)' : m.installersUploaded ? 'uploaded as artifacts kept 3 days (manual run by the owner)' : 'not uploaded (manifest and logs only)'}**.`,
     '',
     '| Platform | Installer | Bytes | SHA-256 | Checks | Runner | Minutes |',
     '| --- | --- | ---: | --- | --- | --- | ---: |',
@@ -156,6 +206,7 @@ export function summaryMarkdown(m) {
   for (const note of m.advisory ?? []) lines.push('', `Advisory (does not fail the candidate): ${note}`);
   for (const p of m.platforms) {
     lines.push('', `## ${p.platform}`, '');
+    if (p.ocr) lines.push(`Rota photos: ${p.ocr}.`, '');
     for (const c of p.checks) lines.push(`- ${c.ok ? 'ok' : '**FAIL**'}: ${c.name}${c.detail ? ` (${c.detail})` : ''}`);
   }
   return `${lines.join('\n')}\n`;
@@ -181,6 +232,7 @@ async function main() {
       started: Number(a.started),
       finished: Math.floor(Date.now() / 1000),
       runner: a.runner ?? 'unknown',
+      ocr: a.ocr,
     });
     await mkdir(path.dirname(a.out), { recursive: true });
     await writeFile(a.out, `${JSON.stringify(part, null, 2)}\n`);
@@ -193,6 +245,7 @@ async function main() {
       commit: a.commit,
       ref: a.ref,
       uploaded: a.uploaded === 'true',
+      beta: a.beta === 'true',
       jobs: parseJobs(a.jobs),
       serverOrigin: normaliseServerOrigin(a.server),
       advisory: a.advisory ? [a.advisory.slice(0, 300)] : [],
@@ -201,8 +254,12 @@ async function main() {
     await writeFile(a.md, summaryMarkdown(manifest));
     process.stdout.write(summaryMarkdown(manifest));
     process.exit(manifest.ok ? 0 : 1);
+  } else if (command === 'package') {
+    const manifest = JSON.parse(await readFile(a.manifest, 'utf8'));
+    const lines = await assemblePackage(manifest, a.installers, a.out);
+    process.stdout.write(lines.join('\n') + '\n');
   } else if (command === 'settings') {
-    const r = checkCandidateSettings({ upload: a.upload === 'true', diagnostics: a.diagnostics === 'true', server: a.server ?? '' });
+    const r = checkCandidateSettings({ upload: a.upload === 'true', beta: a.beta === 'true', diagnostics: a.diagnostics === 'true', server: a.server ?? '' });
     // The normalised origin for the build jobs (GitHub step output file).
     if (a.output && r.ok) await appendFile(a.output, `server_origin=${r.serverOrigin ?? ''}\n`);
     for (const note of r.notes) process.stdout.write(`${note}\n`);
