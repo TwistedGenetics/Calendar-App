@@ -426,7 +426,7 @@ export async function checkBundledFonts(page: Page, families: readonly string[],
       const before = (window as unknown as { __csp: string[] }).__csp.length;
       let outcome = 'LOADED';
       try {
-        const face = new FontFace('SyncLifeForeignFont', `url(${foreign}/font.woff2)`);
+        const face = new FontFace('SyncLifeForeignFont', `url(${foreign}/font.otf)`);
         await face.load();
       } catch {
         outcome = 'refused';

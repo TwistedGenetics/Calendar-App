@@ -99,6 +99,8 @@ export async function buildDesktop({ uiDist = path.join(root, '../ui/dist'), out
     // Ship only the bundle: no source maps, dot-files or a stray ocr/ folder from elsewhere.
     filter: (src) => !path.basename(src).startsWith('.') && !src.endsWith('.map') && path.relative(uiDist, src) !== 'ocr',
   });
+  const notices = await tsImport(path.resolve(root, '../../packages/platform/tooling/shell-notices.ts'), import.meta.url);
+  await writeFile(path.join(uiOut, notices.SHELL_NOTICES_FILE), await notices.buildShellNotices('desktop'));
   let files = [];
   if (bundle) {
     files = (await tooling.writeOcrBundle(uiOut, bundle)).map((f) => path.relative(uiOut, f));

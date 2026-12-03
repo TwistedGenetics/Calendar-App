@@ -293,9 +293,13 @@ async function main() {
       const fontHandler = fake.rec.protocolHandler.h;
       const font = await fontHandler({ url: `app://synclife/${fontUi.fontFile}`, method: 'GET' });
       const licence = await fontHandler({ url: `app://synclife/${fontUi.licenceFile}`, method: 'GET' });
-      check('fonts in fonts/ ship in the app with their licence and are served by app:// as font/woff2 with nosniff', () => {
+      const notices = await fontHandler({ url: 'app://synclife/SHELL-NOTICES.txt', method: 'GET' });
+      const noticesText = await notices.text();
+      check('fonts in fonts/ ship in the app with their licence and are served by app:// with a font content type and nosniff; shell notices present', () => {
         assert.equal(font.status, 200);
-        assert.equal(font.headers.get('content-type'), 'font/woff2');
+        assert.equal(font.headers.get('content-type'), 'font/otf');
+        assert.equal(notices.status, 200);
+        assert.match(noticesText, /electron 45\.5\.0 \(MIT\)[\s\S]*LICENSES\.chromium\.html/);
         assert.equal(font.headers.get('x-content-type-options'), 'nosniff');
         assert.equal(licence.status, 200);
       });

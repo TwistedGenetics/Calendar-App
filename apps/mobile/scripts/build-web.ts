@@ -12,6 +12,7 @@
 // The household server origin for connect-src is set at build time (--connect-src).
 // --diagnostics (device-test builds only) adds <meta name="synclife-diagnostics" content="1">:
 // native-shell.js then records content-free events on window.synclifeDiagnostics.
+import { buildShellNotices, SHELL_NOTICES_FILE } from '../../../packages/platform/tooling/shell-notices';
 import { listUiBundleFiles } from '../../../packages/platform/tooling/ui-bundle';
 import * as esbuild from 'esbuild';
 import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -88,6 +89,8 @@ export async function buildMobileWeb(options: MobileWebOptions = {}): Promise<Mo
     await copyFile(path.join(uiDist, name), path.join(outDir, name));
     files.push(name);
   }
+  await writeFile(path.join(outDir, SHELL_NOTICES_FILE), await buildShellNotices('mobile'));
+  files.push(SHELL_NOTICES_FILE);
   const script = await esbuild.build({
     entryPoints: [path.join(MOBILE_ROOT, 'src/native-shell.ts')],
     bundle: true,

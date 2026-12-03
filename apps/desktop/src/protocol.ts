@@ -20,6 +20,7 @@ export const APP_CONTENT_TYPES: Readonly<Record<string, string>> = Object.freeze
   '.webp': 'image/webp',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
+  '.otf': 'font/otf',
   '.txt': 'text/plain; charset=utf-8',
 });
 

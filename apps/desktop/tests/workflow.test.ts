@@ -153,6 +153,7 @@ test('macOS: ad-hoc signature only, verified; no certificate, account or secret'
   assert.match(j, /lipo -archs/);
   assert.match(j, /hdiutil verify/);
   assert.match(j, /electron-fuses read/);
+  assert.match(j, /Contents\/Resources\/LICENSE\.electron\.txt' && test -s '\$app\/Contents\/Resources\/LICENSES\.chromium\.html'/, 'Electron and Chromium licence texts are in the app');
 });
 
 test('iOS: unsigned build only, no Apple account, team, profile or secret; web folder built before cap sync', async () => {

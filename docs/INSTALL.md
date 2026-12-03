@@ -38,6 +38,8 @@ Right-click > Open no longer gets past this on macOS 15 and later ([Apple, 6 Aug
 4. If Play Protect says it does not recognise the developer: **More details > Install anyway**.
 5. Open **SYNC LIFE**. Afterwards you can switch *Allow from this source* off again (*Settings > Apps > Special app access > Install unknown apps*).
 
+**Good to know:** to read rota photos, the Android app uses Google's ML Kit text recognition. It runs on the phone and the photo is not uploaded, but ML Kit is Google's own software under [Google's ML Kit terms](https://developers.google.com/ml-kit/terms), and Google documents that it sends usage metrics (such as device model, app and timings) to Google. The Mac, iPhone and web packages do not include it.
+
 A `debug` APK cannot be installed over one from a different build: uninstall the old one first (demo data only, so nothing is lost). More: [ANDROID-SIDELOADING.md](platform/ANDROID-SIDELOADING.md).
 
 ## iPhone

@@ -3,15 +3,16 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { declaredFontFamilies, listUiBundleFiles } from '../tooling/ui-bundle';
+import { declaredFontFamilies, isFontFile, listUiBundleFiles } from '../tooling/ui-bundle';
+import { buildShellNotices } from '../tooling/shell-notices';
 import { fontProblems, fontRequests } from '../tooling/shell-ocr-checks';
 
-test('the shells take top-level files and one fonts/ folder of .woff2 and .txt files; anything else stops the build', async () => {
+test('the shells take top-level files and one fonts/ folder of .otf, .woff2 and .txt files; anything else stops the build', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'synclife-ui-bundle-'));
   try {
     await mkdir(path.join(dir, 'fonts'));
-    for (const f of ['index.html', 'app.js', 'app.css', 'app.js.map', '.DS_Store', 'OFL.txt', 'fonts/Inter-Regular.woff2', 'fonts/OFL.txt']) await writeFile(path.join(dir, f), 'x');
-    assert.deepEqual(await listUiBundleFiles(dir), ['OFL.txt', 'app.css', 'app.js', 'fonts/Inter-Regular.woff2', 'fonts/OFL.txt']);
+    for (const f of ['index.html', 'app.js', 'app.css', 'app.js.map', '.DS_Store', 'OFL.txt', 'THIRD-PARTY-NOTICES.txt', 'fonts/Inter-Regular.woff2', 'fonts/Inter-Bold.otf', 'fonts/OFL.txt']) await writeFile(path.join(dir, f), 'x');
+    assert.deepEqual(await listUiBundleFiles(dir), ['OFL.txt', 'THIRD-PARTY-NOTICES.txt', 'app.css', 'app.js', 'fonts/Inter-Bold.otf', 'fonts/Inter-Regular.woff2', 'fonts/OFL.txt']);
     await writeFile(path.join(dir, 'fonts/evil.js'), 'x');
     await assert.rejects(listUiBundleFiles(dir), /fonts folder: evil\.js/);
     await rm(path.join(dir, 'fonts/evil.js'));
@@ -42,4 +43,16 @@ test('font check: every declared family loads, every font request is same-origin
   assert.match(fontProblems({ loaded: { Inter: true }, foreign: 'LOADED' }, ['Inter'], ['fonts/Inter.woff2'], APP, [`${APP}/fonts/Inter.woff2`]).join(';'), /not refused by font-src/);
   assert.match(fontProblems({ loaded: {}, foreign: 'refused (font-src)' }, [], ['fonts/Inter.woff2'], APP, []).join(';'), /declares no @font-face/);
   assert.deepEqual(fontRequests(['https://localhost/app.js', 'https://localhost/fonts/a.woff2', 'http://localhost:9/font.woff2'], 'http://localhost:9'), ['https://localhost/fonts/a.woff2']);
+});
+
+test('OpenType and WOFF2 are fonts; nothing else is', () => {
+  assert.deepEqual(['fonts/Inter-Bold.otf', 'a.woff2', 'fonts/OFL.txt', 'x.ttf', 'x.otf.js', 'app.js'].filter(isFontFile), ['fonts/Inter-Bold.otf', 'a.woff2']);
+  assert.deepEqual(declaredFontFamilies(`@font-face{font-family:'Inter';src:url(./fonts/Inter-Regular.otf) format('opentype')}`), ['Inter']);
+});
+
+test('shell notices name every native part with its locked version and licence, ML Kit terms and where Electron keeps its licences', async () => {
+  const mobile = await buildShellNotices('mobile');
+  for (const line of ['@capacitor/ios 8.6.3 (MIT)', '@capacitor/android 8.6.3 (MIT)', '@aparajita/capacitor-secure-storage 8.0.1 (MIT)', '@capacitor-mlkit/text-recognition 8.2.2 (Apache-2.0)', 'Google ML Kit Terms of Service', 'usage metrics']) assert.ok(mobile.includes(line), line);
+  const desktop = await buildShellNotices('desktop');
+  for (const line of ['electron 45.5.0 (MIT)', 'Contents/Resources/LICENSE.electron.txt', 'Contents/Resources/LICENSES.chromium.html']) assert.ok(desktop.includes(line), line);
 });
