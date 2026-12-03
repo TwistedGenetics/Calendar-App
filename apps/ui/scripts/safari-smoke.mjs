@@ -29,7 +29,7 @@ const browserName = arg('--browser-name', 'safari');
 const chromeBinary = arg('--chrome-binary', undefined);
 const dist = path.resolve(arg('--dist', path.join(root, 'dist')));
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'";
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.otf': 'font/otf' };
 
 /**
  * Records page errors, unhandled rejections, console.error and CSP violations (with directive,

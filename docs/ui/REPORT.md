@@ -279,3 +279,13 @@ Nine, all new states (`docs/ui/baseline-proposals/README.md`): the seven from sp
 - **verify-pwa / verify-bundle --browser** expect one OCR worker; ISS-050 starts a second instance of the same script for preparation. Stream E is updating the expectation (lead's note). apps/web and apps/desktop untouched.
 - **sync-005:** the badge's reason still uses `navigator.onLine` because `SyncState` carries no transport reason.
 - **At 200 % text:** calendar names in the mobile menu end in an ellipsis (unchanged design, no scrolling).
+
+# Beta 1: Inter shipped with the app (3 Dec 2026)
+
+Written by the Stream A agent on `feature/ui` after merging integration `840e509`.
+- **Fonts (ISS-054):** eight Inter 4.0 faces (Regular, Medium, SemiBold, Bold, ExtraBold; Display Medium, Bold, ExtraBold), subsetted with fontTools from Ubuntu `fonts-inter` 4.0, in `apps/ui/fonts/` with `OFL.txt` and a README (source, command, SHA-256 of each shipped and source file). Build output: `dist/fonts/*.otf` and `dist/fonts/OFL.txt`, about 2.7 MB.
+- **Rendering:** the `@font-face` weight ranges repeat how the baseline renderer matched the installed faces (650 and 750 are Bold, 450 is Medium). `text-rendering: geometricPrecision` on high-density screens keeps the approved phone screens pixel-identical with the app's own files.
+- **Proof:** `visual.mjs --strict` 69 match, 0 differ; `e2e.mjs --no-system-inter` (system Inter rejected through fontconfig) 415 passed, 69 match; new `[fonts]` checks.
+- **Third-party notices:** the build writes `dist/THIRD-PARTY-NOTICES.txt` from the licence files of the bundled npm packages (react, react-dom, react-icons, scheduler, zod), deterministic. Lucide's ISC licence appears there only as react-icons' reference and link.
+- **Shells:** not edited. The desktop protocol handler must serve `.otf`; the shells on this branch predate Stream E's `fonts/` support.
+
