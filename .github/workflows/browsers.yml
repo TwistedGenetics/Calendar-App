@@ -33,7 +33,14 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: npm ci --no-audit --no-fund
-      - run: npx playwright install --with-deps webkit
+      - name: Install WebKit (bounded, three attempts; the download has hung before)
+        run: |
+          for attempt in 1 2 3; do
+            if timeout 300 npx playwright install --with-deps webkit; then exit 0; fi
+            echo "::warning::playwright install webkit: attempt $attempt failed or timed out"
+            sleep 10
+          done
+          echo "::error::WebKit could not be installed in three attempts"; exit 1
       - id: build
         run: npm run build
       - name: WebKit loads the app with no console errors
