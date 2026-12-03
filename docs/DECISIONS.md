@@ -148,3 +148,16 @@ Requirements set by the lead:
 - **Pull safety:** sync must never resurrect a purged event. A client whose cursor is older than the retention period re-pulls in full.
 - **Documentation:** the period is stated in the server README and in `Session.retention`.
 - **Status:** implemented in sprint 4 (Stream C core, SQLite and PostgreSQL; Stream D undo; Stream A UI). For ChatGPT review; the owner confirms the 30 days (ISS-059).
+
+## ADR-022 Beta installer uploads from `beta/**` branches (IMPLEMENTED 3 Dec 2026 on the owner's Beta 1 authorisation; for ChatGPT review)
+
+- **Context.** The owner authorised "preparation and distribution of Beta 1 installation packages for personal testing" (3 Dec 2026) and asked for downloadable packages. Until now installers were uploaded only on the owner's own manual workflow run. The lead cannot start manual runs or download artifacts, only push branches.
+- **Decision.** A push to a branch named `beta/<name>` runs the Platform candidates workflow in a third mode. It builds and checks all four packages and uploads each one as a run artifact for 14 days, plus a combined `SyncLife-Beta-<name>` artifact with `SHA256SUMS.txt`, the manifest and `INSTALL.md`.
+- **Limits.**
+  - A package is uploaded only when every check of its job passed. The combined artifact is assembled only from a fully verified manifest, and each file is re-hashed first.
+  - Beta builds are demo-only: the run fails at its first step if a household server origin is set.
+  - No GitHub Release, tag, Pages site or store is used, and the workflow has no write permission.
+  - `candidate/**` stays verify-only. The owner's manual run is unchanged.
+- **What this weakens.** Anyone with write access can cause an upload by pushing a `beta/**` branch; the owner-only condition does not apply to this mode. The repository is public, so any signed-in GitHub user who finds the run can download the artifacts while they exist. "Personal testing" therefore rests on the packages holding only the app and fictional demo data, not on secrecy.
+- **Signing.** The APK uses the owner's keystore when its four secrets exist, otherwise a per-run debug key. The DMG is ad-hoc signed and not notarised. The IPA is unsigned, for SideStore or Xcode with a free Apple ID. No paid Apple membership is involved.
+- **Revisit** when a household server is configured: server-connected builds must not use this mode.
